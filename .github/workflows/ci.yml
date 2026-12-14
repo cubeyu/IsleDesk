@@ -305,10 +305,10 @@ jobs:
           wc -l .ci/last-error.log
 
       - name: Commit report
-        if: needs.linux-tests.result != 'success' || needs.windows-build.result != 'success' || needs.release.result != 'success'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .ci
-          git commit -m "ci: 记录失败诊断（linux=${{ needs.linux-tests.result }} windows=${{ needs.windows-build.result }} release=${{ needs.release.result }}）" || exit 0
+          git commit -m "ci: 记录本次结果（linux=${{ needs.linux-tests.result }} windows=${{ needs.windows-build.result }} release=${{ needs.release.result }}）" || exit 0
+          git pull --rebase --autostash origin main || true
           git push || true
