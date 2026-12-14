@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-canvas-width="1600" data-canvas-height="1167">
+<head>
+<style id="isf-font">
+@font-face {
+  font-family: "Source Han Sans SC VF";
+  src: url("https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/infinite-canvas/fonts/v1/source-han-sans-sc-vf/source-han-sans-sc-vf.otf") format("opentype");
+  font-weight: 250 900;
+  font-style: normal;
+  font-display: swap;
+}
+</style>
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IsleDesk · 顶栏视觉稿</title>
+<style>
+/* ============================================================================
+   IsleDesk · 视觉令牌 v1.0（内联自 design/tokens.css，单文件离线可看）
+   尺寸 / 字号 / 色板 / 缓动 + 四层材质令牌 + .mat 基座 + .mat--ink 深色实例
+   ========================================================================== */
+:root {
+  --r-0: 0px;
+  --r-4: 4px;
+  --r-6: 6px;
+  --r-8: 8px;
+  --r-10: 10px;
+  --r-12: 12px;
+  --r-14: 14px;
+  --r-16: 16px;
+  --r-18: 18px;
+  --r-20: 20px;
+  --r-22: 22px;
+  --r-24: 24px;
+  --r-28: 28px;
+  --r-pill: 999px;
+
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-6: 6px;
+  --sp-8: 8px;
+  --sp-10: 10px;
+  --sp-12: 12px;
+  --sp-16: 16px;
+  --sp-20: 20px;
+  --sp-24: 24px;
+  --sp-32: 32px;
+  --sp-40: 40px;
+  --sp-56: 56px;
+  --sp-72: 72px;
+
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+
+  --lh-tight: 1.15;
+  --lh-snug: 1.35;
+  --lh-body: 1.5;
+
+  --fw-400: 400;
+  --fw-500: 500;
+  --fw-600: 600;
+  --track-caps: 0.08em;
+  --track-num: -0.01em;
+
+  --dock-thickness: 64px;
+  --dock-icon: 40px;
+  --dock-icon-hover: 60px;
+  --dock-gap: 10px;
+  --dock-pad: 8px;
+  --dock-indicator: 8px;
+  --dock-edge-margin: 16px;
+
+  --bar-height: 36px;
+  --bar-pad-x: 12px;
+  --bar-seg-gap: 16px;
+
+  --island-h: 48px;
+  --island-w: 128px;
+  --island-w-expanded: 320px;
+  --island-w-multi: 360px;
+  --island-pad: 10px;
+
+  --ink-950: #04060B;
+  --ink-900: #070A12;
+  --ink-850: #0A0E19;
+  --ink-800: #0D121F;
+  --ink-750: #111726;
+  --ink-700: #161D2E;
+  --ink-600: #1E2740;
+
+  --text-1: #EDF2FA;
+  --text-2: #A7B3C6;
+  --text-3: #6C7789;
+  --text-4: #4A5468;
+
+  --accent-1: #6FE3D2;
+  --accent-2: #7C8CF8;
+  --accent-3: #FFB673;
+  --ok: #63E6A6;
+  --warn: #FFC86B;
+  --danger: #FF6B72;
+
+  --dur-press: 100ms;
+  --dur-hover: 180ms;
+  --dur-hide: 180ms;
+  --dur-morph: 220ms;
+  --dur-morph-multi: 260ms;
+  --dur-card-in: 260ms;
+  --dur-card-out: 180ms;
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+  --desk-a: #0B1220;
+  --desk-b: #131C2E;
+  --desk-glow-1: rgba(111, 227, 210, 0.20);
+  --desk-glow-2: rgba(124, 140, 248, 0.22);
+  --desk-glow-3: rgba(255, 182, 115, 0.14);
+}
+
+[data-material="acrylic"] {
+  --mat-radius: var(--r-16);
+  --mat-fill: rgba(22, 29, 46, 0.12);
+  --mat-fill-2: rgba(22, 29, 46, 0.30);
+  --mat-blur: 30px;
+  --mat-saturate: 130%;
+  --mat-border: 1px solid rgba(255, 255, 255, 0.10);
+  --mat-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --mat-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.10) 0%,
+    rgba(255, 255, 255, 0.03) 38%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+[data-material="neumorph"] {
+  --mat-radius: var(--r-20);
+  --mat-fill: #1A2233;
+  --mat-fill-2: #1E2740;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: none;
+  --mat-shadow:
+    6px 6px 12px rgba(3, 6, 12, 0.55),
+    -6px -6px 12px rgba(122, 142, 180, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --mat-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.07) 0%,
+    rgba(255, 255, 255, 0) 46%
+  );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.35);
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+[data-material="liquid-glass"] {
+  --mat-radius: var(--r-18);
+  --mat-fill: rgba(255, 255, 255, 0.18);
+  --mat-fill-2: rgba(255, 255, 255, 0.10);
+  --mat-blur: 12px;
+  --mat-saturate: 160%;
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.30);
+  --mat-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.20),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -18px 28px -22px rgba(0, 0, 0, 0.72);
+  --mat-sheen:
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0.05) 46%,
+      rgba(255, 255, 255, 0.13) 50%,
+      rgba(255, 255, 255, 0.05) 54%,
+      rgba(255, 255, 255, 0) 60%
+    ),
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.17) 0%,
+      rgba(255, 255, 255, 0.055) 16%,
+      rgba(255, 255, 255, 0.012) 38%,
+      rgba(255, 255, 255, 0) 58%
+    );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.28);
+  --mat-texture: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='0.42'/></svg>");
+  --mat-texture-opacity: 0.05;
+}
+
+[data-material="pixel"] {
+  --mat-radius: 0px;
+  --mat-fill: #12192A;
+  --mat-fill-2: #182136;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: 2px solid #2C3A57;
+  --mat-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+  --mat-sheen: none;
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+.mat {
+  position: relative;
+  border-radius: var(--mat-radius);
+  border: var(--mat-border);
+  background: var(--mat-fill);
+  box-shadow: var(--mat-shadow);
+  -webkit-backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  isolation: isolate;
+}
+
+.mat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--mat-sheen);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--mat-texture);
+  background-size: 120px 120px;
+  opacity: var(--mat-texture-opacity);
+  mix-blend-mode: overlay;
+  box-shadow: inset 0 -1px 0 var(--mat-bottom-edge);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.mat > * {
+  position: relative;
+  z-index: 3;
+}
+
+[data-material="pixel"] .mat {
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+}
+
+/* 深色实例：液态玻璃在深色壁纸上用墨色覆盖层，避免抬成乳白带 */
+[data-material="liquid-glass"] .mat--ink,
+[data-material="liquid-glass"].mat--ink {
+  --mat-fill: rgba(9, 14, 24, 0.42);
+  --mat-fill-2: rgba(9, 14, 24, 0.30);
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.26);
+  --mat-sheen:
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0.05) 46%,
+      rgba(255, 255, 255, 0.13) 50%,
+      rgba(255, 255, 255, 0.05) 54%,
+      rgba(255, 255, 255, 0) 60%
+    ),
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.045) 18%,
+      rgba(255, 255, 255, 0.01) 40%,
+      rgba(255, 255, 255, 0) 60%
+    );
+  --mat-shadow:
+    0 6px 22px rgba(0, 0, 0, 0.34),
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 -20px 30px -24px rgba(0, 0, 0, 0.85);
+}
+
+.isle-desk {
+  position: relative;
+  background:
+    radial-gradient(900px 520px at 18% 12%, var(--desk-glow-2), transparent 62%),
+    radial-gradient(760px 460px at 82% 88%, var(--desk-glow-1), transparent 66%),
+    radial-gradient(520px 380px at 58% 46%, var(--desk-glow-3), transparent 70%),
+    linear-gradient(158deg, var(--desk-a) 0%, var(--desk-b) 48%, #0A1019 100%);
+  overflow: hidden;
+}
+
+.isle-desk::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--mat-texture);
+  background-size: 160px 160px;
+  opacity: 0.035;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+.t-title {
+  font-size: var(--fs-15);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-snug);
+  letter-spacing: 0;
+  color: var(--text-1);
+}
+
+.t-body {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-body);
+  color: var(--text-1);
+}
+
+.t-caption {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-snug);
+  color: var(--text-2);
+}
+
+.t-micro {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-500);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.t-num {
+  font-size: var(--fs-24);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--track-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+
+.t-key {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+.dot {
+  width: var(--dock-indicator);
+  height: var(--dock-indicator);
+  border-radius: var(--r-pill);
+  background: var(--accent-1);
+  box-shadow: 0 0 6px rgba(111, 227, 210, 0.65), 0 0 1px rgba(255, 255, 255, 0.9);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ============================================================================
+   页面样式（bar.html 视觉稿本体）
+   ========================================================================== */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  background: var(--ink-950);
+  font-family: "Source Han Sans SC VF", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--text-1);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  min-height: 100vh;
+  padding: var(--sp-16) 0 var(--sp-20);
+}
+
+/* 统一 1440 容器：画布 / 卡片行 / 标注区左右对齐 */
+.wrap { width: 1440px; margin: 0 auto; }
+
+/* ---------- 材质切换条 ---------- */
+.switcher {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  margin-bottom: var(--sp-16);
+}
+
+.switcher .swatches {
+  display: flex;
+  gap: var(--sp-4);
+  padding: var(--sp-2);
+  border-radius: var(--r-10);
+  background: var(--ink-850);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.swatch {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-12);
+  line-height: 1;
+  padding: 8px 14px;
+  border-radius: var(--r-8);
+  cursor: default;
+  transition: background var(--dur-hover) var(--ease-out-cubic),
+              color var(--dur-hover) var(--ease-out-cubic);
+}
+
+.swatch.is-active {
+  background: var(--ink-600);
+  color: var(--text-1);
+}
+
+.switcher .disclaimer {
+  margin-left: auto;
+  font-size: var(--fs-11);
+  color: var(--text-4);
+  letter-spacing: 0.02em;
+}
+
+/* ---------- 主画布 1440 × 900 ---------- */
+.stage { display: flex; flex-direction: column; gap: var(--sp-16); }
+
+.desk {
+  width: 1440px;
+  height: 600px;
+  border-radius: var(--r-12);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* 主窗：真内容（文档段落 + key/value 小表） */
+.doc-win {
+  position: absolute;
+  left: 120px; top: 132px;
+  width: 720px;
+  padding: 20px 24px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: var(--r-12);
+}
+.doc-title {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-600);
+  color: var(--text-1);
+  margin-bottom: var(--sp-12);
+}
+.doc-body {
+  font-size: var(--fs-12);
+  line-height: var(--lh-body);
+  color: var(--text-2);
+  opacity: 0.72;
+  margin-bottom: var(--sp-8);
+}
+.doc-table { margin-top: var(--sp-12); display: flex; flex-direction: column; gap: var(--sp-6); }
+.dt-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+.dt-row span:last-child {
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 副窗：320 × 180 小面板，带真读数 */
+.stat-panel {
+  position: absolute;
+  right: 120px; bottom: 120px;
+  width: 320px; height: 180px;
+  padding: 16px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: var(--r-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+}
+.sp-title {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-500);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.sp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+.sp-row .m-val { color: var(--text-1); font-variant-numeric: tabular-nums; }
+
+/* 玻璃背后的色晕：顶部中央偏左，给玻璃可折射的东西 */
+.bar-backglow {
+  position: absolute;
+  top: -56px; left: 26%;
+  width: 520px; height: 150px;
+  background:
+    radial-gradient(closest-side, var(--desk-glow-2), transparent),
+    radial-gradient(closest-side at 70% 60%, var(--desk-glow-1), transparent);
+  filter: blur(10px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ---------- 顶栏本体：高度 36px ---------- */
+.topbar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: var(--bar-height);
+  padding: 0 var(--bar-pad-x);
+  display: flex;
+  align-items: center;
+  gap: var(--bar-seg-gap);
+  z-index: 5;
+}
+
+/* 贴顶通栏：圆角 0；悬浮不贴缘时 12（标注层说明，稿内不切） */
+.topbar.docked { border-radius: var(--r-0); }
+
+.seg { display: flex; align-items: center; gap: var(--sp-8); min-width: 0; }
+.seg-left { flex: 0 0 auto; }
+.seg-center {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-width: 0;
+}
+.seg-right { flex: 0 0 auto; gap: 8px; }
+
+/* 入口：图标 20 DIP */
+.entry {
+  appearance: none;
+  border: none;
+  background: transparent;
+  width: 28px; height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-6);
+  color: var(--text-2);
+  cursor: default;
+  transition: transform var(--dur-press) var(--ease-out-cubic),
+              filter var(--dur-hover) var(--ease-out-cubic),
+              background var(--dur-hover) var(--ease-out-cubic);
+}
+.entry { flex: 0 0 auto; }
+.entry svg { width: 20px; height: 20px; display: block; }
+.entry:hover { filter: brightness(1.10); background: rgba(255, 255, 255, 0.06); }
+.entry:active { transform: scale(0.95); transition-duration: var(--dur-press); }
+
+/* 静态稿里演示悬停 / 按下 / 焦点三态 */
+.entry.is-hover { filter: brightness(1.10); background: rgba(255, 255, 255, 0.06); }
+.entry.is-press { transform: scale(0.95); }
+.entry.is-focus {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+/* 中段标题：12sp，超长省略 */
+.bar-title {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-400);
+  color: var(--text-2);
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 560px;
+}
+
+/* 媒体态：标题 · 艺术家 + 2px 进度 */
+.media {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.media-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-size: var(--fs-12);
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.media-line .artist { color: var(--text-2); }
+.media-line .sep { color: var(--text-4); }
+.media-progress {
+  width: 180px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.media-progress > i {
+  display: block;
+  height: 100%;
+  width: 38%;
+  border-radius: inherit;
+  background: var(--accent-1);
+}
+
+/* 右段读数 */
+.metric {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--track-num);
+  white-space: nowrap;
+}
+.metric { flex: 0 0 auto; }
+.metric svg { width: 16px; height: 16px; display: block; color: var(--text-3); }
+.metric .m-val { color: var(--text-1); }
+
+.clock {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-13);
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--track-num);
+  white-space: nowrap;
+}
+.clock .week { color: var(--text-3); font-size: var(--fs-11); }
+
+/* ---------- 状态卡 ---------- */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-16);
+}
+
+.card {
+  padding: var(--sp-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+}
+
+.card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-8);
+}
+
+.strip {
+  position: relative;
+  height: 88px;
+  border-radius: var(--r-8);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.strip .topbar { position: absolute; }
+
+/* 全屏隐藏态：屏幕顶缘热区条 + 幽灵轮廓 */
+.strip.hidden { border-radius: var(--r-0); border: none; }
+
+/* 4 DIP 实心极光青热区条，通栏无圆角 */
+.hotzone {
+  height: 4px;
+  background: var(--accent-1);
+}
+.screen-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 10px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.screen-hint svg { width: 12px; height: 12px; display: block; }
+
+/* 虚线幽灵轮廓：示意顶栏原来的位置 */
+.ghost-bar {
+  height: var(--bar-height);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-top: 1px dashed rgba(255, 255, 255, 0.28);
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: var(--fs-12);
+  color: var(--text-3);
+}
+.strip-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6) var(--sp-12);
+}
+.strip-note .t-key {
+  background: var(--ink-850);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--r-4);
+  padding: 3px 8px;
+}
+
+/* ---------- 标注层 ---------- */
+.annotations {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-16);
+}
+
+.spec {
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: var(--r-12);
+  padding: var(--sp-12) var(--sp-16);
+  background: var(--ink-900);
+}
+
+.spec h3 {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-600);
+  color: var(--text-1);
+  margin-bottom: var(--sp-10);
+}
+
+.spec-list { list-style: none; display: flex; flex-direction: column; gap: var(--sp-8); }
+
+.spec-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-12);
+}
+.spec-list .k { flex: 0 0 auto; }
+.spec-list .v { text-align: right; }
+.spec-list .v strong {
+  font-weight: var(--fw-600);
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.spec-num { font-size: var(--fs-18); }
+
+/* 交互态演示：悬停 / 按下 / 焦点 三个入口 */
+.interact-demo {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-20);
+  margin-top: var(--sp-12);
+}
+.demo-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.demo-cell .t-caption { font-size: var(--fs-11); color: var(--text-3); }
+
+.colophon {
+  margin-top: var(--sp-16);
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-4);
+  font-size: var(--fs-11);
+}
+</style>
+</head>
+<body data-material="liquid-glass">
+
+<div class="wrap">
+
+  <!-- ============ 材质切换条 ============ -->
+  <header class="switcher">
+    <span class="t-micro">材质</span>
+    <div class="swatches" role="group" aria-label="材质切换">
+      <button class="swatch" data-m="acrylic">亚克力</button>
+      <button class="swatch" data-m="neumorph">轻拟物</button>
+      <button class="swatch is-active" data-m="liquid-glass">液态玻璃</button>
+      <button class="swatch" data-m="pixel">像素方块</button>
+    </div>
+    <span class="disclaimer">视觉稿 · 静态不可点 · 数值来自开发文档 §6.2</span>
+  </header>
+
+  <main class="stage">
+
+    <!-- ============ 主画布 1440 × 900（常态） ============ -->
+    <section class="desk isle-desk" aria-label="桌面模拟画布">
+      <div class="doc-win">
+        <div class="doc-title">IsleDesk 开发文档 · §6.2 顶栏规格</div>
+        <p class="doc-body">顶栏是屏幕顶部一条 36 DIP 通栏：左段承载开始与搜索入口，中段显示前台窗口标题；媒体播放时切换为标题与艺术家，右段汇总系统状态读数。</p>
+        <p class="doc-body">隐藏与恢复均走 180ms easeInOutCubic，垂直位移叠加不透明度；全屏判定持续 800ms 才隐藏，指针进入上缘 4 DIP 热区即唤出。</p>
+        <p class="doc-body">读数口径：CPU 取 GetSystemTimes 1s 均值，内存取 GlobalMemoryStatusEx 1s，网络 2s 采样，时钟走 GetLocalTime 1s 刷新。</p>
+        <div class="doc-table">
+          <div class="dt-row"><span>高度</span><span>36 DIP（32–44）</span></div>
+          <div class="dt-row"><span>内边距</span><span>12 DIP</span></div>
+          <div class="dt-row"><span>入口图标</span><span>20 DIP</span></div>
+          <div class="dt-row"><span>圆角</span><span>0 贴顶 · 12 悬浮</span></div>
+        </div>
+      </div>
+
+      <div class="stat-panel">
+        <div class="sp-title">前台状态</div>
+        <div class="sp-row"><span>CPU</span><span class="m-val">12%</span></div>
+        <div class="sp-row"><span>内存</span><span class="m-val">9.4 / 32 GB</span></div>
+        <div class="sp-row"><span>网络</span><span class="m-val">↓ 1.2 MB/s</span></div>
+      </div>
+
+      <div class="bar-backglow"></div>
+
+      <div class="topbar mat mat--ink docked" role="banner" aria-label="顶栏 · 常态">
+        <!-- 左段：开始入口 + 搜索入口 -->
+        <div class="seg seg-left">
+          <button class="entry" aria-label="开始">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/>
+              <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>
+              <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+              <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+            </svg>
+          </button>
+          <button class="entry" aria-label="搜索">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="10.5" cy="10.5" r="5.5"/>
+              <path d="M14.8 14.8 19.5 19.5"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- 中段：前台窗口标题 -->
+        <div class="seg seg-center">
+          <span class="bar-title">IsleDesk 开发文档 v1.0 — 段落 6.2 顶栏</span>
+        </div>
+
+        <!-- 右段：CPU / 内存 / 网络 / Wi-Fi / 电量 / 时钟 -->
+        <div class="seg seg-right">
+          <span class="metric" title="CPU · GetSystemTimes 1s 均值">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="7" y="7" width="10" height="10" rx="2"/>
+              <rect x="10.2" y="10.2" width="3.6" height="3.6" rx="0.8"/>
+              <path d="M9.5 7V4M12 7V4M14.5 7V4M9.5 17v3M12 17v3M14.5 17v3M7 9.5H4M7 12H4M7 14.5H4M17 9.5h3M17 12h3M17 14.5h3"/>
+            </svg>
+            <span class="m-val">12%</span>
+          </span>
+          <span class="metric" title="内存 · GlobalMemoryStatusEx 1s">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="7.5" width="16" height="3.4" rx="1"/>
+              <rect x="4" y="13.1" width="16" height="3.4" rx="1"/>
+              <path d="M7 9.2h4M7 14.8h7"/>
+            </svg>
+            <span><span class="m-val">9.4</span> / 32 GB</span>
+          </span>
+          <span class="metric" title="网络 · 2s 采样">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 13.5h3l2.5-5 3.5 9 2.5-5H21"/>
+            </svg>
+            <span><span class="m-val">↓ 1.2</span> MB/s</span>
+          </span>
+          <span class="metric" title="Wi-Fi">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 9.8a12 12 0 0 1 19 0"/>
+              <path d="M6 13.6a7 7 0 0 1 12 0"/>
+              <circle cx="12" cy="17.4" r="1.1" fill="currentColor" stroke="none"/>
+            </svg>
+          </span>
+          <span class="metric" title="电量">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="8.5" width="15" height="7" rx="2"/>
+              <path d="M21 10.8v2.4"/>
+              <rect x="5" y="10.5" width="6" height="3" rx="0.8" fill="currentColor" stroke="none"/>
+            </svg>
+          </span>
+          <span class="clock" title="时钟 · GetLocalTime 1s">
+            <span class="m-val">21:47</span><span class="week">周一</span>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 三张状态卡 ============ -->
+    <section class="cards">
+
+      <!-- 常态 -->
+      <article class="card mat">
+        <div class="card-head">
+          <span class="t-micro">状态 01 · 常态</span>
+          <span class="t-caption">前台窗口标题 + 全量读数</span>
+        </div>
+        <div class="strip isle-desk">
+          <div class="bar-backglow"></div>
+          <div class="topbar mat mat--ink docked">
+            <div class="seg seg-left">
+              <button class="entry" aria-label="开始">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/>
+                  <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>
+                  <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+                  <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+                </svg>
+              </button>
+              <button class="entry" aria-label="搜索">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="10.5" cy="10.5" r="5.5"/>
+                  <path d="M14.8 14.8 19.5 19.5"/>
+                </svg>
+              </button>
+            </div>
+            <div class="seg seg-center">
+              <span class="bar-title">IsleDesk 开发文档 v1.0 — §6.2 顶栏</span>
+            </div>
+            <div class="seg seg-right">
+              <span class="clock"><span class="m-val">21:47</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="strip-note">
+          <span class="t-key">CPU GetSystemTimes 1s</span>
+          <span class="t-key">内存 GlobalMemoryStatusEx 1s</span>
+          <span class="t-key">网络 2s</span>
+        </div>
+      </article>
+
+      <!-- 媒体态 -->
+      <article class="card mat">
+        <div class="card-head">
+          <span class="t-micro">状态 02 · 媒体态</span>
+          <span class="t-caption">中段切到 标题 · 艺术家 + 进度</span>
+        </div>
+        <div class="strip isle-desk">
+          <div class="bar-backglow"></div>
+          <div class="topbar mat mat--ink docked">
+            <div class="seg seg-left">
+              <button class="entry" aria-label="开始">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/>
+                  <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>
+                  <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+                  <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+                </svg>
+              </button>
+            </div>
+            <div class="seg seg-center">
+              <div class="media">
+                <div class="media-line">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                    <path d="M8 5.5v13l10-6.5z"/>
+                  </svg>
+                  <span>夜航西飞</span>
+                  <span class="sep">·</span>
+                  <span class="artist">陈鸿宇</span>
+                </div>
+                <div class="media-progress"><i></i></div>
+              </div>
+            </div>
+            <div class="seg seg-right">
+              <span class="clock"><span class="m-val">21:47</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="strip-note">
+          <span class="t-key">进度 2px 高 · 不铺满</span>
+          <span class="t-key">无媒体时回退窗口标题</span>
+        </div>
+      </article>
+
+      <!-- 全屏隐藏态 -->
+      <article class="card mat">
+        <div class="card-head">
+          <span class="t-micro">状态 03 · 全屏隐藏态</span>
+          <span class="t-caption">整条上移 -36 DIP · 热区保留</span>
+        </div>
+        <div class="strip isle-desk hidden">
+          <div class="hotzone"></div>
+          <div class="screen-hint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5M6 11l6-6 6 6"/>
+            </svg>
+            <span>指针进入上缘 4 DIP → 立即恢复</span>
+          </div>
+          <div class="ghost-bar">顶栏 · translateY(−36) 已移出上缘</div>
+        </div>
+        <div class="strip-note">
+          <span class="t-key">去抖 800ms</span>
+          <span class="t-key">位移 180ms easeInOutCubic</span>
+          <span class="t-key">上缘 4 DIP 热区唤出</span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ============ 标注层 ============ -->
+    <section class="annotations">
+
+      <div class="spec">
+        <h3>尺寸与排版（§6.2）</h3>
+        <ul class="spec-list">
+          <li><span class="t-micro">顶栏高度</span><span class="v t-caption"><strong>36</strong> DIP（最小 32 / 最大 44）</span></li>
+          <li><span class="t-micro">左右内边距</span><span class="v t-caption"><strong>12</strong> DIP</span></li>
+          <li><span class="t-micro">分段间距</span><span class="v t-caption"><strong>16</strong> DIP</span></li>
+          <li><span class="t-micro">入口图标</span><span class="v t-caption"><strong>20</strong> DIP</span></li>
+          <li><span class="t-micro">字号</span><span class="v t-caption">时钟 <strong>13</strong>sp · 标题 <strong>12</strong>sp</span></li>
+          <li><span class="t-micro">圆角</span><span class="v t-caption"><strong>0</strong> 贴顶通栏 · <strong>12</strong> 悬浮态</span></li>
+        </ul>
+      </div>
+
+      <div class="spec">
+        <h3>动效与热区（§6.2 / §6.8）</h3>
+        <ul class="spec-list">
+          <li><span class="t-micro">隐藏 / 恢复</span><span class="v t-caption"><strong>180</strong>ms easeInOutCubic</span></li>
+          <li><span class="t-micro">位移方式</span><span class="v t-caption">translateY(−36) + 不透明度</span></li>
+          <li><span class="t-micro">全屏去抖</span><span class="v t-caption">条件持续 <strong>800</strong>ms 才隐藏</span></li>
+          <li><span class="t-micro">唤出热区</span><span class="v t-caption">上缘 <strong>4</strong> DIP，进入即恢复</span></li>
+          <li><span class="t-micro">读数口径</span><span class="v t-caption">CPU 1s · 内存 1s · 网络 2s · 时钟 1s</span></li>
+        </ul>
+
+        <div class="interact-demo">
+          <div class="demo-cell">
+            <button class="entry is-hover" aria-label="悬停入口">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+              </svg>
+            </button>
+            <span class="t-caption">悬停 · 提亮 10%</span>
+          </div>
+          <div class="demo-cell">
+            <button class="entry is-press" aria-label="按下入口">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+              </svg>
+            </button>
+            <span class="t-caption">按下 · 0.95 / 100ms</span>
+          </div>
+          <div class="demo-cell">
+            <button class="entry is-focus" aria-label="焦点入口">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+              </svg>
+            </button>
+            <span class="t-caption">焦点 · 2px 极光青</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="spec">
+        <h3>材质分层（§6.8.1）</h3>
+        <ul class="spec-list">
+          <li><span class="t-micro">液态玻璃</span><span class="v t-caption">rim 高光 · 斜向 sheen · 底部暗边 · 内阴影 · 背后色晕</span></li>
+          <li><span class="t-micro">亚克力</span><span class="v t-caption">底 12% · 模糊 30 DIP · 边框 10% 白</span></li>
+          <li><span class="t-micro">轻拟物</span><span class="v t-caption">实心 · 双影 · 顶部 1px 内高光</span></li>
+          <li><span class="t-micro">像素方块</span><span class="v t-caption">实心 · 2px 硬描边 · 0 圆角 · 硬影</span></li>
+          <li><span class="t-micro">切换规则</span><span class="v t-caption">只换材质层，尺寸 / 字号 / 圆角阶梯不动</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <div class="colophon">
+      <span>IsleDesk · TopBar 高保真视觉稿</span>
+      <span>视觉稿 · 静态不可点 · 数值来自开发文档 §6.2</span>
+    </div>
+  </main>
+</div>
+
+<script>
+// 纯本地材质切换：只换 body 的 data-material，不动布局
+(function () {
+  var swatches = document.querySelectorAll('.swatch');
+  swatches.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.body.setAttribute('data-material', btn.getAttribute('data-m'));
+      swatches.forEach(function (b) { b.classList.remove('is-active'); });
+      btn.classList.add('is-active');
+    });
+  });
+})();
+</script>
+</body>
+</html>
