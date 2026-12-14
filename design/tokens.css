@@ -1,0 +1,416 @@
+/* ============================================================================
+   IsleDesk · 视觉令牌 v1.0
+   一份尺寸令牌（:root），四层材质令牌（[data-material]）。
+   切换材质只换材质层，尺寸、字号、圆角阶梯不动。
+   对齐开发文档 §6.8.1（四套风格材质参数表）与 §6.1/§6.2/§6.3（表面尺寸）。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------------------
+   0. 尺寸 / 排版 / 色彩 —— 四套风格共用，任何人不得在页面里写新的数值
+   ------------------------------------------------------------------------- */
+:root {
+  /* 圆角阶梯（DIP）。像素方块风格在材质层把 --mat-radius 覆盖为 0 */
+  --r-0: 0px;
+  --r-4: 4px;
+  --r-6: 6px;
+  --r-8: 8px;
+  --r-10: 10px;
+  --r-12: 12px;
+  --r-14: 14px;
+  --r-16: 16px;
+  --r-18: 18px;
+  --r-20: 20px;
+  --r-22: 22px;
+  --r-24: 24px;
+  --r-28: 28px;
+  --r-pill: 999px;
+
+  /* 间距阶梯（DIP） */
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-6: 6px;
+  --sp-8: 8px;
+  --sp-10: 10px;
+  --sp-12: 12px;
+  --sp-16: 16px;
+  --sp-20: 20px;
+  --sp-24: 24px;
+  --sp-32: 32px;
+  --sp-40: 40px;
+  --sp-56: 56px;
+  --sp-72: 72px;
+
+  /* 字号阶梯（sp = DIP）。七档，够表达层级，不再新增 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+
+  --lh-tight: 1.15;
+  --lh-snug: 1.35;
+  --lh-body: 1.5;
+
+  --fw-400: 400;
+  --fw-500: 500;
+  --fw-600: 600;
+  --track-caps: 0.08em;   /* 全大写小标题用 */
+  --track-num: -0.01em;   /* 数值收紧，读数更稳 */
+
+  /* 表面尺寸（§6.1 / §6.2 / §6.3） */
+  --dock-thickness: 64px;
+  --dock-icon: 40px;
+  --dock-icon-hover: 60px;
+  --dock-gap: 10px;
+  --dock-pad: 8px;
+  --dock-indicator: 8px;
+  --dock-edge-margin: 16px;
+
+  --bar-height: 36px;
+  --bar-pad-x: 12px;
+  --bar-seg-gap: 16px;
+
+  --island-h: 48px;
+  --island-w: 128px;
+  --island-w-expanded: 320px;
+  --island-w-multi: 360px;
+  --island-pad: 10px;
+
+  /* 色板：深海基底 + 极光青 + 日光，不用纯黑纯白 */
+  --ink-950: #04060B;
+  --ink-900: #070A12;
+  --ink-850: #0A0E19;
+  --ink-800: #0D121F;
+  --ink-750: #111726;
+  --ink-700: #161D2E;
+  --ink-600: #1E2740;
+
+  --text-1: #EDF2FA;
+  --text-2: #A7B3C6;
+  --text-3: #6C7789;
+  --text-4: #4A5468;
+
+  --accent-1: #6FE3D2;   /* 极光青：主强调 */
+  --accent-2: #7C8CF8;   /* 深海靛：次强调 */
+  --accent-3: #FFB673;   /* 日光橙：亮度/日落语义 */
+  --ok: #63E6A6;
+  --warn: #FFC86B;
+  --danger: #FF6B72;
+
+  /* 动效（§6.8.2 / §6.8.3），参数表见 design/motion.md */
+  --dur-press: 100ms;
+  --dur-hover: 180ms;
+  --dur-hide: 180ms;
+  --dur-morph: 220ms;
+  --dur-morph-multi: 260ms;
+  --dur-card-in: 260ms;
+  --dur-card-out: 180ms;
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+  /* 桌面模拟底色（设计稿画布，不是产品素材） */
+  --desk-a: #0B1220;
+  --desk-b: #131C2E;
+  --desk-glow-1: rgba(111, 227, 210, 0.20);
+  --desk-glow-2: rgba(124, 140, 248, 0.22);
+  --desk-glow-3: rgba(255, 182, 115, 0.14);
+}
+
+/* ---------------------------------------------------------------------------
+   1. 材质层：亚克力 acrylic（§6.8.1：底 12%、模糊 30 DIP、边框 1px 10%、圆角 16）
+   ------------------------------------------------------------------------- */
+[data-material="acrylic"] {
+  --mat-radius: var(--r-16);
+  --mat-fill: rgba(22, 29, 46, 0.12);
+  --mat-fill-2: rgba(22, 29, 46, 0.30);
+  --mat-blur: 30px;
+  --mat-saturate: 130%;
+  --mat-border: 1px solid rgba(255, 255, 255, 0.10);
+  --mat-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --mat-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.10) 0%,
+    rgba(255, 255, 255, 0.03) 38%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   2. 材质层：轻拟物 neumorph（§6.8.1：底 100%、无模糊、无边框、圆角 20、
+      双影 6/6/12 18% 暗 + -6/-6/12 60% 亮、顶部 1px 内高光）
+   ------------------------------------------------------------------------- */
+[data-material="neumorph"] {
+  --mat-radius: var(--r-20);
+  --mat-fill: #1A2233;
+  --mat-fill-2: #1E2740;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: none;
+  --mat-shadow:
+    6px 6px 12px rgba(3, 6, 12, 0.55),
+    -6px -6px 12px rgba(122, 142, 180, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --mat-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.07) 0%,
+    rgba(255, 255, 255, 0) 46%
+  );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.35);
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   3. 材质层：液态玻璃 liquid-glass —— 主角
+      §6.8.1 基线：底 18%、模糊 12 DIP、边框 1.5px 35% 白、圆角 18、
+      阴影 0/4/16/20%、顶部 1px 白 40% 内高光
+      在基线之上补三层：sheen（两层线性渐变的斜向柔光 + 细窄镜面条）、
+      底部暗边、内阴影；再叠一层极轻的折射噪点。
+   ------------------------------------------------------------------------- */
+[data-material="liquid-glass"] {
+  --mat-radius: var(--r-18);
+  --mat-fill: rgba(255, 255, 255, 0.18);
+  --mat-fill-2: rgba(255, 255, 255, 0.10);
+  --mat-blur: 12px;
+  --mat-saturate: 160%;
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.30);
+  --mat-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.20),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),      /* 顶部高光 rim */
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),     /* 底部内反光 */
+    inset 0 -18px 28px -22px rgba(0, 0, 0, 0.72); /* 底部内暗边，压住“塑料片”感 */
+  --mat-sheen:
+    /* 第二层：右侧细窄镜面反光 */
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(255, 255, 255, 0.04) 47%,
+      rgba(255, 255, 255, 0.12) 50%,
+      rgba(255, 255, 255, 0.04) 53%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    /* 第一层：左上斜向柔光（收浅，避免顶部糊成一条白带） */
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.17) 0%,
+      rgba(255, 255, 255, 0.055) 16%,
+      rgba(255, 255, 255, 0.012) 38%,
+      rgba(255, 255, 255, 0) 58%
+    );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.28);
+  --mat-texture: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='0.42'/></svg>");
+  --mat-texture-opacity: 0.05;
+}
+
+/* ---------------------------------------------------------------------------
+   4. 材质层：像素方块 pixel（§6.8.1：底 100%、无模糊、2px 硬描边、
+      圆角 0、2/2/0 实色硬影）
+   ------------------------------------------------------------------------- */
+[data-material="pixel"] {
+  --mat-radius: 0px;
+  --mat-fill: #12192A;
+  --mat-fill-2: #182136;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: 2px solid #2C3A57;
+  --mat-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+  --mat-sheen: none;
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   5. 材质渲染基座：所有表面都用 .mat 承载，内部 ::before 出 sheen、::after 出纹理
+   ------------------------------------------------------------------------- */
+.mat {
+  position: relative;
+  border-radius: var(--mat-radius);
+  border: var(--mat-border);
+  background: var(--mat-fill);
+  box-shadow: var(--mat-shadow);
+  -webkit-backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  isolation: isolate;
+}
+
+/* sheen：两层渐变叠上去，不做动画，避免“流动的塑料” */
+.mat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--mat-sheen);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 纹理/噪点 + 底部暗边：玻璃用，其余风格 --mat-texture / --mat-bottom-edge 为空 */
+.mat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--mat-texture);
+  background-size: 120px 120px;
+  opacity: var(--mat-texture-opacity);
+  mix-blend-mode: overlay;
+  box-shadow: inset 0 -1px 0 var(--mat-bottom-edge);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 内容必须浮在材质层之上 */
+.mat > * {
+  position: relative;
+  z-index: 3;
+}
+
+/* 轻拟物与像素方块：材质是实心的，图标阴影要跟着变硬 */
+[data-material="pixel"] .mat {
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+}
+
+/* ---------------------------------------------------------------------------
+   6. 桌面背景（设计稿画布底）：三团径向色晕 + 一层渐变 + 极细噪点
+      不是产品素材，只为让玻璃有东西可折射，避免“玻璃贴在纯黑上”的假
+   ------------------------------------------------------------------------- */
+.isle-desk {
+  position: relative;
+  background:
+    radial-gradient(900px 520px at 18% 12%, var(--desk-glow-2), transparent 62%),
+    radial-gradient(760px 460px at 82% 88%, var(--desk-glow-1), transparent 66%),
+    radial-gradient(520px 380px at 58% 46%, var(--desk-glow-3), transparent 70%),
+    linear-gradient(158deg, var(--desk-a) 0%, var(--desk-b) 48%, #0A1019 100%);
+  overflow: hidden;
+}
+
+.isle-desk::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--mat-texture);
+  background-size: 160px 160px;
+  opacity: 0.035;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------------------
+   7. 文字层级（三档：标题 / 说明 / 数值）+ 通用小件
+   ------------------------------------------------------------------------- */
+.t-title {
+  font-size: var(--fs-15);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-snug);
+  letter-spacing: 0;
+  color: var(--text-1);
+}
+
+.t-body {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-body);
+  color: var(--text-1);
+}
+
+.t-caption {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-snug);
+  color: var(--text-2);
+}
+
+.t-micro {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-500);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.t-num {
+  font-size: var(--fs-24);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--track-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+
+.t-key {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+
+/* 焦点环：2px、主题色，§6.1/§6.2 键盘可达性要求 */
+:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+/* 强调点：极光青小灯 */
+.dot {
+  width: var(--dock-indicator);
+  height: var(--dock-indicator);
+  border-radius: var(--r-pill);
+  background: var(--accent-1);
+  box-shadow: 0 0 6px rgba(111, 227, 210, 0.65), 0 0 1px rgba(255, 255, 255, 0.9);
+}
+
+/* 减少动效偏好：设计稿也守规矩 */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+/* ---------------------------------------------------------------------------
+   8. 深色实例：液态玻璃在深色壁纸上的正确读法
+      文档 §6.8.1 的"背景不透明度 18%"是材质覆盖层的不透明度语义；
+      在深色底上，覆盖层用墨色（ink）而不是白色，否则玻璃会被抬成一整片乳白。
+      语义不变（仍是 18%~42% 的覆盖层），只是染色方向不同。深色底一律用 .mat--ink。
+   ------------------------------------------------------------------------- */
+[data-material="liquid-glass"] .mat--ink,
+[data-material="liquid-glass"].mat--ink {
+  --mat-fill: rgba(9, 14, 24, 0.42);
+  --mat-fill-2: rgba(9, 14, 24, 0.30);
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.26);
+  --mat-sheen:
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0.05) 46%,
+      rgba(255, 255, 255, 0.13) 50%,
+      rgba(255, 255, 255, 0.05) 54%,
+      rgba(255, 255, 255, 0) 60%
+    ),
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.045) 18%,
+      rgba(255, 255, 255, 0.01) 40%,
+      rgba(255, 255, 255, 0) 60%
+    );
+  --mat-shadow:
+    0 6px 22px rgba(0, 0, 0, 0.34),
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 -20px 30px -24px rgba(0, 0, 0, 0.85);
+}
