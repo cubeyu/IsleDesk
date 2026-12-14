@@ -1,0 +1,88 @@
+/* 基础重置与全局基底 */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: var(--fs-13);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-body);
+  color: var(--text-1);
+  background: var(--ink-950);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 背后两团径向色晕：青 / 靛，让液态玻璃有东西可折射 */
+.isle-root {
+  position: relative;
+  min-height: 100vh;
+  background:
+    radial-gradient(900px 520px at 12% 8%, var(--desk-glow-2), transparent 62%),
+    radial-gradient(760px 460px at 88% 92%, var(--desk-glow-1), transparent 66%),
+    radial-gradient(520px 380px at 58% 46%, var(--desk-glow-3), transparent 70%),
+    linear-gradient(158deg, var(--desk-a) 0%, var(--desk-b) 48%, #0A1019 100%);
+  overflow: hidden;
+}
+
+/* 时间旅行预览：整窗基调随 h 联动（不写壁纸 / 主题 / gamma，仅 WebView 内 dry-run） */
+.isle-root.preview-day {
+  background:
+    radial-gradient(900px 520px at 18% 10%, rgba(124, 140, 248, 0.18), transparent 62%),
+    radial-gradient(760px 460px at 84% 86%, rgba(111, 227, 210, 0.26), transparent 66%),
+    linear-gradient(158deg, #16223A 0%, #1D3149 52%, #13202F 100%);
+}
+.isle-root.preview-twilight {
+  background:
+    radial-gradient(900px 520px at 14% 12%, rgba(124, 140, 248, 0.20), transparent 60%),
+    radial-gradient(760px 460px at 86% 88%, rgba(255, 182, 115, 0.20), transparent 64%),
+    linear-gradient(158deg, #14182B 0%, #241D2E 52%, #10141F 100%);
+}
+.isle-root.preview-night {
+  background:
+    radial-gradient(900px 520px at 16% 10%, rgba(72, 84, 132, 0.24), transparent 62%),
+    radial-gradient(760px 460px at 84% 88%, rgba(38, 52, 86, 0.30), transparent 66%),
+    linear-gradient(158deg, #070A13 0%, #0C101D 52%, #05070D 100%);
+}
+
+/* 文字三档层级 */
+.t-page-title { font-size: var(--fs-18); font-weight: var(--fw-600); line-height: var(--lh-snug); letter-spacing: 0; }
+.t-group-title { font-size: var(--fs-12); font-weight: var(--fw-600); line-height: var(--lh-snug); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-2); }
+.t-field-label { font-size: var(--fs-15); font-weight: var(--fw-500); line-height: var(--lh-snug); }
+.t-desc { font-size: var(--fs-12); font-weight: var(--fw-400); line-height: var(--lh-snug); color: var(--text-2); }
+.t-value { font-size: var(--fs-13); font-weight: var(--fw-500); font-variant-numeric: tabular-nums; }
+.t-key {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+.t-micro { font-size: var(--fs-11); font-weight: var(--fw-500); line-height: var(--lh-snug); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-3); }
+
+/* 键盘可达：焦点环 2px 主题色 */
+:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+/* 禁用态：真 disabled（disabled + tabindex=-1 + aria-disabled） */
+[disabled], [aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+[disabled]:focus-visible { outline: none; }
+
+/* 减少动效偏好 */
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--ink-600); border-radius: var(--r-pill); border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IsleDesk 设置台</title>
+  <meta name="description" content="IsleDesk 唯一用户配置入口与预览载体（Tauri v2 + WebView2 前端骨架）">
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/layout.css">
+  <link rel="stylesheet" href="styles/controls.css">
+</head>
+<body>
+  <div class="isle-root">
+    <div class="isle-shell">
+      <aside class="isle-rail" aria-label="设置台导航">
+        <div class="rail-brand">
+          <div class="rail-brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#EDF2FA" stroke-width="1.6">
+              <path d="M2 11.5 8 3l6 8.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="8" cy="10" r="1.6" fill="#6FE3D2" stroke="none"/>
+            </svg>
+          </div>
+          <div>
+            <div class="rail-brand-name">IsleDesk</div>
+            <div class="rail-brand-sub">设置台 · settings</div>
+          </div>
+        </div>
+        <nav class="rail-nav" aria-label="一级导航"></nav>
+        <div class="rail-footer" data-role="bridge-hint">MockBridge · 离线可用</div>
+      </aside>
+
+      <header class="isle-header">
+        <div class="header-title"></div>
+        <div class="header-status">
+          <div class="health-pill" data-role="health">
+            <span class="health-dot" aria-hidden="true"></span>
+            <span data-role="health-text">连接中…</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="isle-content" tabindex="0" aria-label="设置内容"></main>
+    </div>
+  </div>
+
+  <!-- 纯静态、零构建、零第三方库；顺序即依赖顺序 -->
+  <script src="js/schema.js"></script>
+  <script src="js/state.js"></script>
+  <script src="js/bridge.js"></script>
+  <script src="js/router.js"></script>
+  <script src="js/pages/appearance.js"></script>
+  <script src="js/pages/titlebar.js"></script>
+  <script src="js/pages/automation.js"></script>
+  <script src="js/pages/advanced.js"></script>
+  <script src="js/pages/about.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
