@@ -24,6 +24,10 @@ apps/settings/dist/
 *.log
 crashes/
 .dump/
+config.toml
+*.bak-*
+selftest-config.toml
+*.zip
 
 # 编辑器
 .vscode/*
@@ -35,3 +39,5 @@ crashes/
 Thumbs.db
 desktop.ini
 .DS_Store
+# 太阳历夹具：由 tools/gen_solar_fixtures.py 确定性重生成，不入库
+tests/fixtures/solar.csv
