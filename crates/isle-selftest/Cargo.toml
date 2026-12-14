@@ -1,0 +1,13 @@
+[package]
+name = "isle-selftest"
+description = "IsleDesk 自检与诊断（--selftest / --diagnose）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+isle-appearance = { workspace = true }
+isle-core = { workspace = true }
+isle-win32 = { workspace = true }
