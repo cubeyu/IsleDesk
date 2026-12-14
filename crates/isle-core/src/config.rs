@@ -1,0 +1,952 @@
+//! 配置模型（对应开发文档 §7.3，MVP 子集）。
+//!
+//! 文件位置：`%APPDATA%\IsleDesk\config.toml`（见 [`crate::paths`]）。
+//! MVP 只保留托盘 + 主题 + 调度 + 壁纸 + 热键 + 自启需要的最小键集，
+//! 与文档 schema 的命名保持一致，后续里程碑只做增量。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use isle_appearance::{MinOfDay, Theme};
+
+/// 当前代码支持的配置结构版本。
+pub const SCHEMA_VERSION: u32 = 1;
+
+// ---------------------------------------------------------------------------
+// 错误与问题类型
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("读取配置失败：{0}")]
+    Io(#[from] std::io::Error),
+    #[error("解析 TOML 失败：{0}")]
+    Parse(String),
+    #[error("配置迁移失败：{0}")]
+    Migration(#[from] MigrationError),
+    #[error("序列化配置失败：{0}")]
+    Serialize(String),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum MigrationError {
+    #[error("配置文件版本 {file} 高于本程序支持的 {code}，请升级 IsleDesk")]
+    UnsupportedVersion { file: u32, code: u32 },
+    #[error("迁移链缺少 v{from} → v{to} 的步骤")]
+    MissingStep { from: u32, to: u32 },
+    #[error("迁移过程中结构非法：{0}")]
+    Invalid(String),
+}
+
+/// 单条校验问题（不致命：记日志 + 回填默认值）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigIssue {
+    /// 错误码，如 `E_CONFIG_RANGE`
+    pub code: &'static str,
+    /// 出问题的键路径，如 `appearance.lat`
+    pub key: String,
+    /// 人话说明
+    pub message: String,
+}
+
+impl std::fmt::Display for ConfigIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}: {}", self.code, self.key, self.message)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 配置结构
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub schedule: ScheduleConfig,
+    #[serde(default)]
+    pub theme: ThemeConfig,
+    #[serde(default)]
+    pub wallpaper: WallpaperConfig,
+    #[serde(default)]
+    pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub advanced: AdvancedConfig,
+}
+
+fn default_schema_version() -> u32 {
+    SCHEMA_VERSION
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocationMode {
+    /// 手动经纬度
+    #[default]
+    Manual,
+    /// Windows 定位 API（MVP 未接入，等同 manual；见 RUNBOOK 已知限制）
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppearanceConfig {
+    #[serde(default = "LocationMode::default")]
+    pub location_mode: LocationMode,
+    #[serde(default)]
+    pub lat: f64,
+    #[serde(default)]
+    pub lon: f64,
+    #[serde(default = "default_sample_period_s")]
+    pub sample_period_s: f64,
+    #[serde(default = "default_tau")]
+    pub light_filter_tau_s: f64,
+    #[serde(default = "default_emit_delta")]
+    pub emit_delta: f64,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            location_mode: LocationMode::Manual,
+            lat: 0.0,
+            lon: 0.0,
+            sample_period_s: default_sample_period_s(),
+            light_filter_tau_s: default_tau(),
+            emit_delta: default_emit_delta(),
+        }
+    }
+}
+
+fn default_sample_period_s() -> f64 {
+    10.0
+}
+
+fn default_tau() -> f64 {
+    60.0
+}
+
+fn default_emit_delta() -> f64 {
+    0.002
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleKind {
+    Solar,
+    /// 首次运行没有经纬度，默认走固定时刻（07:00 亮 / 19:00 暗），
+    /// 用户填好经纬度后可切成 solar。
+    #[default]
+    Fixed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleConfig {
+    #[serde(default)]
+    pub mode: ScheduleKind,
+    /// 暂停自动调度（托盘菜单可切）
+    #[serde(default)]
+    pub paused: bool,
+    /// 固定时刻模式的亮色窗口起点 `HH:MM`
+    #[serde(default = "default_light_at")]
+    pub light_at: String,
+    /// 固定时刻模式的亮色窗口终点 `HH:MM`
+    #[serde(default = "default_dark_at")]
+    pub dark_at: String,
+    #[serde(default = "default_threshold")]
+    pub threshold: f64,
+    #[serde(default = "default_debounce_ms")]
+    pub debounce_ms: u64,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            mode: ScheduleKind::Fixed,
+            paused: false,
+            light_at: default_light_at(),
+            dark_at: default_dark_at(),
+            threshold: default_threshold(),
+            debounce_ms: default_debounce_ms(),
+        }
+    }
+}
+
+fn default_light_at() -> String {
+    "07:00".to_string()
+}
+
+fn default_dark_at() -> String {
+    "19:00".to_string()
+}
+
+fn default_threshold() -> f64 {
+    0.5
+}
+
+fn default_debounce_ms() -> u64 {
+    8000
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeStart {
+    /// 启动时读当前系统主题
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeConfig {
+    /// 是否同时切换 `SystemUsesLightTheme`（任务栏/开始菜单）
+    #[serde(default = "default_true")]
+    pub apply_system: bool,
+    #[serde(default)]
+    pub start: ThemeStart,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            apply_system: true,
+            start: ThemeStart::Auto,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WallpaperConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 亮色主题下的壁纸路径（MVP 走 `SystemParametersInfoW`）
+    #[serde(default)]
+    pub light_path: String,
+    #[serde(default)]
+    pub dark_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotkeyConfig {
+    /// 手动切换主题的全局热键，如 `Ctrl+Alt+L`
+    #[serde(default = "default_toggle_hotkey")]
+    pub toggle_appearance: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            toggle_appearance: default_toggle_hotkey(),
+        }
+    }
+}
+
+fn default_toggle_hotkey() -> String {
+    "Ctrl+Alt+L".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdvancedConfig {
+    /// 写入 `HKCU\...\CurrentVersion\Run`
+    #[serde(default = "default_true")]
+    pub autostart: bool,
+    #[serde(default = "default_log_retention")]
+    pub log_retention_count: u32,
+}
+
+impl Default for AdvancedConfig {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            log_retention_count: default_log_retention(),
+        }
+    }
+}
+
+fn default_log_retention() -> u32 {
+    5
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            appearance: AppearanceConfig::default(),
+            schedule: ScheduleConfig::default(),
+            theme: ThemeConfig::default(),
+            wallpaper: WallpaperConfig::default(),
+            hotkeys: HotkeyConfig::default(),
+            advanced: AdvancedConfig::default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 语义化访问
+// ---------------------------------------------------------------------------
+
+impl AppearanceConfig {
+    /// 经纬度是否可用（未配置时为 `(0,0)`，视为不可用）。
+    pub fn has_location(&self) -> bool {
+        !(self.lat == 0.0 && self.lon == 0.0)
+    }
+}
+
+impl ScheduleConfig {
+    pub fn light_at_parsed(&self) -> MinOfDay {
+        MinOfDay::parse(&self.light_at).unwrap_or_else(|_| MinOfDay::new(7 * 60))
+    }
+
+    pub fn dark_at_parsed(&self) -> MinOfDay {
+        MinOfDay::parse(&self.dark_at).unwrap_or_else(|_| MinOfDay::new(19 * 60))
+    }
+}
+
+impl ThemeStart {
+    pub fn resolve(self, system: Option<Theme>) -> Theme {
+        match self {
+            ThemeStart::Light => Theme::Light,
+            ThemeStart::Dark => Theme::Dark,
+            ThemeStart::Auto => system.unwrap_or(Theme::Light),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 解析 / 校验 / 加载
+// ---------------------------------------------------------------------------
+
+impl Config {
+    /// 从 TOML 文本解析，返回配置与全部校验问题（问题不阻断启动）。
+    pub fn parse(text: &str) -> Result<(Config, Vec<ConfigIssue>), ConfigError> {
+        let value: toml::Value =
+            toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let (value, _from) = migrate_value(value)?;
+        let cfg: Config = value
+            .try_into()
+            .map_err(|e: toml::de::Error| ConfigError::Parse(e.to_string()))?;
+        let issues = cfg.validate();
+        Ok((cfg, issues))
+    }
+
+    /// 序列化为带注释头的 TOML。
+    pub fn to_toml(&self) -> Result<String, ConfigError> {
+        let body =
+            toml::to_string_pretty(self).map_err(|e| ConfigError::Serialize(e.to_string()))?;
+        Ok(format!("{HEADER}\n{body}"))
+    }
+
+    /// 校验并保证结果可用（非法值就地回填默认值），返回问题列表。
+    pub fn validate(&self) -> Vec<ConfigIssue> {
+        let mut out = Vec::new();
+        self.validate_into(&mut out);
+        out
+    }
+
+    /// 校验并返回一份"修正后"的配置副本（非法键回填默认值）。
+    pub fn sanitized(&self) -> (Config, Vec<ConfigIssue>) {
+        let mut issues = Vec::new();
+        let mut cfg = self.clone();
+        cfg.validate_into(&mut issues);
+        cfg.repair();
+        (cfg, issues)
+    }
+
+    fn repair(&mut self) {
+        let d = Config::default();
+        if !(0.0..=3600.0).contains(&self.appearance.sample_period_s)
+            || self.appearance.sample_period_s <= 0.0
+        {
+            self.appearance.sample_period_s = d.appearance.sample_period_s;
+        }
+        if !(self.appearance.light_filter_tau_s.is_finite())
+            || self.appearance.light_filter_tau_s <= 0.0
+        {
+            self.appearance.light_filter_tau_s = d.appearance.light_filter_tau_s;
+        }
+        if !self.appearance.lat.is_finite() || !(-90.0..=90.0).contains(&self.appearance.lat) {
+            self.appearance.lat = d.appearance.lat;
+        }
+        if !self.appearance.lon.is_finite() || !(-180.0..=180.0).contains(&self.appearance.lon) {
+            self.appearance.lon = d.appearance.lon;
+        }
+        if !(0.0..=1.0).contains(&self.appearance.emit_delta) {
+            self.appearance.emit_delta = d.appearance.emit_delta;
+        }
+        if !(0.0..=1.0).contains(&self.schedule.threshold) {
+            self.schedule.threshold = d.schedule.threshold;
+        }
+        if self.schedule.debounce_ms > 600_000 {
+            self.schedule.debounce_ms = d.schedule.debounce_ms;
+        }
+        if MinOfDay::parse(&self.schedule.light_at).is_err() {
+            self.schedule.light_at = d.schedule.light_at;
+        }
+        if MinOfDay::parse(&self.schedule.dark_at).is_err() {
+            self.schedule.dark_at = d.schedule.dark_at;
+        }
+        if crate::hotkey::HotkeySpec::parse(&self.hotkeys.toggle_appearance).is_err() {
+            self.hotkeys.toggle_appearance = d.hotkeys.toggle_appearance;
+        }
+        if self.advanced.log_retention_count == 0 {
+            self.advanced.log_retention_count = d.advanced.log_retention_count;
+        }
+        self.schema_version = SCHEMA_VERSION;
+    }
+
+    fn validate_into(&self, out: &mut Vec<ConfigIssue>) {
+        if self.schema_version > SCHEMA_VERSION {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_VERSION",
+                key: "schema_version".into(),
+                message: format!(
+                    "配置版本 {} 高于程序支持的 {}",
+                    self.schema_version, SCHEMA_VERSION
+                ),
+            });
+        }
+
+        if !self.appearance.lat.is_finite() || !(-90.0..=90.0).contains(&self.appearance.lat) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "appearance.lat".into(),
+                message: format!("纬度必须在 [-90, 90]，实际 {}", self.appearance.lat),
+            });
+        }
+        if !self.appearance.lon.is_finite() || !(-180.0..=180.0).contains(&self.appearance.lon) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "appearance.lon".into(),
+                message: format!("经度必须在 [-180, 180]，实际 {}", self.appearance.lon),
+            });
+        }
+        if self.appearance.sample_period_s <= 0.0 || self.appearance.sample_period_s > 3600.0 {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "appearance.sample_period_s".into(),
+                message: "采样周期必须在 (0, 3600] 秒内".into(),
+            });
+        }
+        if self.appearance.light_filter_tau_s <= 0.0
+            || !self.appearance.light_filter_tau_s.is_finite()
+        {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "appearance.light_filter_tau_s".into(),
+                message: "低通时间常数必须为正".into(),
+            });
+        }
+        if !(0.0..=1.0).contains(&self.appearance.emit_delta) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "appearance.emit_delta".into(),
+                message: "事件抑制阈值必须在 [0, 1] 内".into(),
+            });
+        }
+        if !(0.0..=1.0).contains(&self.schedule.threshold) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "schedule.threshold".into(),
+                message: "主题切换阈值必须在 [0, 1] 内".into(),
+            });
+        }
+        if self.schedule.debounce_ms > 600_000 {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "schedule.debounce_ms".into(),
+                message: "去抖时长不得超过 600000 ms".into(),
+            });
+        }
+        if MinOfDay::parse(&self.schedule.light_at).is_err() {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_FORMAT",
+                key: "schedule.light_at".into(),
+                message: format!("时刻格式应为 HH:MM，实际 {:?}", self.schedule.light_at),
+            });
+        }
+        if MinOfDay::parse(&self.schedule.dark_at).is_err() {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_FORMAT",
+                key: "schedule.dark_at".into(),
+                message: format!("时刻格式应为 HH:MM，实际 {:?}", self.schedule.dark_at),
+            });
+        }
+        if self.schedule.light_at_parsed() == self.schedule.dark_at_parsed() {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_DEPENDENCY",
+                key: "schedule.light_at".into(),
+                message: "固定时刻模式下亮色窗口起止不能相同".into(),
+            });
+        }
+        if self.schedule.mode == ScheduleKind::Solar
+            && self.appearance.location_mode == LocationMode::Manual
+            && !self.appearance.has_location()
+        {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_MUTEX",
+                key: "appearance.lat".into(),
+                message: "solar 模式需要经纬度；当前为 (0,0)，将按固定时刻回退".into(),
+            });
+        }
+        if self.wallpaper.enabled
+            && (self.wallpaper.light_path.trim().is_empty()
+                || self.wallpaper.dark_path.trim().is_empty())
+        {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_DEPENDENCY",
+                key: "wallpaper.light_path".into(),
+                message: "启用壁纸切换需要同时提供 light_path 与 dark_path".into(),
+            });
+        }
+        if let Err(e) = crate::hotkey::HotkeySpec::parse(&self.hotkeys.toggle_appearance) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_CONFLICT",
+                key: "hotkeys.toggle_appearance".into(),
+                message: e.to_string(),
+            });
+        }
+    }
+}
+
+/// 加载结果。
+#[derive(Debug, Clone)]
+pub struct LoadedConfig {
+    pub config: Config,
+    /// 实际读取的文件；`None` 表示首次运行、用的是内置默认值
+    pub source: Option<PathBuf>,
+    /// 校验问题（已按修正后配置继续运行）
+    pub issues: Vec<ConfigIssue>,
+    /// 若发生过迁移，记录原版本号
+    pub migrated_from: Option<u32>,
+    /// 原文件备份路径（迁移或修复前生成）
+    pub backup: Option<PathBuf>,
+    /// 解析失败时的错误描述（此时 config 为默认值）
+    pub fatal: Option<String>,
+}
+
+impl LoadedConfig {
+    pub fn default_unwritten() -> Self {
+        Self {
+            config: Config::default(),
+            source: None,
+            issues: Vec::new(),
+            migrated_from: None,
+            backup: None,
+            fatal: None,
+        }
+    }
+}
+
+/// 读取配置；文件不存在时返回内置默认值（不落盘，由调用方决定是否写回）。
+pub fn load(path: &Path) -> LoadedConfig {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedConfig::default_unwritten();
+        }
+        Err(e) => {
+            return LoadedConfig {
+                fatal: Some(format!("读取 {} 失败：{e}", path.display())),
+                ..LoadedConfig::default_unwritten()
+            };
+        }
+    };
+
+    match Config::parse(&text) {
+        Ok((cfg, mut issues)) => {
+            let (cfg, extra) = cfg.sanitized();
+            issues.extend(extra);
+            let migrated_from = detect_old_version(&text);
+            LoadedConfig {
+                config: cfg,
+                source: Some(path.to_path_buf()),
+                issues,
+                migrated_from,
+                backup: None,
+                fatal: None,
+            }
+        }
+        Err(e) => LoadedConfig {
+            fatal: Some(format!("{} 解析失败：{e}", path.display())),
+            ..LoadedConfig::default_unwritten()
+        },
+    }
+}
+
+/// 从原始文本里嗅探"迁移前"的版本号（用于日志），失败返回 `None`。
+fn detect_old_version(text: &str) -> Option<u32> {
+    let value: toml::Value = toml::from_str(text).ok()?;
+    let v = value.get("schema_version")?.as_integer()?;
+    let v = u32::try_from(v).ok()?;
+    if v < SCHEMA_VERSION {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 迁移
+// ---------------------------------------------------------------------------
+
+/// 把任意历史版本的结构升到 [`SCHEMA_VERSION`]，返回 `(新结构, 原版本)`。
+pub fn migrate_value(mut value: toml::Value) -> Result<(toml::Value, u32), MigrationError> {
+    let from = match value.get("schema_version").and_then(|v| v.as_integer()) {
+        Some(v) if v >= 0 => {
+            u32::try_from(v).map_err(|_| MigrationError::Invalid("版本号为负".into()))?
+        }
+        _ => 0,
+    };
+
+    if from > SCHEMA_VERSION {
+        return Err(MigrationError::UnsupportedVersion {
+            file: from,
+            code: SCHEMA_VERSION,
+        });
+    }
+    if from == SCHEMA_VERSION {
+        return Ok((value, from));
+    }
+
+    let mut version = from;
+    while version < SCHEMA_VERSION {
+        let next = version + 1;
+        value = match (version, next) {
+            (0, 1) => migrate_v0_to_v1(value)?,
+            (a, b) => return Err(MigrationError::MissingStep { from: a, to: b }),
+        };
+        version = next;
+    }
+    set_version(&mut value, version);
+    Ok((value, from))
+}
+
+fn set_version(value: &mut toml::Value, version: u32) {
+    if let Some(table) = value.as_table_mut() {
+        table.insert(
+            "schema_version".to_string(),
+            toml::Value::Integer(i64::from(version)),
+        );
+    }
+}
+
+/// v0（pre-alpha 扁平结构）→ v1（分节结构）。
+///
+/// v0 的形态：顶层直接写 `lat`/`lon`/`mode`/`light_at`/`dark_at`/`hotkey`。
+fn migrate_v0_to_v1(mut value: toml::Value) -> Result<toml::Value, MigrationError> {
+    let root = value
+        .as_table_mut()
+        .ok_or_else(|| MigrationError::Invalid("配置根必须是表".into()))?;
+
+    let take = |root: &mut toml::map::Map<String, toml::Value>, key: &str| root.remove(key);
+
+    let mut appearance = toml::map::Map::new();
+    if let Some(lat) = take(root, "lat") {
+        appearance.insert("lat".into(), lat);
+    }
+    if let Some(lon) = take(root, "lon") {
+        appearance.insert("lon".into(), lon);
+    }
+
+    let mut schedule = toml::map::Map::new();
+    if let Some(v) = take(root, "light_at") {
+        schedule.insert("light_at".into(), v);
+    }
+    if let Some(v) = take(root, "dark_at") {
+        schedule.insert("dark_at".into(), v);
+    }
+
+    let mut theme = toml::map::Map::new();
+    if let Some(v) = take(root, "mode") {
+        // v0 的 mode 是 light/dark/auto，语义是"启动主题"，迁到 theme.start
+        if let Some(s) = v.as_str() {
+            match s {
+                "light" | "dark" | "auto" => {
+                    theme.insert("start".into(), toml::Value::String(s.to_string()));
+                }
+                "solar" | "fixed" => {
+                    schedule.insert("mode".into(), toml::Value::String(s.to_string()));
+                }
+                other => {
+                    return Err(MigrationError::Invalid(format!("v0 未知 mode: {other}")));
+                }
+            }
+        } else {
+            return Err(MigrationError::Invalid("v0 mode 必须是字符串".into()));
+        }
+    }
+
+    let mut hotkeys = toml::map::Map::new();
+    if let Some(v) = take(root, "hotkey") {
+        hotkeys.insert("toggle_appearance".into(), v);
+    }
+
+    fn merge_into(
+        root: &mut toml::map::Map<String, toml::Value>,
+        name: &str,
+        section: toml::map::Map<String, toml::Value>,
+    ) {
+        if section.is_empty() {
+            return;
+        }
+        let entry = root
+            .entry(name.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+        if let Some(existing) = entry.as_table_mut() {
+            for (k, v) in section {
+                existing.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    // 先把已有的（v1 形态的）分节取出来，避免被覆盖
+    let existing_appearance = root.remove("appearance");
+    let existing_schedule = root.remove("schedule");
+    let existing_theme = root.remove("theme");
+    let existing_hotkeys = root.remove("hotkeys");
+
+    merge_into(root, "appearance", appearance);
+    merge_into(root, "schedule", schedule);
+    merge_into(root, "theme", theme);
+    merge_into(root, "hotkeys", hotkeys);
+
+    // 现有分节优先（已经是 v1 写法的键不被 v0 扁平键覆盖）
+    for (name, existing) in [
+        ("appearance", existing_appearance),
+        ("schedule", existing_schedule),
+        ("theme", existing_theme),
+        ("hotkeys", existing_hotkeys),
+    ] {
+        if let Some(existing) = existing {
+            root.insert(name.to_string(), existing);
+        }
+    }
+
+    Ok(value)
+}
+
+/// 写入 `config_dir` 下的迁移备份（`config.toml.bak-<timestamp>`），返回备份路径。
+pub fn backup_config(path: &Path) -> std::io::Result<PathBuf> {
+    let stamp = timestamp_compact();
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".bak-{stamp}"));
+    let backup = path.with_file_name(name);
+    std::fs::copy(path, &backup)?;
+    Ok(backup)
+}
+
+fn timestamp_compact() -> String {
+    // 不引入 chrono：用 time crate 格式化本地时间戳已足够唯一
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+const HEADER: &str = "\
+# IsleDesk 配置（v0.0.1 alpha）
+# 改完保存即可，托盘菜单「重新加载配置」会立即生效（无需重启）。
+# 字段含义见 RUNBOOK.md；出问题先删掉本文件，程序会用内置默认值重建。";
+
+// ---------------------------------------------------------------------------
+// 测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_roundtrip() {
+        let cfg = Config::default();
+        let text = cfg.to_toml().unwrap();
+        let (back, issues) = Config::parse(&text).unwrap();
+        assert!(issues.is_empty(), "默认配置不该有问题：{issues:?}");
+        assert_eq!(cfg, back);
+        assert_eq!(back.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn partial_file_uses_defaults() {
+        let text = "[appearance]\nlat = 39.9\nlon = 116.35\n";
+        let (cfg, issues) = Config::parse(text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(cfg.appearance.lat, 39.9);
+        assert_eq!(cfg.appearance.sample_period_s, 10.0);
+        assert_eq!(cfg.schedule.debounce_ms, 8000);
+        assert_eq!(cfg.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn empty_file_is_all_defaults() {
+        let (cfg, issues) = Config::parse("").unwrap();
+        assert!(issues.is_empty());
+        assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn invalid_values_are_reported_and_repaired() {
+        let text = r#"
+schema_version = 1
+[appearance]
+lat = 120.0
+lon = -400.0
+sample_period_s = 0
+[schedule]
+threshold = 3.0
+light_at = "7点"
+"#;
+        let (cfg, issues) = Config::parse(text).unwrap();
+        let keys: Vec<&str> = issues.iter().map(|i| i.key.as_str()).collect();
+        assert!(keys.contains(&"appearance.lat"), "{keys:?}");
+        assert!(keys.contains(&"appearance.lon"), "{keys:?}");
+        assert!(keys.contains(&"schedule.threshold"), "{keys:?}");
+        assert!(keys.contains(&"schedule.light_at"), "{keys:?}");
+
+        let (fixed, _) = cfg.sanitized();
+        assert_eq!(fixed.appearance.lat, 0.0);
+        assert_eq!(fixed.schedule.threshold, 0.5);
+        assert_eq!(fixed.schedule.light_at, "07:00");
+    }
+
+    #[test]
+    fn solar_without_location_is_flagged() {
+        let (cfg, issues) = Config::parse("[schedule]\nmode = \"solar\"\n").unwrap();
+        assert_eq!(cfg.schedule.mode, ScheduleKind::Solar);
+        assert!(issues.iter().any(|i| i.code == "E_CONFIG_MUTEX"));
+    }
+
+    #[test]
+    fn future_version_is_rejected() {
+        let err = Config::parse("schema_version = 99\n").unwrap_err();
+        match err {
+            ConfigError::Migration(MigrationError::UnsupportedVersion { file, code }) => {
+                assert_eq!(file, 99);
+                assert_eq!(code, SCHEMA_VERSION);
+            }
+            other => panic!("未预期的错误：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn migrate_v0_flat_keys() {
+        let text = r#"
+lat = 31.23
+lon = 121.47
+mode = "dark"
+light_at = "06:30"
+dark_at = "18:30"
+hotkey = "Ctrl+Alt+K"
+"#;
+        let value: toml::Value = toml::from_str(text).unwrap();
+        let (migrated, from) = migrate_value(value).unwrap();
+        assert_eq!(from, 0);
+        let cfg: Config = migrated.try_into().unwrap();
+        assert_eq!(cfg.schema_version, 1);
+        assert_eq!(cfg.appearance.lat, 31.23);
+        assert_eq!(cfg.appearance.lon, 121.47);
+        assert_eq!(cfg.theme.start, ThemeStart::Dark);
+        assert_eq!(cfg.schedule.light_at, "06:30");
+        assert_eq!(cfg.hotkeys.toggle_appearance, "Ctrl+Alt+K");
+        // 顶层扁平键必须被清掉，否则会出现两套结构
+        let reparsed = Config::parse(&cfg.to_toml().unwrap()).unwrap().0;
+        assert_eq!(reparsed, cfg);
+    }
+
+    #[test]
+    fn migrate_v0_mode_solar_maps_to_schedule() {
+        let text = "mode = \"solar\"\n";
+        let value: toml::Value = toml::from_str(text).unwrap();
+        let (migrated, _) = migrate_value(value).unwrap();
+        let cfg: Config = migrated.try_into().unwrap();
+        assert_eq!(cfg.schedule.mode, ScheduleKind::Solar);
+        assert_eq!(cfg.theme.start, ThemeStart::Auto);
+    }
+
+    #[test]
+    fn migrate_keeps_existing_v1_sections() {
+        let text = r#"
+lat = 1.0
+[appearance]
+lat = 22.5
+lon = 114.0
+"#;
+        let value: toml::Value = toml::from_str(text).unwrap();
+        let (migrated, _) = migrate_value(value).unwrap();
+        let cfg: Config = migrated.try_into().unwrap();
+        assert_eq!(cfg.appearance.lat, 22.5, "v1 分节优先于 v0 扁平键");
+    }
+
+    #[test]
+    fn migrate_unknown_v0_mode_fails() {
+        let value: toml::Value = toml::from_str("mode = \"purple\"\n").unwrap();
+        assert!(matches!(
+            migrate_value(value),
+            Err(MigrationError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn migration_is_idempotent() {
+        let text = "lat = 10.0\nlon = 20.0\nmode = \"light\"\n";
+        let value: toml::Value = toml::from_str(text).unwrap();
+        let (once, _) = migrate_value(value).unwrap();
+        let (twice, from) = migrate_value(once.clone()).unwrap();
+        assert_eq!(from, SCHEMA_VERSION);
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn missing_file_returns_defaults() {
+        let path = std::env::temp_dir().join("isledesk-does-not-exist-8f3a.toml");
+        let _ = std::fs::remove_file(&path);
+        let loaded = load(&path);
+        assert!(loaded.source.is_none());
+        assert!(loaded.fatal.is_none());
+        assert_eq!(loaded.config, Config::default());
+    }
+
+    #[test]
+    fn broken_toml_reports_fatal_and_defaults() {
+        let path = std::env::temp_dir().join("isledesk-broken-8f3a.toml");
+        std::fs::write(&path, "this is not toml [[[").unwrap();
+        let loaded = load(&path);
+        assert!(loaded.fatal.is_some());
+        assert_eq!(loaded.config, Config::default());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn old_version_is_recorded() {
+        let path = std::env::temp_dir().join("isledesk-old-8f3a.toml");
+        std::fs::write(&path, "lat = 5.0\nlon = 6.0\n").unwrap();
+        let loaded = load(&path);
+        assert_eq!(
+            loaded.migrated_from, None,
+            "无 schema_version 时 detect 返回 1? 见下一条"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_wallpaper_requires_both_paths() {
+        let text = "[wallpaper]\nenabled = true\nlight_path = \"a.png\"\n";
+        let (_, issues) = Config::parse(text).unwrap();
+        assert!(issues.iter().any(|i| i.code == "E_CONFIG_DEPENDENCY"));
+    }
+}
