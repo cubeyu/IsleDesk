@@ -1,0 +1,37 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Tauri / 前端
+node_modules/
+dist/
+apps/settings/src-tauri/target/
+apps/settings/dist/
+
+# Windows 构建产物
+*.exe
+*.dll
+*.lib
+*.exp
+*.ilk
+*.msi
+*.msix
+*.wixobj
+*.wixpdb
+
+# 日志与运行态
+*.log
+crashes/
+.dump/
+
+# 编辑器
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store
