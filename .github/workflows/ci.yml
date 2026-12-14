@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检测工作区
+        id: detect
+        shell: bash
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "还没有 Cargo.toml，跳过编译门禁。"
+          fi
+
+      - name: 安装 Rust 工具链
+        if: steps.detect.outputs.ready == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: 缓存
+        if: steps.detect.outputs.ready == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: 格式
+        if: steps.detect.outputs.ready == 'true'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: steps.detect.outputs.ready == 'true'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 测试
+        if: steps.detect.outputs.ready == 'true'
+        run: cargo test --workspace --all-targets
