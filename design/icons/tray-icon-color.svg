@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- 16 网格独立重画，全部整数坐标；仅岛青 + 日橙两色，水纹用岛青 60% -->
+  <!-- 日弧：日光橙 -->
+  <path d="M 4 5 A 4 4 0 0 1 12 5" fill="none" stroke="#FFB673" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- 岛：极光青实心 -->
+  <path d="M 3 8 L 13 8 L 12 11 L 4 11 Z" fill="#6FE3D2"/>
+  <!-- 水纹：极光青 60%，一长一短 -->
+  <path d="M 3 13 Q 5 12 7 13 Q 9 14 11 13" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M 8 15 Q 10 14 12 15" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round"/>
+</svg>

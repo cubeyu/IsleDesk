@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <!-- 克制双色：深海靛 → 更深靛蓝，无高饱和塑料过渡 -->
+    <linearGradient id="isle-bg" x1="0" y1="0" x2="0.72" y2="1">
+      <stop offset="0" stop-color="#7C8CF8"/>
+      <stop offset="1" stop-color="#3B3F86"/>
+    </linearGradient>
+    <!-- 顶部 1px 级白 8% 内高光 -->
+    <linearGradient id="isle-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="0.4" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- 底部内暗边，压住塑料片感 -->
+    <linearGradient id="isle-shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.55" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.18"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角方形底：superellipse 观感，圆角 56 -->
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#isle-bg)"/>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#isle-sheen)"/>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#isle-shade)"/>
+
+  <!-- 日弧：日光橙单色弧线 -->
+  <path d="M 92 94 A 36 36 0 0 1 164 94" fill="none" stroke="#FFB673" stroke-width="8" stroke-linecap="round"/>
+  <!-- 岛：极光青实心 -->
+  <path d="M 78 126 L 178 126 L 162 170 L 94 170 Z" fill="#6FE3D2"/>
+  <!-- 水纹：极光青 60% 透明度，一长一短 -->
+  <path d="M 70 186 Q 90 178 110 186 Q 130 179 150 186" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="8" stroke-linecap="round"/>
+  <path d="M 104 200 Q 119 194 134 200 Q 145 195 156 200" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="8" stroke-linecap="round"/>
+</svg>

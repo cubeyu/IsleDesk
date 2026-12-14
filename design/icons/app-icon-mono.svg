@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 日出弧：弧口朝下，与岛顶留 32 单位负空间 -->
+  <path d="M 92 94 A 36 36 0 0 1 164 94"/>
+  <!-- 岛剪影：顶边平直，两侧向下收，底边水平基线 -->
+  <path d="M 78 126 L 178 126 L 162 170 L 94 170 Z"/>
+  <!-- 水纹：一长一短，不等宽 -->
+  <path d="M 70 186 Q 90 178 110 186 Q 130 179 150 186"/>
+  <path d="M 104 200 Q 119 194 134 200 Q 145 195 156 200"/>
+</svg>

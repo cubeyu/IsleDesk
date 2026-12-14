@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 16 网格独立重画，全部整数坐标；格内 1 单位 = 1px -->
+  <!-- 日出弧：弧口朝下，圆心 (8,5)，半径 4 -->
+  <path d="M 4 5 A 4 4 0 0 1 12 5"/>
+  <!-- 岛：剪影实心；顶边平直 (3,8)-(13,8)，两侧下收至基线 (4,11)-(12,11) -->
+  <path d="M 3 8 L 13 8 L 12 11 L 4 11 Z" fill="currentColor" stroke="none"/>
+  <!-- 水纹：长纹 (3,13)→(11,13)，短纹 (8,15)→(12,15) -->
+  <path d="M 3 13 Q 5 12 7 13 Q 9 14 11 13"/>
+  <path d="M 8 15 Q 10 14 12 15"/>
+</svg>
