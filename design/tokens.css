@@ -380,6 +380,27 @@
     transition-duration: 1ms !important;
   }
 }
+/* 深色底上的亚克力：重磨砂。§6.8.1 的 12% 是在浅色壁纸上的读法；
+   深色壁纸上同样的覆盖层会看不见，因此深底走"重霜"实例：覆盖率 55%、模糊不变。 */
+[data-material="acrylic"] .mat--ink,
+[data-material="acrylic"].mat--ink {
+  --mat-fill: rgba(18, 24, 38, 0.55);
+  --mat-saturate: 118%;
+  --mat-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* 深色底上的轻拟物：必须实心且看得出明暗，否则双影在黑底上等于没有 */
+[data-material="neumorph"] .mat--ink,
+[data-material="neumorph"].mat--ink {
+  --mat-fill: #232C41;
+  --mat-shadow:
+    6px 6px 14px rgba(2, 4, 9, 0.72),
+    -5px -5px 12px rgba(120, 140, 180, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
 /* ---------------------------------------------------------------------------
    8. 深色实例：液态玻璃在深色壁纸上的正确读法
       文档 §6.8.1 的"背景不透明度 18%"是材质覆盖层的不透明度语义；
