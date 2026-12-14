@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-canvas-width="1600" data-canvas-height="2185" data-material="liquid-glass">
+<head>
+<style id="isf-font">
+@font-face {
+  font-family: "Source Han Sans SC VF";
+  src: url("https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/infinite-canvas/fonts/v1/source-han-sans-sc-vf/source-han-sans-sc-vf.otf") format("opentype");
+  font-weight: 250 900;
+  font-style: normal;
+  font-display: swap;
+}
+</style>
+
+<meta charset="utf-8">
+<title>IsleDesk · Dock 视觉稿</title>
+<style>
+/* ==== TOKENS INLINE (design/tokens.css 全文) ==== */
+/* ============================================================================
+   IsleDesk · 视觉令牌 v1.0
+   一份尺寸令牌（:root），四层材质令牌（[data-material]）。
+   切换材质只换材质层，尺寸、字号、圆角阶梯不动。
+   对齐开发文档 §6.8.1（四套风格材质参数表）与 §6.1/§6.2/§6.3（表面尺寸）。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------------------
+   0. 尺寸 / 排版 / 色彩 —— 四套风格共用，任何人不得在页面里写新的数值
+   ------------------------------------------------------------------------- */
+:root {
+  /* 圆角阶梯（DIP）。像素方块风格在材质层把 --mat-radius 覆盖为 0 */
+  --r-0: 0px;
+  --r-4: 4px;
+  --r-6: 6px;
+  --r-8: 8px;
+  --r-10: 10px;
+  --r-12: 12px;
+  --r-14: 14px;
+  --r-16: 16px;
+  --r-18: 18px;
+  --r-20: 20px;
+  --r-22: 22px;
+  --r-24: 24px;
+  --r-28: 28px;
+  --r-pill: 999px;
+
+  /* 间距阶梯（DIP） */
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-6: 6px;
+  --sp-8: 8px;
+  --sp-10: 10px;
+  --sp-12: 12px;
+  --sp-16: 16px;
+  --sp-20: 20px;
+  --sp-24: 24px;
+  --sp-32: 32px;
+  --sp-40: 40px;
+  --sp-56: 56px;
+  --sp-72: 72px;
+
+  /* 字号阶梯（sp = DIP）。七档，够表达层级，不再新增 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+
+  --lh-tight: 1.15;
+  --lh-snug: 1.35;
+  --lh-body: 1.5;
+
+  --fw-400: 400;
+  --fw-500: 500;
+  --fw-600: 600;
+  --track-caps: 0.08em;   /* 全大写小标题用 */
+  --track-num: -0.01em;   /* 数值收紧，读数更稳 */
+
+  /* 表面尺寸（§6.1 / §6.2 / §6.3） */
+  --dock-thickness: 64px;
+  --dock-icon: 40px;
+  --dock-icon-hover: 60px;
+  --dock-gap: 10px;
+  --dock-pad: 8px;
+  --dock-indicator: 8px;
+  --dock-edge-margin: 16px;
+
+  --bar-height: 36px;
+  --bar-pad-x: 12px;
+  --bar-seg-gap: 16px;
+
+  --island-h: 48px;
+  --island-w: 128px;
+  --island-w-expanded: 320px;
+  --island-w-multi: 360px;
+  --island-pad: 10px;
+
+  /* 色板：深海基底 + 极光青 + 日光，不用纯黑纯白 */
+  --ink-950: #04060B;
+  --ink-900: #070A12;
+  --ink-850: #0A0E19;
+  --ink-800: #0D121F;
+  --ink-750: #111726;
+  --ink-700: #161D2E;
+  --ink-600: #1E2740;
+
+  --text-1: #EDF2FA;
+  --text-2: #A7B3C6;
+  --text-3: #6C7789;
+  --text-4: #4A5468;
+
+  --accent-1: #6FE3D2;   /* 极光青：主强调 */
+  --accent-2: #7C8CF8;   /* 深海靛：次强调 */
+  --accent-3: #FFB673;   /* 日光橙：亮度/日落语义 */
+  --ok: #63E6A6;
+  --warn: #FFC86B;
+  --danger: #FF6B72;
+
+  /* 动效（§6.8.2 / §6.8.3），参数表见 design/motion.md */
+  --dur-press: 100ms;
+  --dur-hover: 180ms;
+  --dur-hide: 180ms;
+  --dur-morph: 220ms;
+  --dur-morph-multi: 260ms;
+  --dur-card-in: 260ms;
+  --dur-card-out: 180ms;
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+  /* 桌面模拟底色（设计稿画布，不是产品素材） */
+  --desk-a: #0B1220;
+  --desk-b: #131C2E;
+  --desk-glow-1: rgba(111, 227, 210, 0.20);
+  --desk-glow-2: rgba(124, 140, 248, 0.22);
+  --desk-glow-3: rgba(255, 182, 115, 0.14);
+}
+
+/* ---------------------------------------------------------------------------
+   1. 材质层：亚克力 acrylic（§6.8.1：底 12%、模糊 30 DIP、边框 1px 10%、圆角 16）
+   ------------------------------------------------------------------------- */
+[data-material="acrylic"] {
+  --mat-radius: var(--r-16);
+  --mat-fill: rgba(22, 29, 46, 0.12);
+  --mat-fill-2: rgba(22, 29, 46, 0.30);
+  --mat-blur: 30px;
+  --mat-saturate: 130%;
+  --mat-border: 1px solid rgba(255, 255, 255, 0.10);
+  --mat-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --mat-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.10) 0%,
+    rgba(255, 255, 255, 0.03) 38%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   2. 材质层：轻拟物 neumorph（§6.8.1：底 100%、无模糊、无边框、圆角 20、
+      双影 6/6/12 18% 暗 + -6/-6/12 60% 亮、顶部 1px 内高光）
+   ------------------------------------------------------------------------- */
+[data-material="neumorph"] {
+  --mat-radius: var(--r-20);
+  --mat-fill: #1A2233;
+  --mat-fill-2: #1E2740;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: none;
+  --mat-shadow:
+    6px 6px 12px rgba(3, 6, 12, 0.55),
+    -6px -6px 12px rgba(122, 142, 180, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --mat-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.07) 0%,
+    rgba(255, 255, 255, 0) 46%
+  );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.35);
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   3. 材质层：液态玻璃 liquid-glass —— 主角
+      §6.8.1 基线：底 18%、模糊 12 DIP、边框 1.5px 35% 白、圆角 18、
+      阴影 0/4/16/20%、顶部 1px 白 40% 内高光
+      在基线之上补三层：sheen（两层线性渐变的斜向柔光 + 细窄镜面条）、
+      底部暗边、内阴影；再叠一层极轻的折射噪点。
+   ------------------------------------------------------------------------- */
+[data-material="liquid-glass"] {
+  --mat-radius: var(--r-18);
+  --mat-fill: rgba(255, 255, 255, 0.18);
+  --mat-fill-2: rgba(255, 255, 255, 0.10);
+  --mat-blur: 12px;
+  --mat-saturate: 160%;
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.30);
+  --mat-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.20),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),      /* 顶部高光 rim */
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),     /* 底部内反光 */
+    inset 0 -18px 28px -22px rgba(0, 0, 0, 0.72); /* 底部内暗边，压住“塑料片”感 */
+  --mat-sheen:
+    /* 第二层：右侧细窄镜面反光 */
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(255, 255, 255, 0.04) 47%,
+      rgba(255, 255, 255, 0.12) 50%,
+      rgba(255, 255, 255, 0.04) 53%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    /* 第一层：左上斜向柔光（收浅，避免顶部糊成一条白带） */
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.17) 0%,
+      rgba(255, 255, 255, 0.055) 16%,
+      rgba(255, 255, 255, 0.012) 38%,
+      rgba(255, 255, 255, 0) 58%
+    );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.28);
+  --mat-texture: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='0.42'/></svg>");
+  --mat-texture-opacity: 0.05;
+}
+
+/* ---------------------------------------------------------------------------
+   4. 材质层：像素方块 pixel（§6.8.1：底 100%、无模糊、2px 硬描边、
+      圆角 0、2/2/0 实色硬影）
+   ------------------------------------------------------------------------- */
+[data-material="pixel"] {
+  --mat-radius: 0px;
+  --mat-fill: #12192A;
+  --mat-fill-2: #182136;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: 2px solid #2C3A57;
+  --mat-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+  --mat-sheen: none;
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   5. 材质渲染基座：所有表面都用 .mat 承载，内部 ::before 出 sheen、::after 出纹理
+   ------------------------------------------------------------------------- */
+.mat {
+  position: relative;
+  border-radius: var(--mat-radius);
+  border: var(--mat-border);
+  background: var(--mat-fill);
+  box-shadow: var(--mat-shadow);
+  -webkit-backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  isolation: isolate;
+}
+
+/* sheen：两层渐变叠上去，不做动画，避免“流动的塑料” */
+.mat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--mat-sheen);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 纹理/噪点 + 底部暗边：玻璃用，其余风格 --mat-texture / --mat-bottom-edge 为空 */
+.mat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--mat-texture);
+  background-size: 120px 120px;
+  opacity: var(--mat-texture-opacity);
+  mix-blend-mode: overlay;
+  box-shadow: inset 0 -1px 0 var(--mat-bottom-edge);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 内容必须浮在材质层之上 */
+.mat > * {
+  position: relative;
+  z-index: 3;
+}
+
+/* 轻拟物与像素方块：材质是实心的，图标阴影要跟着变硬 */
+[data-material="pixel"] .mat {
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+}
+
+/* ---------------------------------------------------------------------------
+   6. 桌面背景（设计稿画布底）：三团径向色晕 + 一层渐变 + 极细噪点
+      不是产品素材，只为让玻璃有东西可折射，避免“玻璃贴在纯黑上”的假
+   ------------------------------------------------------------------------- */
+.isle-desk {
+  position: relative;
+  background:
+    radial-gradient(900px 520px at 18% 12%, var(--desk-glow-2), transparent 62%),
+    radial-gradient(760px 460px at 82% 88%, var(--desk-glow-1), transparent 66%),
+    radial-gradient(520px 380px at 58% 46%, var(--desk-glow-3), transparent 70%),
+    linear-gradient(158deg, var(--desk-a) 0%, var(--desk-b) 48%, #0A1019 100%);
+  overflow: hidden;
+}
+
+.isle-desk::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--mat-texture);
+  background-size: 160px 160px;
+  opacity: 0.035;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------------------
+   7. 文字层级（三档：标题 / 说明 / 数值）+ 通用小件
+   ------------------------------------------------------------------------- */
+.t-title {
+  font-size: var(--fs-15);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-snug);
+  letter-spacing: 0;
+  color: var(--text-1);
+}
+
+.t-body {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-body);
+  color: var(--text-1);
+}
+
+.t-caption {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-snug);
+  color: var(--text-2);
+}
+
+.t-micro {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-500);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.t-num {
+  font-size: var(--fs-24);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--track-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+
+.t-key {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+
+/* 焦点环：2px、主题色，§6.1/§6.2 键盘可达性要求 */
+:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+/* 强调点：极光青小灯 */
+.dot {
+  width: var(--dock-indicator);
+  height: var(--dock-indicator);
+  border-radius: var(--r-pill);
+  background: var(--accent-1);
+  box-shadow: 0 0 6px rgba(111, 227, 210, 0.65), 0 0 1px rgba(255, 255, 255, 0.9);
+}
+
+/* 减少动效偏好：设计稿也守规矩 */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+/* 深色底上的亚克力：重磨砂。§6.8.1 的 12% 是在浅色壁纸上的读法；
+   深色壁纸上同样的覆盖层会看不见，因此深底走"重霜"实例：覆盖率 55%、模糊不变。 */
+[data-material="acrylic"] .mat--ink,
+[data-material="acrylic"].mat--ink {
+  --mat-fill: rgba(18, 24, 38, 0.55);
+  --mat-saturate: 118%;
+  --mat-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* 深色底上的轻拟物：必须实心且看得出明暗，否则双影在黑底上等于没有 */
+[data-material="neumorph"] .mat--ink,
+[data-material="neumorph"].mat--ink {
+  --mat-fill: #232C41;
+  --mat-shadow:
+    6px 6px 14px rgba(2, 4, 9, 0.72),
+    -5px -5px 12px rgba(120, 140, 180, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* ---------------------------------------------------------------------------
+   8. 深色实例：液态玻璃在深色壁纸上的正确读法
+      文档 §6.8.1 的"背景不透明度 18%"是材质覆盖层的不透明度语义；
+      在深色底上，覆盖层用墨色（ink）而不是白色，否则玻璃会被抬成一整片乳白。
+      语义不变（仍是 18%~42% 的覆盖层），只是染色方向不同。深色底一律用 .mat--ink。
+   ------------------------------------------------------------------------- */
+[data-material="liquid-glass"] .mat--ink,
+[data-material="liquid-glass"].mat--ink {
+  --mat-fill: rgba(9, 14, 24, 0.42);
+  --mat-fill-2: rgba(9, 14, 24, 0.30);
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.26);
+  --mat-sheen:
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0.05) 46%,
+      rgba(255, 255, 255, 0.13) 50%,
+      rgba(255, 255, 255, 0.05) 54%,
+      rgba(255, 255, 255, 0) 60%
+    ),
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.045) 18%,
+      rgba(255, 255, 255, 0.01) 40%,
+      rgba(255, 255, 255, 0) 60%
+    );
+  --mat-shadow:
+    0 6px 22px rgba(0, 0, 0, 0.34),
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 -20px 30px -24px rgba(0, 0, 0, 0.85);
+}
+
+
+/* ==== 本页样式 ==== */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: #06080E;
+  color: var(--text-1);
+  font-family: "Source Han Sans SC VF", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  padding: 40px 32px 72px;
+}
+.sheet { max-width: 1440px; margin: 0 auto; }
+
+/* 页头 */
+.sheet-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 32px; padding-bottom: 24px; }
+.sheet-head h1 { margin: 0 0 6px; font-size: var(--fs-28); font-weight: var(--fw-600); line-height: var(--lh-tight); letter-spacing: -0.01em; }
+.sheet-head p { margin: 0; font-size: var(--fs-13); color: var(--text-2); line-height: var(--lh-body); max-width: 620px; }
+.head-right { text-align: right; display: flex; flex-direction: column; gap: 10px; align-items: flex-end; }
+.badge {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: var(--fs-11); letter-spacing: var(--track-caps); text-transform: uppercase;
+  color: var(--text-2); border: 1px solid rgba(255,255,255,.12); border-radius: var(--r-pill);
+  padding: 5px 12px; background: rgba(255,255,255,.03);
+}
+.badge i { width: 6px; height: 6px; border-radius: 999px; background: var(--accent-1); box-shadow: 0 0 8px var(--accent-1); }
+
+/* 材质切换器 */
+.switch { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--r-pill); background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); }
+.switch button {
+  appearance: none; border: 0; background: transparent; color: var(--text-2);
+  font: inherit; font-size: var(--fs-12); padding: 6px 14px; border-radius: var(--r-pill); cursor: pointer;
+  transition: background var(--dur-hover) var(--ease-out-cubic), color var(--dur-hover) var(--ease-out-cubic);
+}
+.switch button:hover { color: var(--text-1); background: rgba(255,255,255,.06); }
+.switch button[aria-pressed="true"] { color: #05100E; background: var(--accent-1); font-weight: var(--fw-600); }
+.switch button:focus-visible { outline: 2px solid var(--accent-1); outline-offset: 2px; }
+
+/* 画布 */
+.canvas {
+  position: relative; width: 100%; aspect-ratio: 1440 / 900; border-radius: var(--r-16);
+  overflow: hidden; border: 1px solid rgba(255,255,255,.08);
+  box-shadow: 0 32px 80px -40px rgba(0,0,0,.9), inset 0 0 0 1px rgba(255,255,255,.04);
+}
+.desk { position: absolute; inset: 0; }
+
+/* 背景窗口（语境，不抢戏） */
+.win {
+  position: absolute; left: 190px; top: 104px; width: 760px; height: 500px;
+  border-radius: var(--r-12); overflow: hidden;
+  background: linear-gradient(180deg, rgba(20,26,40,.92), rgba(13,18,31,.94));
+  border: 1px solid rgba(255,255,255,.10);
+  box-shadow: 0 24px 60px -24px rgba(0,0,0,.75);
+  opacity: .82;
+}
+.win-bar {
+  height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  background: linear-gradient(180deg, rgba(34,44,66,.95), rgba(24,31,48,.95));
+  border-bottom: 1px solid rgba(255,255,255,.06);
+}
+.win-bar .lights { display: flex; gap: 6px; }
+.win-bar .lights span { width: 9px; height: 9px; border-radius: 999px; background: rgba(255,255,255,.18); }
+.win-bar .title { font-size: var(--fs-12); color: var(--text-2); letter-spacing: .01em; }
+.win-2 { left: 1000px; top: 300px; width: 320px; height: 178px; opacity: .72; }
+.win-2 .win-body { padding: 16px 20px; }
+.win-body { padding: 26px 32px; }
+.win-body h3 { margin: 0 0 14px; font-size: var(--fs-18); font-weight: var(--fw-600); color: rgba(237,242,250,.92); }
+.win-body p { margin: 0 0 10px; font-size: var(--fs-13); line-height: 1.6; color: rgba(167,179,198,.78); max-width: 620px; }
+.win-body .rule { height: 1px; background: rgba(255,255,255,.07); margin: 18px 0; }
+.win-body .kv { display: grid; grid-template-columns: 150px 1fr; gap: 8px 16px; font-size: var(--fs-12); color: rgba(167,179,198,.72); }
+.win-body .kv b { color: rgba(237,242,250,.86); font-weight: var(--fw-500); }
+.win-body .kv code { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace; font-size: 11px; color: rgba(111,227,210,.82); }
+
+/* 画布内标注 */
+.canvas-tag {
+  position: absolute; left: 24px; top: 20px; display: flex; align-items: center; gap: 8px;
+  font-size: var(--fs-11); letter-spacing: var(--track-caps); text-transform: uppercase; color: rgba(237,242,250,.55);
+}
+.canvas-tag .bar { width: 26px; height: 1px; background: rgba(237,242,250,.35); }
+
+/* ★ Dock 本体：厚度 64 / 内边距 8 / 图标 40 / 间距 10 / 圆角 16 */
+.dock {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+  height: 64px; padding: 8px; display: flex; align-items: flex-end; gap: 10px;
+  border-radius: var(--mat-radius);
+  z-index: 5;
+}
+/* 玻璃背后的色晕：给玻璃可折射的东西 */
+.dock-halo {
+  position: absolute; left: 50%; bottom: -70px; transform: translateX(-50%);
+  width: 620px; height: 240px; pointer-events: none; z-index: 4;
+  background: radial-gradient(closest-side, rgba(111,227,210,.20), rgba(124,140,248,.12) 55%, transparent 78%);
+  filter: blur(6px);
+}
+.dk-item {
+  appearance: none; border: 0; padding: 0; background: none; cursor: pointer;
+  position: relative; flex: 0 0 auto;
+  width: 40px; height: 40px; display: grid; place-items: center;
+  transition: transform var(--dur-hover) var(--ease-out-cubic), filter var(--dur-hover) var(--ease-out-cubic);
+  transform-origin: 50% 100%;
+  will-change: transform;
+}
+.dk-tile {
+  width: 40px; height: 40px; border-radius: 9.5px;
+  display: grid; place-items: center;
+  background: linear-gradient(178deg, var(--t1, #232C42) 0%, var(--t2, #161D2E) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.22),
+    inset 0 -1px 0 rgba(0,0,0,.45),
+    0 2px 5px rgba(0,0,0,.38);
+  transition: inherit;
+}
+.dk-tile svg { width: 23px; height: 23px; display: block; }
+/* 悬停鱼眼：终态采样帧（1.5× + 外移 10 DIP） */
+.dk-item:hover, .dk-item.is-hover { transform: translateY(-10px) scale(1.5); }
+.dk-item:hover ~ .dk-item, .dk-item.is-hover + .dk-item, .dk-item:has(+ .is-hover) { transform: translateY(-2px) scale(1.06); }
+.dk-item:active { transform: translateY(-4px) scale(0.92); transition-duration: var(--dur-press); }
+.dk-dot {
+  position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%);
+  width: 8px; height: 8px; border-radius: 999px; z-index: 4;
+  background: rgba(111,227,210,.95);
+  box-shadow: 0 0 7px rgba(111,227,210,.75), inset 0 -1px 0 rgba(0,0,0,.25);
+}
+.dk-dot.muted { background: rgba(237,242,250,.30); box-shadow: none; }
+/* 指示点不参与鱼眼缩放：反向补偿，保证始终 8 DIP */
+.dk-item:hover .dk-dot, .dk-item.is-hover .dk-dot { transform: translateX(-50%) scale(0.6667); }
+.dk-item:has(+ .is-hover) .dk-dot, .dk-item:hover + .dk-dot { transform: translateX(-50%) scale(0.943); }
+
+/* ===== 状态卡区 ===== */
+.section { margin-top: 56px; }
+.section-head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 20px; }
+.section-head h2 { margin: 0; font-size: var(--fs-18); font-weight: var(--fw-600); }
+.section-head span { font-size: var(--fs-12); color: var(--text-3); }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.state-card {
+  border-radius: var(--r-14); border: 1px solid rgba(255,255,255,.08);
+  background: linear-gradient(180deg, rgba(19,26,42,.72), rgba(11,15,24,.72));
+  padding: 16px; min-height: 168px; display: flex; flex-direction: column; gap: 14px;
+}
+.state-card .tag { display: flex; align-items: center; justify-content: space-between; }
+.state-card .tag b { font-size: var(--fs-12); font-weight: var(--fw-600); letter-spacing: .02em; color: var(--text-1); }
+.state-card .tag em { font-style: normal; font-size: var(--fs-11); color: var(--text-3); font-family: ui-monospace, Menlo, monospace; }
+.state-card .viz { flex: 1; display: grid; place-items: center; position: relative; }
+.state-card .note { font-size: var(--fs-11); color: var(--text-3); line-height: 1.5; }
+
+/* 状态卡里的等比小 Dock（不是缩放图，是按比例重排的简化件） */
+.dock-mini {
+  height: 64px; padding: 8px; gap: 10px; display: flex; align-items: flex-end;
+  border-radius: var(--mat-radius); position: relative;
+}
+.dock-mini .dk-mini { width: 40px; height: 40px; }
+.dock-mini .dk-mini .dk-tile { width: 40px; height: 40px; border-radius: 9.5px; }
+.dock-mini .dk-mini .dk-tile svg { width: 23px; height: 23px; }
+.dock-mini .dk-mini .dk-dot { bottom: -8px; }
+
+.hide-demo { width: 100%; display: grid; gap: 14px; }
+.hide-row { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 12px; }
+.hide-lab { font-size: 10px; letter-spacing: .04em; color: var(--text-4); font-family: ui-monospace, Menlo, monospace; text-align: right; }
+.hide-64 { height: 64px; border-radius: var(--mat-radius); display: flex; align-items: flex-end; gap: 10px; padding: 8px; overflow: hidden; }
+.hide-64 .dk-mini { width: 40px; height: 40px; display: block; }
+.hide-64 .dk-mini .dk-tile { width: 40px; height: 40px; border-radius: 9.5px; display: grid; place-items: center; }
+.hide-64 .dk-mini svg { width: 23px; height: 23px; }
+.hide-16 { height: 16px; border-radius: 8px; }
+
+/* 三向吸附 */
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.dir-card {
+  border-radius: var(--r-14); border: 1px solid rgba(255,255,255,.08); overflow: hidden;
+  background: var(--ink-900); position: relative; height: 300px;
+}
+.dir-card .mini-desk {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(260px 170px at 18% 8%, rgba(124,140,248,.20), transparent 66%),
+    radial-gradient(240px 160px at 84% 92%, rgba(111,227,210,.16), transparent 68%),
+    linear-gradient(158deg, #080D18 0%, #0B1220 52%, #070A11 100%);
+}
+.dir-card::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 120%, rgba(4,6,11,.55), transparent 70%);
+}
+.dir-card .label {
+  position: absolute; left: 14px; top: 12px; font-size: var(--fs-11); color: var(--text-3);
+  letter-spacing: var(--track-caps); text-transform: uppercase;
+}
+.dock-v { position: absolute; display: flex; flex-direction: column; gap: 10px; padding: 8px; border-radius: var(--mat-radius); }
+.dock-v.bottom { left: 50%; bottom: 14px; transform: translateX(-50%); flex-direction: row; align-items: flex-end; }
+.dock-v.left { left: 14px; top: 50%; transform: translateY(-50%); }
+.dock-v.right { right: 14px; top: 50%; transform: translateY(-50%); }
+.dock-v .dk-item { width: 34px; height: 34px; }
+.dock-v .dk-tile { width: 34px; height: 34px; border-radius: 8px; }
+.dock-v .dk-tile svg { width: 19px; height: 19px; }
+.dock-v .dk-dot { display: none; }
+.dock-v.left .dk-dot, .dock-v.right .dk-dot { display: block; bottom: 50%; left: auto; transform: translateY(50%); }
+.dock-v.left .dk-dot { left: -13px; }
+.dock-v.right .dk-dot { right: -13px; }
+
+/* 注释表 */
+.spec-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.07); border-radius: var(--r-12); overflow: hidden; }
+.spec { background: #080B12; padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; }
+.spec .lbl { font-size: var(--fs-11); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-3); }
+.spec .val { font-size: var(--fs-24); font-weight: var(--fw-600); letter-spacing: var(--track-num); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.spec .val small { font-size: var(--fs-12); font-weight: var(--fw-400); color: var(--text-2); margin-left: 4px; letter-spacing: 0; }
+.spec .desc { font-size: var(--fs-12); color: var(--text-2); line-height: 1.5; }
+
+.foot { margin-top: 32px; display: flex; justify-content: space-between; gap: 24px; font-size: var(--fs-11); color: var(--text-4); border-top: 1px solid rgba(255,255,255,.06); padding-top: 16px; }
+.foot code { font-family: ui-monospace, Menlo, monospace; color: var(--text-3); }
+
+/* 像素方块：容器的圆角归零，图标也变硬 */
+[data-material="pixel"] .dk-tile { border-radius: 0; box-shadow: 2px 2px 0 rgba(0,0,0,.6), inset 0 2px 0 rgba(255,255,255,.12); }
+[data-material="pixel"] .dk-dot { border-radius: 0; box-shadow: none; }
+[data-material="neumorph"] .dk-tile { box-shadow: 3px 3px 7px rgba(0,0,0,.5), -2px -2px 6px rgba(122,142,180,.14), inset 0 1px 0 rgba(255,255,255,.16); }
+</style>
+</head>
+<body data-material="liquid-glass">
+<div class="sheet">
+
+  <header class="sheet-head">
+    <div>
+      <h1>Dock · 视觉稿</h1>
+      <p>底部吸附形态、悬停鱼眼、运行指示与三向吸附。所有尺寸取自开发文档 §6.1.2，材质取自 §6.8.1；四套风格只换材质层，几何完全一致。</p>
+    </div>
+    <div class="head-right">
+      <div class="switch" role="group" aria-label="材质切换">
+        <button data-mat="acrylic" aria-pressed="false">亚克力</button>
+        <button data-mat="neumorph" aria-pressed="false">轻拟物</button>
+        <button data-mat="liquid-glass" aria-pressed="true">液态玻璃</button>
+        <button data-mat="pixel" aria-pressed="false">像素方块</button>
+      </div>
+      <div class="badge"><i></i>静态视觉稿 · 数值来自 §6.1</div>
+    </div>
+  </header>
+
+  <!-- ============ 全景 ============ -->
+  <div class="canvas">
+    <div class="desk isle-desk"></div>
+
+    <div class="win">
+      <div class="win-bar">
+        <div class="lights"><span></span><span></span><span></span></div>
+        <div class="title">isle-dock · 段落 6.1 Dock 规格</div>
+      </div>
+      <div class="win-body">
+        <h3>底板厚度 64，图标 40 起，悬停 1.5×</h3>
+        <p>Dock 只承载快捷入口与运行指示，不做窗口管理、不接管系统任务栏。吸附在屏幕下缘时底板厚度 64 DIP，两端留 16 DIP 边距，图标间距 10 DIP。</p>
+        <p>悬停放大走 <code style="font-family:ui-monospace,Menlo,monospace;color:rgba(111,227,210,.82)">scale(t) = 1 + 0.5 × easeOutCubic(t)</code>，180 ms 收敛；同一帧只允许一个图标处于放大态。</p>
+        <div class="rule"></div>
+        <div class="kv">
+          <span>底板长度</span><b>按图标数自适应，64 DIP 起</b>
+          <span>圆角</span><b>16 DIP（像素方块风格 0）</b>
+          <span>运行指示点</span><b>8 DIP，位于图标靠边缘一侧</b>
+          <span>AppBar 优先级</span><b>3，仲裁失败降级 Floating</b>
+        </div>
+      </div>
+    </div>
+
+    <div class="win win-2">
+      <div class="win-bar">
+        <div class="lights"><span></span><span></span><span></span></div>
+        <div class="title">isle-appearance · 太阳高度角</div>
+      </div>
+      <div class="win-body">
+        <div class="kv" style="grid-template-columns: 96px 1fr; gap:6px 14px">
+          <span>h</span><b>−4.2°</b>
+          <span>luminance</span><b>0.61</b>
+          <span>采样</span><b>10 s / τ 60 s</b>
+          <span>主题</span><b>dark · 去抖 8000 ms</b>
+        </div>
+      </div>
+    </div>
+
+    <div class="canvas-tag"><span class="bar"></span>1440 × 900 · 底部吸附 · 第 4 项处于悬停终态</div>
+
+    <!-- Dock -->
+    <div class="dock-halo"></div>
+    <div class="dock mat mat--ink" role="toolbar" aria-label="Dock">
+      <!-- 1 文件 -->
+      <button class="dk-item" aria-label="文件"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg>
+      </span><i class="dk-dot muted"></i></button>
+      <!-- 2 终端 -->
+      <button class="dk-item" aria-label="终端"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg>
+      </span></button>
+      <!-- 3 编辑器 -->
+      <button class="dk-item" aria-label="编辑器"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/><path d="M9.2 12.4h5.6M9.2 15.8h5.6"/></svg>
+      </span><i class="dk-dot"></i></button>
+      <!-- 4 浏览器（悬停终态） -->
+      <button class="dk-item is-hover" aria-label="浏览器"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg>
+      </span><i class="dk-dot"></i></button>
+      <!-- 5 音乐 -->
+      <button class="dk-item" aria-label="音乐"><span class="dk-tile" style="--t1:#2A2438;--t2:#171523">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#FF9FB2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.4" cy="16.6" r="2.6"/><circle cx="16.6" cy="15" r="2.6"/><path d="M10 16.6V7.4l9.2-1.8v9.4"/></svg>
+      </span><i class="dk-dot muted"></i></button>
+      <!-- 6 台前调度 -->
+      <button class="dk-item" aria-label="台前调度"><span class="dk-tile" style="--t1:#262544;--t2:#16152C">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#A79BFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="7.6" width="12.4" height="9.4" rx="2"/><path d="M18.4 6.2v9.6"/><path d="M6.4 7.2V6.4a1.6 1.6 0 0 1 1.6-1.6h9.4"/></svg>
+      </span><i class="dk-dot"></i></button>
+      <!-- 7 下载 -->
+      <button class="dk-item" aria-label="下载"><span class="dk-tile" style="--t1:#1F2A38;--t2:#131A24">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#9FE8C9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2v9.4"/><path d="M8.4 10.4L12 14l3.6-3.6"/><path d="M4.6 16.6v1.8a1.8 1.8 0 0 0 1.8 1.8h11.2a1.8 1.8 0 0 0 1.8-1.8v-1.8"/></svg>
+      </span></button>
+      <!-- 8 设置 -->
+      <button class="dk-item" aria-label="设置"><span class="dk-tile" style="--t1:#232A36;--t2:#141921">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#C3CBDD" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 8.2h15.2M4.4 15.8h15.2"/><circle cx="9.2" cy="8.2" r="2.1"/><circle cx="15" cy="15.8" r="2.1"/></svg>
+      </span></button>
+    </div>
+  </div>
+
+  <!-- ============ 状态 ============ -->
+  <section class="section">
+    <div class="section-head"><h2>四个状态</h2><span>同一套 64 DIP 底板，只有交互态与自动隐藏态不同</span></div>
+    <div class="grid-4">
+
+      <div class="state-card">
+        <div class="tag"><b>常态</b><em>40 · 40 · 40</em></div>
+        <div class="viz">
+          <div class="dock-mini mat mat--ink">
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27"><svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#2A2438;--t2:#171523"><svg viewBox="0 0 24 24" fill="none" stroke="#FF9FB2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.4" cy="16.6" r="2.6"/><circle cx="16.6" cy="15" r="2.6"/><path d="M10 16.6V7.4l9.2-1.8v9.4"/></svg></span></span>
+          </div>
+        </div>
+        <div class="note">图标 40 DIP、间距 10、内边距 8；指示点 8 DIP 贴在图标下方。</div>
+      </div>
+
+      <div class="state-card">
+        <div class="tag"><b>悬停鱼眼</b><em>+1.5× / 180 ms</em></div>
+        <div class="viz" style="overflow:visible">
+          <div class="dock-mini mat mat--ink" style="align-items:flex-end">
+            <span class="dk-item dk-mini" aria-hidden="true" style="transform:translateY(-2px) scale(1.06)"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true" style="transform:translateY(-2px) scale(1.06)"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span></span>
+            <span class="dk-item dk-mini is-hover" aria-hidden="true"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/><path d="M9.2 12.4h5.6M9.2 15.8h5.6"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true" style="transform:translateY(-2px) scale(1.06)"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27"><svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg></span></span>
+          </div>
+        </div>
+        <div class="note">t=180 ms 终态：40 → 60 DIP，外移 10 DIP；邻位让位 10 DIP，同曲线同时长。</div>
+      </div>
+
+      <div class="state-card">
+        <div class="tag"><b>按下</b><em>0.92 / 100 ms</em></div>
+        <div class="viz">
+          <div class="dock-mini mat mat--ink">
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true" style="transform:translateY(-4px) scale(0.92)"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/></svg></span></span>
+            <span class="dk-item dk-mini" aria-hidden="true"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27"><svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg></span></span>
+          </div>
+        </div>
+        <div class="note">按下缩到 0.92（easeOutCubic 100 ms）；抬起在命中区内才激活，移出即取消。</div>
+      </div>
+
+      <div class="state-card">
+        <div class="tag"><b>自动隐藏</b><em>16 DIP 露边</em></div>
+        <div class="viz">
+          <div class="hide-demo">
+            <div class="hide-row"><span class="hide-lab">展开 64</span>
+              <div class="mat mat--ink hide-64">
+                <span class="dk-mini"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+                <span class="dk-mini"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span></span>
+                <span class="dk-mini"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/></svg></span></span>
+              </div>
+            </div>
+            <div class="hide-row"><span class="hide-lab">收起 16</span><div class="mat mat--ink hide-16"></div></div>
+          </div>
+        </div>
+        <div class="note">指针进入露边即 180 ms 展开到 64 DIP；auto_hide 默认 false。</div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ 三向吸附 ============ -->
+  <section class="section">
+    <div class="section-head"><h2>三向吸附</h2><span>底板厚度 64 DIP 恒定，方向只改放大轴与指示点位置</span></div>
+    <div class="grid-3">
+
+      <div class="dir-card">
+        <div class="mini-desk isle-desk"></div>
+        <div class="label">底部 · 默认</div>
+        <div class="dock-v bottom mat mat--ink">
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27"><svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg></span></span>
+        </div>
+      </div>
+
+      <div class="dir-card">
+        <div class="mini-desk isle-desk"></div>
+        <div class="label">左吸附 · 放大轴向右</div>
+        <div class="dock-v left mat mat--ink">
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span><i class="dk-dot"></i></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27"><svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg></span></span>
+        </div>
+      </div>
+
+      <div class="dir-card">
+        <div class="mini-desk isle-desk"></div>
+        <div class="label">右吸附 · 放大轴向左</div>
+        <div class="dock-v right mat mat--ink">
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#242D44;--t2:#161D2E"><svg viewBox="0 0 24 24" fill="none" stroke="#FFC98A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#212B3E;--t2:#141B29"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/></svg></span><i class="dk-dot"></i></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#252C46;--t2:#151A2C"><svg viewBox="0 0 24 24" fill="none" stroke="#9DB0FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/></svg></span></span>
+          <span class="dk-item" aria-hidden="true"><span class="dk-tile" style="--t1:#1F2E42;--t2:#131A27"><svg viewBox="0 0 24 24" fill="none" stroke="#7FD8FF" stroke-width="1.7"><circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/></svg></span></span>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ 注释 ============ -->
+  <section class="section">
+    <div class="section-head"><h2>数值</h2><span>实现按这张表写，不要按眼感调</span></div>
+    <div class="spec-grid">
+      <div class="spec"><span class="lbl">底板厚度</span><span class="val">64<small>DIP</small></span><span class="desc">范围 56–72；左/右吸附时同值转为宽度。</span></div>
+      <div class="spec"><span class="lbl">图标 基础 / 悬停</span><span class="val">40<small>→ 60 DIP</small></span><span class="desc">倍率 1.5×，外移 10 DIP，180 ms easeOutCubic。</span></div>
+      <div class="spec"><span class="lbl">图标间距</span><span class="val">10<small>DIP</small></span><span class="desc">范围 8–14；放大时邻位让位 10 DIP。</span></div>
+      <div class="spec"><span class="lbl">内边距</span><span class="val">8<small>DIP</small></span><span class="desc">范围 6–12；底板长度两端各留 16 DIP。</span></div>
+      <div class="spec"><span class="lbl">底板圆角</span><span class="val">16<small>DIP</small></span><span class="desc">像素方块风格下为 0，不商量。</span></div>
+      <div class="spec"><span class="lbl">运行指示点</span><span class="val">8<small>DIP</small></span><span class="desc">位于图标靠边缘一侧；未运行不显示。</span></div>
+      <div class="spec"><span class="lbl">按下反馈</span><span class="val">0.92<small>×</small></span><span class="desc">100 ms easeOutCubic；移出命中区即取消激活。</span></div>
+      <div class="spec"><span class="lbl">命中区</span><span class="val">2<small>分包</small></span><span class="desc">背景底板 + 图标；动画帧内每帧更新图标矩形。</span></div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span>视觉稿 · 静态不可点：材质切换、悬停、按下是真实 CSS 状态，其余交互（启动应用、拖拽重排、右键菜单、最小化到 Dock）不在本稿内。</span>
+    <span>参数来源 <code>§6.1.2 / §6.8.1</code> · 令牌 <code>design/tokens.css</code></span>
+  </div>
+</div>
+
+<script>
+  // 只做视觉状态：切材质，不连任何后端
+  document.querySelectorAll('.switch button').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var mat = btn.dataset.mat;
+      document.body.setAttribute('data-material', mat);
+      document.querySelectorAll('.switch button').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
+    });
+  });
+</script>
+</body>
+</html>
