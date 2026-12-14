@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-canvas-width="1600" data-canvas-height="1606">
+<head>
+<style id="isf-font">
+@font-face {
+  font-family: "Source Han Sans SC VF";
+  src: url("https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/infinite-canvas/fonts/v1/source-han-sans-sc-vf/source-han-sans-sc-vf.otf") format("opentype");
+  font-weight: 250 900;
+  font-style: normal;
+  font-display: swap;
+}
+</style>
+
+<meta charset="utf-8">
+<title>IsleDesk · 四套材质同屏对比</title>
+<style>
+/* ============================================================================
+   IsleDesk · 视觉令牌 v1.0
+   一份尺寸令牌（:root），四层材质令牌（[data-material]）。
+   切换材质只换材质层，尺寸、字号、圆角阶梯不动。
+   对齐开发文档 §6.8.1（四套风格材质参数表）与 §6.1/§6.2/§6.3（表面尺寸）。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------------------
+   0. 尺寸 / 排版 / 色彩 —— 四套风格共用，任何人不得在页面里写新的数值
+   ------------------------------------------------------------------------- */
+:root {
+  /* 圆角阶梯（DIP）。像素方块风格在材质层把 --mat-radius 覆盖为 0 */
+  --r-0: 0px;
+  --r-4: 4px;
+  --r-6: 6px;
+  --r-8: 8px;
+  --r-10: 10px;
+  --r-12: 12px;
+  --r-14: 14px;
+  --r-16: 16px;
+  --r-18: 18px;
+  --r-20: 20px;
+  --r-22: 22px;
+  --r-24: 24px;
+  --r-28: 28px;
+  --r-pill: 999px;
+
+  /* 间距阶梯（DIP） */
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-6: 6px;
+  --sp-8: 8px;
+  --sp-10: 10px;
+  --sp-12: 12px;
+  --sp-16: 16px;
+  --sp-20: 20px;
+  --sp-24: 24px;
+  --sp-32: 32px;
+  --sp-40: 40px;
+  --sp-56: 56px;
+  --sp-72: 72px;
+
+  /* 字号阶梯（sp = DIP）。七档，够表达层级，不再新增 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+
+  --lh-tight: 1.15;
+  --lh-snug: 1.35;
+  --lh-body: 1.5;
+
+  --fw-400: 400;
+  --fw-500: 500;
+  --fw-600: 600;
+  --track-caps: 0.08em;   /* 全大写小标题用 */
+  --track-num: -0.01em;   /* 数值收紧，读数更稳 */
+
+  /* 表面尺寸（§6.1 / §6.2 / §6.3） */
+  --dock-thickness: 64px;
+  --dock-icon: 40px;
+  --dock-icon-hover: 60px;
+  --dock-gap: 10px;
+  --dock-pad: 8px;
+  --dock-indicator: 8px;
+  --dock-edge-margin: 16px;
+
+  --bar-height: 36px;
+  --bar-pad-x: 12px;
+  --bar-seg-gap: 16px;
+
+  --island-h: 48px;
+  --island-w: 128px;
+  --island-w-expanded: 320px;
+  --island-w-multi: 360px;
+  --island-pad: 10px;
+
+  /* 色板：深海基底 + 极光青 + 日光，不用纯黑纯白 */
+  --ink-950: #04060B;
+  --ink-900: #070A12;
+  --ink-850: #0A0E19;
+  --ink-800: #0D121F;
+  --ink-750: #111726;
+  --ink-700: #161D2E;
+  --ink-600: #1E2740;
+
+  --text-1: #EDF2FA;
+  --text-2: #A7B3C6;
+  --text-3: #6C7789;
+  --text-4: #4A5468;
+
+  --accent-1: #6FE3D2;   /* 极光青：主强调 */
+  --accent-2: #7C8CF8;   /* 深海靛：次强调 */
+  --accent-3: #FFB673;   /* 日光橙：亮度/日落语义 */
+  --ok: #63E6A6;
+  --warn: #FFC86B;
+  --danger: #FF6B72;
+
+  /* 动效（§6.8.2 / §6.8.3），参数表见 design/motion.md */
+  --dur-press: 100ms;
+  --dur-hover: 180ms;
+  --dur-hide: 180ms;
+  --dur-morph: 220ms;
+  --dur-morph-multi: 260ms;
+  --dur-card-in: 260ms;
+  --dur-card-out: 180ms;
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+  /* 桌面模拟底色（设计稿画布，不是产品素材） */
+  --desk-a: #0B1220;
+  --desk-b: #131C2E;
+  --desk-glow-1: rgba(111, 227, 210, 0.20);
+  --desk-glow-2: rgba(124, 140, 248, 0.22);
+  --desk-glow-3: rgba(255, 182, 115, 0.14);
+}
+
+/* ---------------------------------------------------------------------------
+   1. 材质层：亚克力 acrylic（§6.8.1：底 12%、模糊 30 DIP、边框 1px 10%、圆角 16）
+   ------------------------------------------------------------------------- */
+[data-material="acrylic"] {
+  --mat-radius: var(--r-16);
+  --mat-fill: rgba(22, 29, 46, 0.12);
+  --mat-fill-2: rgba(22, 29, 46, 0.30);
+  --mat-blur: 30px;
+  --mat-saturate: 130%;
+  --mat-border: 1px solid rgba(255, 255, 255, 0.10);
+  --mat-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --mat-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.10) 0%,
+    rgba(255, 255, 255, 0.03) 38%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   2. 材质层：轻拟物 neumorph（§6.8.1：底 100%、无模糊、无边框、圆角 20、
+      双影 6/6/12 18% 暗 + -6/-6/12 60% 亮、顶部 1px 内高光）
+   ------------------------------------------------------------------------- */
+[data-material="neumorph"] {
+  --mat-radius: var(--r-20);
+  --mat-fill: #1A2233;
+  --mat-fill-2: #1E2740;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: none;
+  --mat-shadow:
+    6px 6px 12px rgba(3, 6, 12, 0.55),
+    -6px -6px 12px rgba(122, 142, 180, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --mat-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.07) 0%,
+    rgba(255, 255, 255, 0) 46%
+  );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.35);
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   3. 材质层：液态玻璃 liquid-glass —— 主角
+      §6.8.1 基线：底 18%、模糊 12 DIP、边框 1.5px 35% 白、圆角 18、
+      阴影 0/4/16/20%、顶部 1px 白 40% 内高光
+      在基线之上补三层：sheen（两层线性渐变的斜向柔光 + 细窄镜面条）、
+      底部暗边、内阴影；再叠一层极轻的折射噪点。
+   ------------------------------------------------------------------------- */
+[data-material="liquid-glass"] {
+  --mat-radius: var(--r-18);
+  --mat-fill: rgba(255, 255, 255, 0.18);
+  --mat-fill-2: rgba(255, 255, 255, 0.10);
+  --mat-blur: 12px;
+  --mat-saturate: 160%;
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.30);
+  --mat-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.20),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),      /* 顶部高光 rim */
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),     /* 底部内反光 */
+    inset 0 -18px 28px -22px rgba(0, 0, 0, 0.72); /* 底部内暗边，压住“塑料片”感 */
+  --mat-sheen:
+    /* 第二层：右侧细窄镜面反光 */
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(255, 255, 255, 0.04) 47%,
+      rgba(255, 255, 255, 0.12) 50%,
+      rgba(255, 255, 255, 0.04) 53%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    /* 第一层：左上斜向柔光（收浅，避免顶部糊成一条白带） */
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.17) 0%,
+      rgba(255, 255, 255, 0.055) 16%,
+      rgba(255, 255, 255, 0.012) 38%,
+      rgba(255, 255, 255, 0) 58%
+    );
+  --mat-inner: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  --mat-bottom-edge: rgba(0, 0, 0, 0.28);
+  --mat-texture: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='0.42'/></svg>");
+  --mat-texture-opacity: 0.05;
+}
+
+/* ---------------------------------------------------------------------------
+   4. 材质层：像素方块 pixel（§6.8.1：底 100%、无模糊、2px 硬描边、
+      圆角 0、2/2/0 实色硬影）
+   ------------------------------------------------------------------------- */
+[data-material="pixel"] {
+  --mat-radius: 0px;
+  --mat-fill: #12192A;
+  --mat-fill-2: #182136;
+  --mat-blur: 0px;
+  --mat-saturate: 100%;
+  --mat-border: 2px solid #2C3A57;
+  --mat-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+  --mat-sheen: none;
+  --mat-inner: none;
+  --mat-bottom-edge: transparent;
+  --mat-texture: none;
+  --mat-texture-opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   5. 材质渲染基座：所有表面都用 .mat 承载，内部 ::before 出 sheen、::after 出纹理
+   ------------------------------------------------------------------------- */
+.mat {
+  position: relative;
+  border-radius: var(--mat-radius);
+  border: var(--mat-border);
+  background: var(--mat-fill);
+  box-shadow: var(--mat-shadow);
+  -webkit-backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  backdrop-filter: blur(var(--mat-blur)) saturate(var(--mat-saturate));
+  isolation: isolate;
+}
+
+/* sheen：两层渐变叠上去，不做动画，避免“流动的塑料” */
+.mat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--mat-sheen);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 纹理/噪点 + 底部暗边：玻璃用，其余风格 --mat-texture / --mat-bottom-edge 为空 */
+.mat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--mat-texture);
+  background-size: 120px 120px;
+  opacity: var(--mat-texture-opacity);
+  mix-blend-mode: overlay;
+  box-shadow: inset 0 -1px 0 var(--mat-bottom-edge);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 内容必须浮在材质层之上 */
+.mat > * {
+  position: relative;
+  z-index: 3;
+}
+
+/* 轻拟物与像素方块：材质是实心的，图标阴影要跟着变硬 */
+[data-material="pixel"] .mat {
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+}
+
+/* ---------------------------------------------------------------------------
+   6. 桌面背景（设计稿画布底）：三团径向色晕 + 一层渐变 + 极细噪点
+      不是产品素材，只为让玻璃有东西可折射，避免“玻璃贴在纯黑上”的假
+   ------------------------------------------------------------------------- */
+.isle-desk {
+  position: relative;
+  background:
+    radial-gradient(900px 520px at 18% 12%, var(--desk-glow-2), transparent 62%),
+    radial-gradient(760px 460px at 82% 88%, var(--desk-glow-1), transparent 66%),
+    radial-gradient(520px 380px at 58% 46%, var(--desk-glow-3), transparent 70%),
+    linear-gradient(158deg, var(--desk-a) 0%, var(--desk-b) 48%, #0A1019 100%);
+  overflow: hidden;
+}
+
+.isle-desk::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--mat-texture);
+  background-size: 160px 160px;
+  opacity: 0.035;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------------------
+   7. 文字层级（三档：标题 / 说明 / 数值）+ 通用小件
+   ------------------------------------------------------------------------- */
+.t-title {
+  font-size: var(--fs-15);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-snug);
+  letter-spacing: 0;
+  color: var(--text-1);
+}
+
+.t-body {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-body);
+  color: var(--text-1);
+}
+
+.t-caption {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-400);
+  line-height: var(--lh-snug);
+  color: var(--text-2);
+}
+
+.t-micro {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-500);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--track-caps);
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.t-num {
+  font-size: var(--fs-24);
+  font-weight: var(--fw-600);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--track-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+
+.t-key {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+
+/* 焦点环：2px、主题色，§6.1/§6.2 键盘可达性要求 */
+:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+/* 强调点：极光青小灯 */
+.dot {
+  width: var(--dock-indicator);
+  height: var(--dock-indicator);
+  border-radius: var(--r-pill);
+  background: var(--accent-1);
+  box-shadow: 0 0 6px rgba(111, 227, 210, 0.65), 0 0 1px rgba(255, 255, 255, 0.9);
+}
+
+/* 减少动效偏好：设计稿也守规矩 */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+/* 深色底上的亚克力：重磨砂。§6.8.1 的 12% 是在浅色壁纸上的读法；
+   深色壁纸上同样的覆盖层会看不见，因此深底走"重霜"实例：覆盖率 55%、模糊不变。 */
+[data-material="acrylic"] .mat--ink,
+[data-material="acrylic"].mat--ink {
+  --mat-fill: rgba(18, 24, 38, 0.55);
+  --mat-saturate: 118%;
+  --mat-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* 深色底上的轻拟物：必须实心且看得出明暗，否则双影在黑底上等于没有 */
+[data-material="neumorph"] .mat--ink,
+[data-material="neumorph"].mat--ink {
+  --mat-fill: #232C41;
+  --mat-shadow:
+    6px 6px 14px rgba(2, 4, 9, 0.72),
+    -5px -5px 12px rgba(120, 140, 180, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* ---------------------------------------------------------------------------
+   8. 深色实例：液态玻璃在深色壁纸上的正确读法
+      文档 §6.8.1 的"背景不透明度 18%"是材质覆盖层的不透明度语义；
+      在深色底上，覆盖层用墨色（ink）而不是白色，否则玻璃会被抬成一整片乳白。
+      语义不变（仍是 18%~42% 的覆盖层），只是染色方向不同。深色底一律用 .mat--ink。
+   ------------------------------------------------------------------------- */
+[data-material="liquid-glass"] .mat--ink,
+[data-material="liquid-glass"].mat--ink {
+  --mat-fill: rgba(9, 14, 24, 0.42);
+  --mat-fill-2: rgba(9, 14, 24, 0.30);
+  --mat-border: 1.5px solid rgba(255, 255, 255, 0.26);
+  --mat-sheen:
+    linear-gradient(
+      104deg,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0.05) 46%,
+      rgba(255, 255, 255, 0.13) 50%,
+      rgba(255, 255, 255, 0.05) 54%,
+      rgba(255, 255, 255, 0) 60%
+    ),
+    linear-gradient(
+      168deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.045) 18%,
+      rgba(255, 255, 255, 0.01) 40%,
+      rgba(255, 255, 255, 0) 60%
+    );
+  --mat-shadow:
+    0 6px 22px rgba(0, 0, 0, 0.34),
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 -20px 30px -24px rgba(0, 0, 0, 0.85);
+}
+
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: #06080E; color: var(--text-1);
+  font-family: "Source Han Sans SC VF", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  padding: 36px 40px 44px;
+}
+.page { width: 1520px; margin: 0 auto; }
+
+/* 页头 */
+.head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 22px; }
+.head h1 { margin: 0 0 8px; font-size: 26px; font-weight: var(--fw-600); letter-spacing: -0.01em; line-height: 1.15; }
+.head p { margin: 0; font-size: var(--fs-13); color: var(--text-2); line-height: 1.5; max-width: 780px; }
+.head .meta { text-align: right; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: var(--r-pill); border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.03); font-size: var(--fs-11); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-2); }
+.chip i { width: 6px; height: 6px; border-radius: 999px; background: var(--accent-1); box-shadow: 0 0 8px var(--accent-1); }
+
+/* 2×2 面板 */
+.grid { display: grid; grid-template-columns: repeat(2, 748px); gap: 24px; }
+.panel-wrap { display: flex; flex-direction: column; gap: 10px; }
+.panel {
+  position: relative; width: 748px; height: 467px; overflow: hidden;
+  border-radius: var(--r-14); border: 1px solid rgba(255,255,255,.09);
+  box-shadow: 0 24px 60px -36px rgba(0,0,0,.9);
+}
+.panel.is-hero { border-color: rgba(111,227,210,.55); box-shadow: 0 0 0 1px rgba(111,227,210,.32), 0 24px 60px -30px rgba(111,227,210,.22); }
+.desk { position: absolute; inset: 0; }
+
+/* 面板内的抽象窗口：四张完全一致，只作为玻璃的折射物 */
+.win {
+  position: absolute; left: 62px; top: 74px; width: 520px; height: 286px;
+  border-radius: 10px; overflow: hidden;
+  background: linear-gradient(180deg, rgba(20,26,40,.90), rgba(12,17,28,.92));
+  border: 1px solid rgba(255,255,255,.10);
+  box-shadow: 0 18px 40px -20px rgba(0,0,0,.8);
+  opacity: .9;
+}
+.win-bar { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid rgba(255,255,255,.06); background: linear-gradient(180deg, rgba(34,44,66,.9), rgba(24,31,48,.9)); }
+.win-bar span { width: 8px; height: 8px; border-radius: 999px; background: rgba(255,255,255,.16); }
+.win-bar b { font-size: 10px; font-weight: 400; color: var(--text-3); letter-spacing: .02em; }
+.win-body { padding: 18px 20px; }
+.win-body h4 { margin: 0 0 10px; font-size: 14px; font-weight: var(--fw-600); color: rgba(237,242,250,.9); }
+.win-body p { margin: 0 0 7px; font-size: 11px; line-height: 1.6; color: rgba(167,179,198,.7); }
+.win-body .kvs { margin-top: 12px; display: grid; grid-template-columns: 78px 1fr; gap: 5px 10px; font-size: 10px; color: rgba(167,179,198,.62); }
+.win-body .kvs b { color: rgba(237,242,250,.8); font-weight: var(--fw-500); }
+
+/* 顶栏 36（1:1） */
+.pbar {
+  position: absolute; left: 0; right: 0; top: 0; height: 36px;
+  display: flex; align-items: center; justify-content: space-between; padding: 0 12px;
+  border-radius: 0; border-left: 0; border-right: 0; border-top: 0;
+}
+.pbar .seg { display: flex; align-items: center; gap: 12px; }
+.pbar .seg.mid { position: absolute; left: 50%; transform: translateX(-50%); }
+.pbar .ent { width: 20px; height: 20px; display: grid; place-items: center; }
+.pbar .ent svg { width: 16px; height: 16px; }
+.pbar .ttl { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.pbar .stat { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.pbar .clock { font-size: 13px; color: var(--text-1); font-variant-numeric: tabular-nums; letter-spacing: var(--track-num); }
+
+/* 岛胶囊 128×48（1:1） */
+.pisland {
+  position: absolute; left: 50%; top: 54px; transform: translateX(-50%);
+  width: 128px; height: 48px; border-radius: var(--mat-radius);
+  display: flex; align-items: center; gap: 8px; padding: 0 10px;
+}
+.pisland .cov { width: 24px; height: 24px; border-radius: 6px; background: rgba(111,227,210,.16); display: grid; place-items: center; }
+.pisland .cov svg { width: 14px; height: 14px; }
+.pisland .bars { display: flex; align-items: flex-end; gap: 2px; height: 12px; }
+.pisland .bars i { width: 2px; border-radius: 1px; background: var(--accent-1); opacity: .9; }
+.pisland .bars i:nth-child(1) { height: 6px; }
+.pisland .bars i:nth-child(2) { height: 12px; }
+.pisland .bars i:nth-child(3) { height: 8px; }
+.pisland .txt { font-size: 10px; color: var(--text-2); white-space: nowrap; }
+
+/* Dock 64（1:1） */
+.pdock {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  height: 64px; padding: 8px; display: flex; align-items: flex-end; gap: 10px;
+}
+.pdk { position: relative; width: 40px; height: 40px; display: grid; place-items: center; }
+.pdk .t { width: 40px; height: 40px; border-radius: 9.5px; display: grid; place-items: center;
+  background: linear-gradient(178deg, var(--t1,#232C42), var(--t2,#161D2E));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(0,0,0,.45), 0 2px 5px rgba(0,0,0,.38); }
+.pdk svg { width: 23px; height: 23px; }
+.pdk .d { position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%); width: 8px; height: 8px; border-radius: 999px; background: rgba(111,227,210,.95); box-shadow: 0 0 7px rgba(111,227,210,.7); }
+.pdk .d.m { background: rgba(237,242,250,.28); box-shadow: none; }
+[data-material="pixel"] .pdk .t { border-radius: 0; box-shadow: 2px 2px 0 rgba(0,0,0,.6), inset 0 2px 0 rgba(255,255,255,.12); }
+[data-material="pixel"] .pdk .d { border-radius: 0; box-shadow: none; }
+[data-material="neumorph"] .pdk .t { box-shadow: 3px 3px 7px rgba(0,0,0,.5), -2px -2px 6px rgba(122,142,180,.14), inset 0 1px 0 rgba(255,255,255,.16); }
+
+/* 每张面板背后的色晕 */
+.panel .halo { position: absolute; pointer-events: none; }
+
+/* 面板标题与规格条 */
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; }
+.panel-head .name { font-size: var(--fs-15); font-weight: var(--fw-600); }
+.panel-head .name em { font-style: normal; font-size: var(--fs-11); color: var(--text-3); margin-left: 8px; font-family: ui-monospace, Menlo, monospace; letter-spacing: 0; }
+.panel-head .hero-tag { font-size: 10px; letter-spacing: var(--track-caps); text-transform: uppercase; color: #06120F; background: var(--accent-1); border-radius: var(--r-pill); padding: 3px 9px; font-weight: var(--fw-600); }
+.spec-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: rgba(255,255,255,.07); border-radius: var(--r-8); overflow: hidden; }
+.spec-row div { background: #080B12; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+.spec-row .k { font-size: 9px; letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-4); }
+.spec-row .v { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+
+/* 底部横幅：同一 Dock 四材质 1:1 */
+.banner { margin-top: 30px; border-top: 1px solid rgba(255,255,255,.07); padding-top: 22px; }
+.banner h2 { margin: 0 0 4px; font-size: var(--fs-15); font-weight: var(--fw-600); }
+.banner p { margin: 0 0 18px; font-size: var(--fs-12); color: var(--text-3); }
+.banner-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+.banner-cell { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.banner-cell .lbl { font-size: var(--fs-11); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-3); }
+.banner-cell .stage { position: relative; width: 100%; height: 108px; border-radius: var(--r-12); background: #070A12; border: 1px solid rgba(255,255,255,.06); display: grid; place-items: center; overflow: hidden; }
+.banner-cell .stage .glow { position: absolute; inset: auto 0 -40px 0; height: 120px; background: radial-gradient(closest-side, rgba(111,227,210,.16), transparent 72%); }
+.foot { margin-top: 26px; display: flex; justify-content: space-between; font-size: var(--fs-11); color: var(--text-4); }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="head">
+    <div>
+      <h1>IsleDesk 四套材质 · 同一屏对比</h1>
+      <p>四个面板的内容、尺寸、缩放完全相同（顶栏 36 / 岛 128×48 / Dock 64 与图标 40 均为 1:1），只有材质层不同；壁纸底也完全一致，否则比不出材质的差别。</p>
+    </div>
+    <div class="meta">
+      <span class="chip"><i></i>静态对比图 · 不可交互</span>
+      <span class="chip">主线方向：液态玻璃</span>
+    </div>
+  </header>
+
+  <div class="grid" id="grid"></div>
+
+  <section class="banner">
+    <h2>同一个 Dock，四种厚度相同的材质</h2>
+    <p>1:1，未缩放。厚度 64 DIP、图标 40、间距 10、内边距 8 —— 四张测量值一致，差别只在材质层。</p>
+    <div class="banner-row" id="bannerRow"></div>
+  </section>
+
+  <div class="foot">
+    <span>数值来源：开发文档 §6.8.1 材质参数表 · §6.1.2 Dock · §6.2.2 顶栏 · §6.3.2 岛</span>
+    <span>令牌：design/tokens.css · 视稿：design/dock.html / bar.html / isle.html</span>
+  </div>
+</div>
+
+<template id="tpl-panel">
+  <div class="panel-wrap">
+    <div class="panel-head">
+      <span class="name"><span data-name></span><em data-key></em></span>
+      <span class="hero-tag" data-hero style="display:none">主线 · 液态玻璃</span>
+    </div>
+    <div class="panel" data-panel>
+      <div class="desk isle-desk"></div>
+      <div class="halo" style="left:-60px; top:120px; width:520px; height:300px; background: radial-gradient(closest-side, rgba(124,140,248,.22), transparent 72%);"></div>
+      <div class="halo" style="right:-40px; bottom:-60px; width:460px; height:260px; background: radial-gradient(closest-side, rgba(111,227,210,.18), transparent 72%);"></div>
+
+      <div class="win">
+        <div class="win-bar"><span></span><span></span><span></span><b>isle-surface · 材质实例</b></div>
+        <div class="win-body">
+          <h4>六个表面共用一份材质参数</h4>
+          <p>亮度 L 由太阳高度角推进，自有表面按 τ = 0.35 s 连续插值；系统主题只在跨 0.5 时量化切换，并去抖 8000 ms。</p>
+          <p>层级按 z_band 分带，跨带不允许越权，越权即 Rejected。</p>
+          <div class="kvs">
+            <span>材质</span><b data-mat>—</b>
+            <span>模糊 / 圆角</span><b data-blur>—</b>
+            <span>亮度</span><b>0.61 · 阴转多云</b>
+          </div>
+        </div>
+      </div>
+
+      <div class="pbar mat" data-bar>
+        <div class="seg">
+          <span class="ent"><svg viewBox="0 0 24 24" fill="none" stroke="#C3CBDD" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.6"/></svg></span>
+          <span class="ent"><svg viewBox="0 0 24 24" fill="none" stroke="#C3CBDD" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.4"/><path d="M15.8 15.8l4 4"/></svg></span>
+        </div>
+        <div class="seg mid"><span class="ttl">IsleDesk · 段落 6.8 材质与动效</span></div>
+        <div class="seg">
+          <span class="stat">CPU 12%</span>
+          <span class="stat">9.4 / 32 GB</span>
+          <span class="clock">21:47</span>
+        </div>
+      </div>
+
+      <div class="pisland mat" data-island>
+        <span class="cov"><svg viewBox="0 0 24 24" fill="none" stroke="#6FE3D2" stroke-width="1.8" stroke-linecap="round"><path d="M5 9v6M9 6v12M13 8v8M17 10v4"/></svg></span>
+        <span class="bars"><i></i><i></i><i></i></span>
+        <span class="txt">夜航西飞</span>
+      </div>
+
+      <div class="pdock mat" data-dock></div>
+    </div>
+    <div class="spec-row" data-specs></div>
+  </div>
+</template>
+
+<script>
+const MATS = [
+  { key: 'acrylic', name: '亚克力', note: 'Acrylic', hero: false,
+    specs: [['底', '12%'], ['模糊', '30 DIP'], ['边框 / 圆角', '1 px 10% · 16'], ['主阴影', '0 8 24 12%']] },
+  { key: 'neumorph', name: '轻拟物', note: 'Neumorph', hero: false,
+    specs: [['底', '100%'], ['模糊', '无'], ['边框 / 圆角', '无 · 20'], ['双影', '6 6 12 18% + 反向亮影']] },
+  { key: 'liquid-glass', name: '液态玻璃', note: 'Liquid Glass', hero: true,
+    specs: [['底', '18%（深底走 ink 实例）'], ['模糊', '12 DIP · sat 160%'], ['边框 / 圆角', '1.5 px 26–30% · 18'], ['层', 'sheen×2 + rim + 底暗边 + 内阴影']] },
+  { key: 'pixel', name: '像素方块', note: 'Pixel', hero: false,
+    specs: [['底', '100%'], ['模糊', '无'], ['边框 / 圆角', '2 px 硬边 · 0'], ['硬影', '2 2 0']] }
+];
+
+const ICONS = [
+  { c: '#FFC98A', p: '<path d="M3 8.2A2.2 2.2 0 0 1 5.2 6h3.5l2 2.2h5.9A2.2 2.2 0 0 1 18.8 10.4v6.4A2.2 2.2 0 0 1 16.6 19H5.2A2.2 2.2 0 0 1 3 16.8Z"/>' },
+  { c: '#6FE3D2', p: '<rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7 9.6l3 2.6-3 2.6"/><path d="M13 15.2h4"/>' },
+  { c: '#9DB0FF', p: '<path d="M6.4 3.4h7.2l4 4v13.2H6.4z"/><path d="M13.4 3.6v4.2h4.2"/><path d="M9.2 12.4h5.6M9.2 15.8h5.6"/>' },
+  { c: '#7FD8FF', p: '<circle cx="12" cy="12" r="8.2"/><path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8z"/>' },
+  { c: '#FF9FB2', p: '<circle cx="7.4" cy="16.6" r="2.6"/><circle cx="16.6" cy="15" r="2.6"/><path d="M10 16.6V7.4l9.2-1.8v9.4"/>' },
+  { c: '#A79BFF', p: '<rect x="3.4" y="7.6" width="12.4" height="9.4" rx="2"/><path d="M18.4 6.2v9.6"/><path d="M6.4 7.2V6.4a1.6 1.6 0 0 1 1.6-1.6h9.4"/>' }
+];
+const TILES = [['#242D44','#161D2E'],['#212B3E','#141B29'],['#252C46','#151A2C'],['#1F2E42','#131A27'],['#2A2438','#171523'],['#262544','#16152C']];
+const RUNNING = [0, 2, 3, 5];
+
+function dockHTML() {
+  return ICONS.map((ic, i) => `
+    <span class="pdk">
+      <span class="t" style="--t1:${TILES[i][0]};--t2:${TILES[i][1]}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="${ic.c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${ic.p}</svg>
+      </span>
+      ${RUNNING.includes(i) ? '<i class="d"></i>' : ''}
+    </span>`).join('');
+}
+
+const grid = document.getElementById('grid');
+const tpl = document.getElementById('tpl-panel');
+
+MATS.forEach(m => {
+  const node = tpl.content.cloneNode(true);
+  const panel = node.querySelector('[data-panel]');
+  panel.setAttribute('data-material', m.key);
+  if (m.hero) panel.classList.add('is-hero');
+  node.querySelector('[data-name]').textContent = m.name;
+  node.querySelector('[data-key]').textContent = m.note;
+  if (m.hero) node.querySelector('[data-hero]').style.display = '';
+  node.querySelector('[data-mat]').textContent = m.name + ' · ' + m.key;
+  node.querySelector('[data-blur]').textContent = m.specs[1][1] + ' / ' + m.specs[2][1].split('· ')[1];
+  // 液态玻璃在深色底上用 ink 实例，其余材质不需要
+  ['[data-bar]', '[data-island]', '[data-dock]'].forEach(sel => {
+    const el = node.querySelector(sel);
+    el.classList.add('mat--ink');
+  });
+  node.querySelector('[data-dock]').innerHTML = dockHTML();
+  const specs = node.querySelector('[data-specs]');
+  specs.innerHTML = m.specs.map(([k, v]) => `<div><span class="k">${k}</span><span class="v">${v}</span></div>`).join('');
+  grid.appendChild(node);
+});
+
+// 底部横幅：同一 Dock 四材质 1:1
+const row = document.getElementById('bannerRow');
+MATS.forEach(m => {
+  const cell = document.createElement('div');
+  cell.className = 'banner-cell';
+  cell.innerHTML = `
+    <div class="stage" data-material="${m.key}">
+      <div class="glow"></div>
+      <div class="pdock mat mat--ink" style="position:relative;left:auto;bottom:auto;transform:none">${dockHTML()}</div>
+    </div>
+    <span class="lbl">${m.name} · ${m.note}</span>`;
+  row.appendChild(cell);
+});
+</script>
+</body>
+</html>
