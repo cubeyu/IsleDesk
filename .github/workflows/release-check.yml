@@ -1,0 +1,55 @@
+name: ReleaseCheck
+
+# 临时诊断工作流：核对 v<version> Release 是否真的挂了可下载 zip。
+# 结果写入 .ci/release-assets.md，跑完即可删除本文件。
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-check.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: release-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 核对 Release 资产
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Query release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .ci
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "resolved version: [$VERSION]"
+          gh api "/repos/${{ github.repository }}/releases/tags/v$VERSION" > /tmp/rel.json || echo '{}' > /tmp/rel.json
+          {
+            echo "# Release v$VERSION 资产清单"
+            echo ""
+            echo "- 查询时间: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo ""
+            jq -r '.assets[]? | "- `\(.name)` — \(.size) B — \(.browser_download_url)"' /tmp/rel.json || true
+            COUNT=$(jq -r '.assets | length' /tmp/rel.json 2>/dev/null || echo 0)
+            echo ""
+            echo "资产数量: ${COUNT:-0}"
+          } > .ci/release-assets.md
+          cat .ci/release-assets.md
+
+      - name: Commit report
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .ci
+          git commit -m "ci: 记录 Release v0.0.1 下载资产清单" || exit 0
+          git pull --rebase --autostash origin main || true
+          git push || true
