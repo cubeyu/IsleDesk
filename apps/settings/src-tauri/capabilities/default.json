@@ -1,0 +1,56 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "设置台命令白名单（§7.7）：仅下列 command 可被前端调用，其余默认拒绝。",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    {
+      "identifier": "custom:ipc-get-config",
+      "allow": ["ipc_get_config"]
+    },
+    {
+      "identifier": "custom:ipc-set-config",
+      "allow": ["ipc_set_config"]
+    },
+    {
+      "identifier": "custom:ipc-preview",
+      "allow": ["ipc_preview"]
+    },
+    {
+      "identifier": "custom:ipc-list-surfaces",
+      "allow": ["ipc_list_surfaces"]
+    },
+    {
+      "identifier": "custom:ipc-get-health",
+      "allow": ["ipc_get_health"]
+    },
+    {
+      "identifier": "custom:ipc-register-hotkey",
+      "allow": ["ipc_register_hotkey"]
+    },
+    {
+      "identifier": "custom:ipc-diag-dump",
+      "allow": ["ipc_diag_dump"]
+    },
+    {
+      "identifier": "custom:ipc-restart-kernel",
+      "allow": ["ipc_restart_kernel"]
+    },
+    {
+      "identifier": "custom:settings-open-logs",
+      "allow": ["settings_open_logs"]
+    },
+    {
+      "identifier": "custom:settings-reset-config",
+      "allow": ["settings_reset_config"]
+    },
+    {
+      "identifier": "custom:settings-export-diag",
+      "allow": ["settings_export_diag"]
+    }
+  ]
+}

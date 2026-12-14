@@ -1,0 +1,42 @@
+# IsleDesk 设置台 · Tauri v2 骨架（apps/settings/src-tauri）
+#
+# 说明：
+# - 本文件是独立 crate，暂未挂入根 workspace（§8.2）；根 Cargo.toml / workspace 成员
+#   由内核组统一维护，本目录不新增根级 workspace 声明，避免 CI 误触发。
+# - Rust 侧只放 IPC 客户端结构与 command 签名占位（§7.5、§7.7 白名单），
+#   不实现产品逻辑；云端无 Windows / WebView2，本骨架不参与编译验证。
+# - 前端产物在 ../ui（纯静态，零构建），见 frontendDist 配置。
+
+[package]
+name = "isle-settings"
+version = "0.0.1"
+description = "IsleDesk 设置台：唯一用户配置入口与预览载体（Tauri v2 + WebView2）"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+repository = "https://github.com/cubeyu/IsleDesk"
+default-run = "isle-settings"
+
+[lib]
+name = "isle_settings_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "isle-settings"
+path = "src/main.rs"
+
+[dependencies]
+tauri = { version = "2", features = ["webview2-com-sys"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0.21"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+# 与 §8.2 workspace release profile 对齐；独立编译时使用本档
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
