@@ -2,46 +2,313 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches:
+      - main
+    tags:
+      - v*
+    # 结果回写 job 会提交 .ci/ 下的报告，忽略它以免自我触发。
+    paths-ignore:
+      - '.ci/**'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  check:
-    runs-on: windows-latest
+  linux-tests:
+    name: Linux 纯逻辑测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: 检测工作区
-        id: detect
-        shell: bash
-        run: |
-          if [ -f Cargo.toml ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "还没有 Cargo.toml，跳过编译门禁。"
-          fi
-
-      - name: 安装 Rust 工具链
-        if: steps.detect.outputs.ready == 'true'
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
 
-      - name: 缓存
-        if: steps.detect.outputs.ready == 'true'
+      - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}
 
-      - name: 格式
-        if: steps.detect.outputs.ready == 'true'
+      # 太阳历夹具不入库（约 100 KB），构建前用确定性生成器重算，保证交叉验证真的跑。
+      - name: Generate solar fixtures
+        run: python3 tools/gen_solar_fixtures.py
+
+      - name: cargo fmt
         run: cargo fmt --all -- --check
 
-      - name: Clippy
-        if: steps.detect.outputs.ready == 'true'
+      - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: 测试
-        if: steps.detect.outputs.ready == 'true'
-        run: cargo test --workspace --all-targets
+      - name: cargo test
+        run: cargo test --workspace
+
+  windows-build:
+    name: Windows 编译 + 实跑门禁
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}
+
+      - name: Generate solar fixtures
+        shell: pwsh
+        run: |
+          python tools\gen_solar_fixtures.py
+          if ($LASTEXITCODE -ne 0) { throw "fixture generation failed: $LASTEXITCODE" }
+
+      - name: cargo fmt
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        shell: pwsh
+        run: cargo test --workspace
+
+      - name: cargo build --release
+        shell: pwsh
+        run: cargo build --release
+
+      # 硬门禁 1：无托盘自检，退出码必须为 0。
+      - name: Selftest (no-tray)
+        shell: pwsh
+        run: |
+          & target\release\isled.exe --selftest --no-tray --verbose
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed: $LASTEXITCODE" }
+
+      # 信息性托盘探针：runner 无交互桌面时托盘可能建不出来，只留证据，不阻断 job。
+      - name: Informational tray probe (non-blocking)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & target\release\isled.exe --selftest --verbose
+          Write-Host "probe exit code: $LASTEXITCODE"
+
+      # 硬门禁 2：真跑烟雾测试 —— 起进程、8 秒后断言仍存活、优雅退出 / 强杀、断言无残留。
+      - name: Smoke test (real run)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target\release\isled.exe'
+          $log = Join-Path $env:APPDATA 'IsleDesk\isled.log'
+
+          function Dump-Log {
+            if (Test-Path -LiteralPath $log) {
+              Write-Host "===== isled.log ====="
+              Get-Content -LiteralPath $log -Raw | Write-Host
+              Write-Host "===== end log ====="
+            } else {
+              Write-Host "no log file at $log"
+            }
+          }
+
+          $p = Start-Process -FilePath $exe -ArgumentList '--no-tray' -PassThru
+          Start-Sleep -Seconds 8
+
+          $p.Refresh()
+          if ($p.HasExited) {
+            Write-Host "process exited early. ExitCode=$($p.ExitCode)"
+            Dump-Log
+            throw "isled.exe exited early with code $($p.ExitCode)"
+          }
+
+          # 请求优雅退出；--quit 本身失败不致命。
+          & $exe --quit 2>&1 | Out-Host
+          Write-Host "--quit exit code: $LASTEXITCODE"
+          Start-Sleep -Seconds 3
+
+          $p.Refresh()
+          if (-not $p.HasExited) {
+            Write-Host "still alive after --quit, force killing"
+            Stop-Process -Id $p.Id -Force
+            Start-Sleep -Seconds 2
+          }
+
+          $residual = Get-Process -Name isled -ErrorAction SilentlyContinue
+          if ($residual) {
+            Write-Host "residual processes:"
+            $residual | Format-Table Id, ProcessName | Out-Host
+            Dump-Log
+            throw "residual isled process"
+          }
+
+          Write-Host "smoke test OK: started, stayed alive, exited cleanly"
+
+      # 烟雾测试跑过之后，程序已在 %APPDATA%\IsleDesk 生成默认配置；导出为示例配置。
+      - name: Export default config sample
+        shell: pwsh
+        run: |
+          $cfg = Join-Path $env:APPDATA 'IsleDesk\config.toml'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (Test-Path -LiteralPath $cfg) {
+            Copy-Item -LiteralPath $cfg -Destination 'dist\config.sample.toml' -Force
+            Write-Host "config.sample.toml copied from $cfg"
+          } else {
+            Write-Host "config.toml not found at $cfg; skipping sample"
+          }
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: isled-windows
+          path: |
+            target\release\isled.exe
+            dist\config.sample.toml
+          if-no-files-found: warn
+
+  release:
+    name: Release 打包
+    needs: [linux-tests, windows-build]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: isled-windows
+          path: dl
+
+      # 从根 Cargo.toml 的 [workspace.package] 段取 version，避开 [workspace.dependencies] 里的 crate 版本。
+      - name: Resolve version from Cargo.toml
+        shell: pwsh
+        run: |
+          $toml = Get-Content -LiteralPath 'Cargo.toml' -Raw
+          $inSection = $false
+          $resolved = '0.0.1'
+          foreach ($line in ($toml -split "`n")) {
+            if ($line -match '^\s*\[(.+)\]\s*$') {
+              $inSection = ($Matches[1] -eq 'workspace.package')
+              continue
+            }
+            if ($inSection -and $line -match '^\s*version\s*=\s*"([^"]+)"') {
+              $resolved = $Matches[1]
+              break
+            }
+          }
+          Write-Host "resolved version: $resolved"
+          "VERSION=$resolved" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # 把下载到的示例配置放回 dist，供打包脚本收集。
+      - name: Stage downloaded config sample
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (Test-Path -LiteralPath 'dl\dist\config.sample.toml') {
+            Copy-Item -LiteralPath 'dl\dist\config.sample.toml' -Destination 'dist\config.sample.toml' -Force
+          } else {
+            Write-Warning "downloaded config.sample.toml missing; release zip will ship without it"
+          }
+
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          & tools\package.ps1 -Version $env:VERSION -ExePath 'dl\target\release\isled.exe' -OutDir 'dist' -RepoRoot '.'
+
+      - name: Upload release zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IsleDesk-${{ env.VERSION }}-windows-x64
+          path: dist/IsleDesk-*-windows-x64.zip
+          retention-days: 90
+
+      # 让 Release 永远有可下载 zip：tag push 时发布到该 tag；
+      # main 分支 push 时自动创建/更新 v<version> 这个 tag 对应的 Release（已存在则覆盖资产）。
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: IsleDesk v${{ env.VERSION }} (alpha)
+          files: dist/IsleDesk-*-windows-x64.zip
+          generate_release_notes: true
+          draft: false
+          prerelease: true
+          body: |
+            v${{ env.VERSION }} alpha — 首晚可用版本。
+
+            **怎么用**：下载 `IsleDesk-v${{ env.VERSION }}-windows-x64.zip` → 解压 → 双击 `isled.exe`。
+            托盘区出现绿色图标即成功（不会弹窗，这是托盘程序）。右键图标有菜单，退出选「退出」。
+
+            **先读 `RUNBOOK.md`**：里面有一键还原脚本、注册表改动清单、排查顺序。
+
+            **自检**：`isled.exe --selftest --verbose`、`isled.exe --diagnose`。
+            本版本只做托盘 + 主题调度，Dock / 顶栏 / 岛 / 设置台尚未实现。
+
+  # 无人值守反馈通道：任一 job 失败时，把失败步骤的日志尾部提交回仓库 .ci/last-error.log，
+  # 便于在没有 Actions 日志读取权限的环境里定位问题。成功后不提交任何东西。
+  report:
+    name: CI 结果回写
+    needs: [linux-tests, windows-build, release]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Write status summary
+        env:
+          LINUX: ${{ needs.linux-tests.result }}
+          WINDOWS: ${{ needs.windows-build.result }}
+          RELEASE: ${{ needs.release.result }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p .ci
+          {
+            echo "# CI 结果：$RUN_ID"
+            echo ""
+            echo "- commit: $SHA"
+            echo "- linux-tests: $LINUX"
+            echo "- windows-build: $WINDOWS"
+            echo "- release: $RELEASE"
+          } > .ci/status.md
+          cat .ci/status.md
+
+      - name: Capture failed step logs
+        if: needs.linux-tests.result != 'success' || needs.windows-build.result != 'success' || needs.release.result != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p .ci
+          gh run view "$RUN_ID" --log-failed > .ci/last-error.log 2>/dev/null || echo "log-failed unavailable" > .ci/last-error.log
+          # 只保留尾部 400 行，避免仓库里堆积超长日志。
+          tail -n 400 .ci/last-error.log > .ci/last-error.tail.log || true
+          mv .ci/last-error.tail.log .ci/last-error.log
+          wc -l .ci/last-error.log
+
+      - name: Commit report
+        if: needs.linux-tests.result != 'success' || needs.windows-build.result != 'success' || needs.release.result != 'success'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .ci
+          git commit -m "ci: 记录失败诊断（linux=${{ needs.linux-tests.result }} windows=${{ needs.windows-build.result }} release=${{ needs.release.result }}）" || exit 0
+          git push || true
