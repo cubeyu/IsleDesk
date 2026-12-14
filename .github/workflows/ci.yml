@@ -6,9 +6,14 @@ on:
       - main
     tags:
       - v*
-    # 结果回写 job 会提交 .ci/ 下的报告，忽略它以免自我触发。
+    # 结果回写 job 会提交 .ci/ 下的报告，忽略它以免自我触发；
+    # 纯文档 / 设计稿 / 设置台前端改动不触发 Windows 构建，避免频繁重跑把在跑的 Release 顶掉。
     paths-ignore:
       - '.ci/**'
+      - 'docs/**'
+      - 'design/**'
+      - 'apps/**'
+      - '**/*.md'
   workflow_dispatch:
 
 concurrency:
