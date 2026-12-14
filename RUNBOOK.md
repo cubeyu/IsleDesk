@@ -1,0 +1,287 @@
+# IsleDesk 运行手册（v0.0.1 alpha）
+
+## 1. 这是什么
+
+IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻或太阳高度角）自动切换系统亮/暗主题，附带全局热键手动切换、开机自启和基础壁纸切换。当前为 **v0.0.1 alpha**，只做托盘 + 主题调度，不包含 Dock、顶栏、桌面岛、台前调度和图形设置台（见第 7 节）。
+
+## 2. 怎么跑
+
+1. 解压 Release 包里的 `IsleDesk-v0.0.1-windows-x64.zip`。
+2. 双击 `isled.exe`。
+3. 托盘区出现绿色图标即成功。**没有窗口弹出是正常的**——这是托盘常驻程序，不像普通桌面程序那样开一个主窗口。
+
+首次运行会在 `%APPDATA%\IsleDesk\` 下生成：
+
+- `config.toml`：配置文件，不存在时用内置默认值生成；
+- `isled.log`：运行日志。
+
+如果双击后托盘没有反应，直接跳到第 6 节排查。
+
+### 命令一览
+
+| 命令 | 作用 |
+| --- | --- |
+| `isled.exe` | 托盘常驻（默认模式） |
+| `isled.exe --no-tray` | 不创建托盘图标，前台常驻，Ctrl+C 退出（无交互桌面 / CI 用） |
+| `isled.exe --selftest` | 无界面自检：配置往返、热键解析、太阳高度角与亮度曲线、调度状态机、注册表主题键备份还原 |
+| `isled.exe --selftest --no-tray --verbose` | 跳过托盘相关检查并输出详细信息 |
+| `isled.exe --diagnose` | 打印版本、配置路径、模式、经纬度、主题键值、自启状态、内核是否在跑、当前亮度与下次切换时间 |
+| `isled.exe --quit` | 让正在运行的实例退出 |
+| `isled.exe --reload` | 让正在运行的实例重新加载配置 |
+| `isled.exe --config <路径>` | 使用指定配置文件（默认 `%APPDATA%\IsleDesk\config.toml`） |
+| `isled.exe --version` | 打印版本号 |
+| `isled.exe --help` | 打印帮助 |
+
+退出码约定：`0` 正常 / `1` 自检有失败项 / `2` 参数错误 / `3` 已有实例在跑 / `4` 运行期不可恢复错误。
+
+## 3. 怎么用
+
+### 托盘右键菜单
+
+右键托盘图标，菜单项及行为如下：
+
+| 菜单项 | 点了会发生什么 |
+| --- | --- |
+| 浅色 | 把主题钉在亮色，停止跟随日程；直到再次选择「跟随日程」才恢复自动调度 |
+| 深色 | 把主题钉在暗色，行为同上 |
+| 跟随日程 | 恢复自动调度，按配置里的 `schedule.mode`（fixed / solar）切换 |
+| 暂停调度 | 勾选后停止自动切换，保持当前选择；再点一次取消暂停 |
+| 打开配置 | 用系统默认编辑器打开 `config.toml` |
+| 重新加载配置 | 不重启进程，重新读取 `config.toml` 并应用 |
+| 退出 | 请求内核退出，释放单实例互斥体 |
+
+### 托盘图标双击
+
+双击托盘图标等同于菜单「打开配置」，直接打开 `config.toml`。
+
+### 全局热键
+
+默认热键 `Ctrl+Alt+L`，在亮/暗之间手动切换。它等价于在亮/暗之间钉住当前选择；只有选择菜单「跟随日程」后，才回到自动调度。
+
+热键串写法：修饰键 `Ctrl` / `Alt` / `Shift` / `Win`（可写 `control` / `super` / `meta`），主键 `A–Z`、`0–9`、`F1–F24`、`Space`；顺序无关，大小写不敏感。Win 组合被保守拒绝，`Alt+Space`、`Alt+F4` 等系统组合不可用。
+
+## 4. 它会改你系统的什么
+
+只改下面这些注册表项和应用数据文件，不动其他系统设置。
+
+### 4.1 系统主题注册表
+
+键路径：
+
+```
+HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize
+```
+
+| 值名 | 类型 | 取值 | 含义 |
+| --- | --- | --- | --- |
+| `AppsUseLightTheme` | DWORD | `1` = 亮色，`0` = 暗色 | 应用主题（资源管理器、应用窗口） |
+| `SystemUsesLightTheme` | DWORD | `1` = 亮色，`0` = 暗色 | 系统主题（任务栏、开始菜单）；`theme.apply_system = false` 时不写这个值 |
+
+写入后程序广播 `WM_SETTINGCHANGE`（参数 `ImmersiveColorSet`），通知资源管理器重读主题。
+
+### 4.2 开机自启注册表
+
+键路径：
+
+```
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+```
+
+| 值名 | 类型 | 内容 |
+| --- | --- | --- |
+| `IsleDesk` | REG_SZ | 带引号的 `isled.exe` 绝对路径，例如 `"C:\Tools\IsleDesk\isled.exe"` |
+
+由 `advanced.autostart` 控制：`true` 写入，`false` 删除该值。
+
+### 4.3 应用数据文件
+
+```
+%APPDATA%\IsleDesk\config.toml
+%APPDATA%\IsleDesk\isled.log
+```
+
+> 路径偏差说明：v1.0 开发文档 §7.3 写的是 `%LOCALAPPDATA%\IsleDesk\config\`；v0.0.1 alpha 实现已简化为上面的 `%APPDATA%\IsleDesk\config.toml`，以本手册和代码为准。
+
+### 4.4 单实例
+
+程序用互斥体 `Local\IsleDesk.Kernel` 保证单实例；`Local\` 前缀表示只在当前会话内生效，不跨用户。已有实例在跑时再次启动会以退出码 `3` 退出。
+
+## 5. 一键还原
+
+下面这段 PowerShell 脚本可以直接整段粘贴执行：请求运行中的实例退出 → 删除自启值 → 还原主题 → 可选删除应用数据目录。每一步都会打印做了什么，每步都有存在性判断。
+
+```powershell
+# IsleDesk 一键还原脚本（v0.0.1 alpha）
+$ErrorActionPreference = 'Stop'
+
+# 1. 定位 isled.exe：优先脚本同目录，其次 PATH。
+$exe = $null
+if ($PSScriptRoot) {
+    $candidate = Join-Path $PSScriptRoot 'isled.exe'
+    if (Test-Path -LiteralPath $candidate) { $exe = $candidate }
+}
+if (-not $exe) {
+    $cmd = Get-Command isled.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $exe = $cmd.Source }
+}
+
+# 2. 请求正在运行的实例退出（互斥体 Local\IsleDesk.Kernel）。
+if ($exe) {
+    Write-Host "[1/4] 请求退出运行中的 IsleDesk：$exe"
+    & $exe --quit
+} else {
+    Write-Host "[1/4] 未找到 isled.exe，跳过请求退出；若进程仍在，用任务管理器结束 isled.exe。"
+}
+Start-Sleep -Seconds 2
+
+# 3. 删除开机自启值。
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Write-Host "[2/4] 删除自启注册表值：$runKey 下的 IsleDesk"
+if (Test-Path $runKey) {
+    $existing = Get-ItemProperty -Path $runKey -Name 'IsleDesk' -ErrorAction SilentlyContinue
+    if ($existing) {
+        Remove-ItemProperty -Path $runKey -Name 'IsleDesk' -Force
+        Write-Host "      已删除自启值。"
+    } else {
+        Write-Host "      自启值不存在，无需删除。"
+    }
+} else {
+    Write-Host "      Run 键不存在，无需删除。"
+}
+
+# 4. 还原系统主题。两种写法二选一，改 $restoreMode 切换。
+#    A：写回 1/1（浅色）；B：删掉两个值，让 Windows 用自身默认。
+$themeKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$restoreMode = 'A'
+
+Write-Host "[3/4] 还原主题（写法 $restoreMode）"
+if (Test-Path $themeKey) {
+    if ($restoreMode -eq 'A') {
+        New-ItemProperty -Path $themeKey -Name 'AppsUseLightTheme' -Value 1 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $themeKey -Name 'SystemUsesLightTheme' -Value 1 -PropertyType DWord -Force | Out-Null
+        Write-Host "      已写回 AppsUseLightTheme=1、SystemUsesLightTheme=1（浅色）。"
+    } else {
+        foreach ($name in 'AppsUseLightTheme', 'SystemUsesLightTheme') {
+            $p = Get-ItemProperty -Path $themeKey -Name $name -ErrorAction SilentlyContinue
+            if ($p) {
+                Remove-ItemProperty -Path $themeKey -Name $name -Force
+                Write-Host "      已删除 $name。"
+            }
+        }
+    }
+} else {
+    Write-Host "      主题键不存在，跳过。"
+}
+
+# 5. 可选：删除 %APPDATA%\IsleDesk 整个目录（配置 + 日志）。
+$deleteData = $true   # 设为 $false 保留配置与日志
+$dataDir = Join-Path $env:APPDATA 'IsleDesk'
+Write-Host "[4/4] 清理应用数据目录：$dataDir"
+if ($deleteData -and (Test-Path -LiteralPath $dataDir)) {
+    Remove-Item -LiteralPath $dataDir -Recurse -Force
+    Write-Host "      已删除目录。"
+} else {
+    Write-Host "      保留目录。"
+}
+
+Write-Host "还原完成。"
+```
+
+如果还原后主题外观没有立刻刷新，注销重新登录一次，或在 Windows 设置里手动切换一次亮/暗即可。
+
+## 6. 出问题怎么排查
+
+按下面的顺序做，不要跳步。
+
+### 6.1 先跑环境诊断
+
+```powershell
+isled.exe --diagnose > diag.txt
+```
+
+打开 `diag.txt`，逐字段核对：
+
+| 字段 | 含义 / 怎么看 |
+| --- | --- |
+| `配置文件` | 实际读取的 `config.toml` 路径；`配置文件存在` 为「否」时说明首次运行，用的是内置默认值 |
+| `模式` | `schedule.mode`（`fixed` / `solar`）；括号内「生效」模式是经配置校验、回退规则后的实际模式 |
+| `经纬度` | `appearance.lat` / `lon`；`0,0` 标注为「未配置」，solar 模式下会按固定时刻回退 |
+| `暂停调度` | `schedule.paused`；为 `true` 时不会自动切换 |
+| `系统主题键` | `AppsUseLightTheme` / `SystemUsesLightTheme` 的当前注册表值；`1` 亮、`0` 暗 |
+| `自启` | Run 键下 `IsleDesk` 是否已登记 |
+| `内核在跑` | 当前会话里是否已有内核实例 |
+| `当前 luminance` | 0–1 的亮度标量；缺经纬度时显示「不可计算（缺经纬度）」；solar 模式下附带太阳高度角 |
+| `下次切换` | 下一次自动切换的本地时间与目标主题；48 小时内无变化时会注明 |
+
+### 6.2 再跑自检
+
+```powershell
+isled.exe --selftest --verbose
+```
+
+看哪一项是 `FAIL`。自检覆盖：配置序列化往返、热键解析、太阳高度角与 luminance 曲线、调度状态机（阈值 + 去抖）、注册表主题键备份→写入→读回→还原→复核。自检碰注册表前会备份原值，测完立刻还原并复核。
+
+### 6.3 收集材料
+
+把以下三样一起发回：
+
+1. `diag.txt`（6.1 的输出）；
+2. `--selftest --verbose` 的完整控制台输出；
+3. `%APPDATA%\IsleDesk\isled.log`。
+
+### 6.4 症状 → 原因 → 处理
+
+| 症状 | 可能原因 | 处理 |
+| --- | --- | --- |
+| 托盘图标不出现 | explorer 未启动；安全软件拦截；无交互桌面（服务会话、登录前） | 用 `isled.exe --no-tray` 前台常驻，看控制台输出和 `isled.log`；无托盘环境下降级原因会写进日志，程序不崩 |
+| 双击后没反应、也没有窗口 | SmartScreen 拦截了未签名程序 | 弹窗点「更多信息」→「仍要运行」；托盘程序本来就不弹窗口，无窗口是正常状态 |
+| 热键不生效 | 被其他软件占用；或热键串格式非法被回填默认值 | 改 `config.toml` 里的 `hotkeys.toggle_appearance`，执行 `isled.exe --reload`；用 `--diagnose` 确认配置已加载 |
+| 主题不切换 | fixed 模式但当前时刻不在亮色窗口内；solar 模式但经纬度仍是 0,0（回退固定时刻）；调度被暂停；日志里出现 `apply_theme failed` | `--diagnose` 核对模式、经纬度、暂停调度和主题键值；取消暂停；在日志里查注册表写入失败原因 |
+| 退出后进程还在 | 退出消息未投递成功，或被强退 | 执行 `isled.exe --quit`；仍残留就在任务管理器结束 `isled.exe` |
+| 启动即退出，退出码 3 | 已有实例在跑（互斥体 `Local\IsleDesk.Kernel`） | 先 `isled.exe --quit` 退出旧实例，再重新启动 |
+
+## 7. 已知限制
+
+以下是 v0.0.1 alpha 的实际状态，不做美化：
+
+- 壁纸只做基础版：走 `SystemParametersInfoW(SPI_SETDESKWALLPAPER)`，不是 `IDesktopWallpaper`，不支持多屏逐显示器分别设置。
+- Windows 定位 API 未接：`location_mode = "auto"` 当前等同手动，必须手填经纬度才能用 solar 模式。
+- Dock、顶栏、桌面岛、台前调度、设置台、材质系统均未实现。
+- 程序未签名，首次运行 SmartScreen 会提示拦截，需要手动选择「仍要运行」。
+- alpha 版配置 schema 后续可能调整；升级时以 `config.toml` 头部注释和本手册为准。
+- 托盘菜单没有国际化，仅中文。
+
+## 8. 卸载
+
+1. 退出进程：`isled.exe --quit`（或托盘右键 → 退出）；残留则在任务管理器结束 `isled.exe`。
+2. 删除自启值：删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `IsleDesk` 值（第 5 节脚本第 3 步会做这件事）。
+3. 删除应用数据目录：`%APPDATA%\IsleDesk\`（配置与日志）。
+4. 删除解压出来的 `isled.exe` 及 zip 包。
+
+## 9. 配置字段速查
+
+配置文件：`%APPDATA%\IsleDesk\config.toml`。字段名与 `crates/isle-core/src/config.rs` 一致；非法值会在日志里记一条校验问题，并就地回填默认值继续运行。
+
+| 键 | 默认值 | 取值 / 范围 | 说明 |
+| --- | --- | --- | --- |
+| `schema_version` | `1` | u32 | 配置结构版本；文件版本高于程序支持的版本会拒绝启动 |
+| `appearance.location_mode` | `"manual"` | `manual` / `auto` | 定位方式；`auto` 当前未接定位 API，等同 manual |
+| `appearance.lat` | `0.0` | [-90, 90] 度 | 纬度；与 `lon` 同时为 0 视为未配置 |
+| `appearance.lon` | `0.0` | [-180, 180] 度 | 经度 |
+| `appearance.sample_period_s` | `10` | (0, 3600] 秒 | 调度采样周期 |
+| `appearance.light_filter_tau_s` | `60` | 正数（有限值） | 亮度低通滤波时间常数 τ（秒） |
+| `appearance.emit_delta` | `0.002` | [0, 1] | 事件抑制阈值；luminance 变化低于此值不触发切换 |
+| `schedule.mode` | `"fixed"` | `fixed` / `solar` | 固定时刻 / 太阳高度角 |
+| `schedule.paused` | `false` | bool | 暂停自动调度（托盘菜单可切换） |
+| `schedule.light_at` | `"07:00"` | `HH:MM` | fixed 模式亮色窗口起点 |
+| `schedule.dark_at` | `"19:00"` | `HH:MM` | fixed 模式亮色窗口终点（暗色起点）；不能与 `light_at` 相同 |
+| `schedule.threshold` | `0.5` | [0, 1] | 主题切换阈值 |
+| `schedule.debounce_ms` | `8000` | [0, 600000] 毫秒 | 切换去抖时长 |
+| `theme.apply_system` | `true` | bool | 是否同时写 `SystemUsesLightTheme`（任务栏 / 开始菜单）；`false` 时只改应用主题 |
+| `theme.start` | `"auto"` | `auto` / `light` / `dark` | 启动主题；`auto` 读取当前系统主题 |
+| `wallpaper.enabled` | `false` | bool | 是否启用壁纸切换（基础版） |
+| `wallpaper.light_path` | `""` | 文件路径 | 亮色主题壁纸；启用时与 `dark_path` 都不能为空 |
+| `wallpaper.dark_path` | `""` | 文件路径 | 暗色主题壁纸 |
+| `hotkeys.toggle_appearance` | `"Ctrl+Alt+L"` | 热键串 | 手动切换主题的全局热键 |
+| `advanced.autostart` | `true` | bool | 是否写入开机自启（Run 键） |
+| `advanced.log_retention_count` | `5` | u32（非 0） | 日志保留份数；填 0 会回填默认值 |
