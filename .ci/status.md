@@ -1,6 +1,6 @@
-# CI 结果：49358440086
+# CI 结果：49359648336
 
-- commit: 3147cfdd8b1dc7f11f95fa71edfdc494a61aedf6
-- linux-tests: failure
-- windows-build: failure
-- release: skipped
+- commit: a311fcd992b6ca3b6d3bcbffc20704ddf361ea20
+- linux-tests: success
+- windows-build: cancelled
+- release: cancelled
