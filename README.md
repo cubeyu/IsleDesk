@@ -1,96 +1,84 @@
-# IsleDesk · 岛屿桌面
+# IsleDesk
 
-> 一条 Dock、一条顶栏、一座岛、一套台前调度，共用同一个外观内核。
-> Windows 10 / 11 · Rust + Win32 + DComp · 原生合成，不套 WebView · 设置台 Tauri v2
+IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻或太阳高度角）自动切换系统亮/暗主题，附带全局热键手动切换、开机自启和基础壁纸切换。
 
-![License](https://img.shields.io/badge/license-MIT-blue)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
-![Status](https://img.shields.io/badge/status-design-8b5cf6)
+**v0.0.1 alpha 现在能用：** 托盘图标与右键菜单、系统主题按日程切换（固定时刻 / 太阳高度角两种模式）、全局热键手动切换、开机自启、壁纸切换（基础版）、TOML 配置、`--selftest` 无界面自检、`--diagnose` 环境诊断，以及 CI 自动构建门禁。
 
-## 这是什么
+**现在不能用：** Dock、顶栏、桌面岛、台前调度、Tauri 设置台、材质系统；`IDesktopWallpaper` 多屏逐显示器设置；Windows 定位 API 自动定位。这些在后续里程碑实现，详见 [docs/开发文档-v1.0/](docs/开发文档-v1.0/)。
 
-一个 Windows 桌面美化套件。不套壳浏览器、不注入第三方进程、不接管系统任务栏。
+## 下载
 
-把 macOS 那套桌面语言拆成独立的「表面」（Dock、顶栏、桌面岛、台前调度、标题栏），统一挂在一个外观调度内核上：昼夜、壁纸、夜灯、主题色一处配置，全部表面当场联动。
+从 GitHub Releases 下载 `IsleDesk-v0.0.1-windows-x64.zip`。zip 内共 5 个文件：
 
-名字由来：`Isle` 取自「岛」——既是桌面岛上那座岛，也是 techisle（科技岛屿）。
-
-## 现状
-
-| 项 | 状态 |
+| 文件 | 说明 |
 | --- | --- |
-| 开发文档 v1.0 | 已完成（18 章 / 4,663 行） |
-| 代码 | 未开始 |
-| v0.1 目标 | 第 6 周（外观总线 + 桌面接管，可日常挂着用） |
-| v1.0 目标 | 第 27 周，第 28 周留作缓冲 |
+| `isled.exe` | 内核可执行程序 |
+| `config.sample.toml` | 示例配置 |
+| `RUNBOOK.md` | 运行手册：安装、使用、还原、排查、配置速查 |
+| `README.md` | 本文件 |
+| `LICENSE` | MIT 许可证 |
 
-## 三条设计原则
+## 双击后会发生什么
 
-1. **外观是连续量，不是开关。** 昼夜由太阳高度角推进 `luminance 0→1`，自有表面对它连续插值，壁纸双层交叉淡入后一次性落盘，系统主题只在跨 0.5 时量化切换并去抖 8 秒。
-2. **边缘单消费者。** 屏幕每一条边只允许一个固定占位，优先级为「用户显式 > Dock > 台前调度侧栏 > 顶栏」，冲突方降级为浮动、不占工作区。
-3. **停放下沉内核。** Dock 的最小化吸进、岛的全屏避让、台前调度的窗口离场共用同一套台账与找回逻辑，配套外部看门狗，强杀后工作区必须 100% 还原。
+双击 `isled.exe` 后托盘区出现绿色图标即成功。
 
-## 技术决策
+- 托盘出现，程序在后台常驻；
+- **没有窗口弹出是正常的**，这是托盘程序；
+- 只改两个主题注册表键（`AppsUseLightTheme`、`SystemUsesLightTheme`）和一条开机自启值，不动其他系统设置。
 
-| 层 | 选型 | 说明 |
-| --- | --- | --- |
-| 内核 | Rust | 外观总线、窗口台账、边缘仲裁、热键总口、层级带 |
-| 原生表面 | Rust + Win32 + DComp/D3D11 | 直连合成，能共享同一份材质与帧钟 |
-| 设置台 | Tauri v2 + WebView2 | 只做配置与预览，不参与合成 |
-| 配置 | TOML + schema 校验 | 带版本号与迁移 |
+## 退出
 
-明确不采用：Electron / WebView 承载桌面合成、Go + MyGo、DLL 注入改第三方窗口、接管系统任务栏。
+托盘右键 →「退出」；或命令行执行：
 
-## 里程碑
-
-| 阶段 | 周次 | 内容 |
-| --- | --- | --- |
-| P0 | W1–3 | 外观总线：太阳高度角、连续亮度、时间旅行预览 |
-| P1 | W4–6 | 桌面接管：AppBar 仲裁、看门狗、**v0.1** |
-| P2 | W7–10 | Dock：鱼眼、命中区、启动台 |
-| P3 | W11–14 | 顶栏：系统真值、控制中心 |
-| P4a | W15–17 | 台前调度：分组模型与最小卡片（按测试当规格转 Rust） |
-| P4b | W18–20 | 台前调度：渲染与材质对齐 |
-| P5 | W21–24 | 桌面岛：岛仔适配、材质插件 |
-| P6 | W25–27 | 质感与打包，**v1.0** |
-| — | W28 | 缓冲 |
-
-每周的验收门都是机器可判的：脚本采集 + 期望值 + 失败处置，见开发文档第九章。
-
-## 仓库结构（规划）
-
-```
-crates/
-  isle-core/       外观总线、调度、配置
-  isle-journal/    窗口台账（停放 / 找回 / 看门狗回放）
-  isle-arbiter/    边缘仲裁（AppBar 单消费者）
-  isle-surface/    Surface 契约与生命周期
-  isle-render/     合成、材质、帧钟
-  isle-dock/       表面：Dock
-  isle-bar/        表面：顶栏
-  isle-isle/       表面：桌面岛
-  isle-stage/      表面：台前调度
-  isle-titlebar/   表面：标题栏三档
-apps/
-  isled/           内核 + 表面宿主
-  settings/        设置台（Tauri v2）
-docs/              开发文档、ADR、契约表
-tools/             验收脚本、一致性校验
+```powershell
+isled.exe --quit
 ```
 
-## 开发环境
+## 自检与诊断
 
-- **文档、契约、纯逻辑、设置台前端**：任意机器都能写，包括云端。
-- **编译与真机验证**：必须是 Windows。DWM、DComp、AppBar、DWM 缩略图在 Linux 上没有替代品。
-- **CI**：GitHub Actions `windows-latest` 跑 `cargo check / clippy / test`。本机不开机也能验证编译。
+```powershell
+isled.exe --selftest --verbose   # 无界面自检，全绿退出码 0
+isled.exe --diagnose             # 环境诊断：配置路径、模式、主题键值、下次切换等
+```
 
-所以「换机器接着干」成立的部分是：代码、文档、任务、审查全在 GitHub；不成立的部分是：真机视觉与交互验收。
+排查步骤与「症状 → 原因 → 处理」对照表见 [RUNBOOK.md 第 6 节](RUNBOOK.md)。
 
-## 文档
+## 开发
 
-- 完整开发文档 v1.0（18 章）：待随首次代码提交入库，暂存于 `docs/`
-- 归档决策：ADR-001 ~ ADR-008，见 `docs/adr/`
+### 常用命令
 
-## 许可
+```bash
+cargo test                                              # 纯逻辑单测，Linux 可跑
+cargo check --target x86_64-pc-windows-msvc            # Windows 目标编译检查
+```
 
-MIT © 2026 麦希屿（cubeyu）
+### CI
+
+`.github/workflows/ci.yml` 有三个 job：
+
+- **linux-tests**（ubuntu-latest）：`cargo fmt --check`、`cargo clippy -D warnings`、`cargo test --workspace`，跑纯逻辑 crate。
+- **windows-build**（windows-latest）：fmt / clippy / 测试 / release 构建；硬门禁为无托盘自检（退出码必须为 0）和真实烟雾测试（起进程、存活 8 秒、优雅退出、无残留）；通过后导出 `config.sample.toml` 并上传 Windows 产物。
+- **release**：下载 Windows 产物，`tools/package.ps1` 打包 `IsleDesk-v<版本>-windows-x64.zip`；推送 `v*` 标签时发布 GitHub Release。
+
+### 目录结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `crates/isle-core` | 纯逻辑：配置模型、版本迁移、校验、路径推导、热键字符串解析 |
+| `crates/isle-appearance` | 纯逻辑：太阳高度角 → luminance 标量 → 调度状态机，不依赖 Win32 |
+| `crates/isle-win32` | Win32 薄封装：注册表主题读写、开机自启、全局热键、壁纸、单实例互斥体 |
+| `crates/isle-selftest` | `--selftest` 自检与 `--diagnose` 诊断实现 |
+| `bins/isled` | 内核可执行入口：命令行解析与分发，桌面行为接线 |
+| `tests/fixtures/` | 测试对照数据（太阳历 `solar.csv` 等） |
+| `tools/` | 打包脚本 `package.ps1`、太阳历数据生成脚本 `gen_solar_fixtures.py`、`qa/` 验收脚本库 |
+| `docs/` | 开发文档（v1.0 按章拆分）与文档索引 |
+
+## 状态与路线
+
+**v0.0.1 alpha 已实现：** 托盘常驻与右键菜单、固定时刻 / 太阳高度角两种调度模式、全局热键、开机自启、基础壁纸切换、TOML 配置与校验、自检与诊断、CI 构建门禁。
+
+**未实现：** Dock、顶栏、桌面岛、台前调度、Tauri 设置台、材质系统、多屏逐屏壁纸、自动定位。下一步按开发文档里程碑推进 Dock、顶栏、岛与设置台，当前版本不展开路线承诺。
+
+## 许可证
+
+[MIT](LICENSE)
