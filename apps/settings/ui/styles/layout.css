@@ -134,8 +134,10 @@
   position: relative;
   isolation: isolate;
   border-radius: var(--r-18);
-  border: 1.5px solid rgba(255, 255, 255, 0.35);
-  background: rgba(255, 255, 255, 0.18);
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  /* 深色底走墨色覆盖层（与 design/tokens.css 的 .mat--ink 同一读法）：
+     文档 §6.8.1 的 18% 是覆盖层不透明度语义，白色 18% 在深色壁纸上会整片乳白 */
+  background: rgba(9, 14, 24, 0.42);
   -webkit-backdrop-filter: blur(12px) saturate(160%);
   backdrop-filter: blur(12px) saturate(160%);
   box-shadow:
@@ -154,8 +156,8 @@
   inset: 0;
   border-radius: inherit;
   background:
-    linear-gradient(104deg, rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, 0.055) 47%, rgba(255, 255, 255, 0.16) 50%, rgba(255, 255, 255, 0.055) 53%, rgba(255, 255, 255, 0) 58%),
-    linear-gradient(162deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.08) 26%, rgba(255, 255, 255, 0.02) 52%, rgba(255, 255, 255, 0) 74%);
+    /* 大面积面板只保留 168deg 柔光：104deg 细窄镜面在 880px 宽的卡上会被读成一道划痕 */
+    linear-gradient(168deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.045) 18%, rgba(255, 255, 255, 0.01) 40%, rgba(255, 255, 255, 0) 60%);
   pointer-events: none;
   z-index: 1;
 }
