@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IsleDesk · 托盘菜单交互稿</title>
+<style>
+  :root {
+    --ink-950: #04060B;
+    --ink-900: #070A12;
+    --ink-800: #0D121F;
+    --ink-700: #161D2E;
+    --ink-600: #1E2740;
+    --text-1: #EDF2FA;
+    --text-2: #A7B3C6;
+    --text-3: #6C7789;
+    --accent-1: #6FE3D2;
+    --accent-2: #7C8CF8;
+    --danger: #FF6B72;
+    --r-8: 8px;
+    --r-10: 10px;
+    --r-12: 12px;
+    --sp-8: 8px;
+    --sp-10: 10px;
+    --sp-12: 12px;
+    --sp-16: 16px;
+    --sp-20: 20px;
+    --fs-11: 11px;
+    --fs-12: 12px;
+    --fs-13: 13px;
+    --fs-15: 15px;
+    --fs-18: 18px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--text-1);
+    background:
+      radial-gradient(900px 520px at 12% 8%, rgba(124,140,248,.22), transparent 62%),
+      radial-gradient(760px 460px at 88% 92%, rgba(111,227,210,.20), transparent 66%),
+      linear-gradient(158deg, #0B1220 0%, #131C2E 52%, #0A1019 100%);
+    padding: var(--sp-20);
+  }
+  .page-head { max-width: 1080px; margin: 0 auto var(--sp-20); }
+  .page-head h1 { font-size: var(--fs-18); margin: 0 0 var(--sp-8); }
+  .page-head p { font-size: var(--fs-12); color: var(--text-2); margin: 0; max-width: 640px; line-height: 1.5; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    gap: var(--sp-20);
+    max-width: 1080px;
+    margin: 0 auto;
+    align-items: start;
+  }
+
+  /* ---------- 托盘菜单本体（液态玻璃） ---------- */
+  .tray-menu {
+    position: relative;
+    isolation: isolate;
+    border-radius: var(--r-12);
+    border: 1.5px solid rgba(255,255,255,.30);
+    /* 深色桌面上的墨色玻璃（与 design/tokens.css 的 .mat--ink 同一读法） */
+    background: rgba(9,14,24,.48);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    backdrop-filter: blur(12px) saturate(160%);
+    box-shadow:
+      0 4px 16px rgba(0,0,0,.20),
+      0 1px 2px rgba(0,0,0,.14),
+      inset 0 1px 0 rgba(255,255,255,.32),
+      inset 0 -1px 0 rgba(255,255,255,.06),
+      inset 0 -14px 24px -18px rgba(0,0,0,.55);
+    padding: var(--sp-8);
+  }
+  .tray-menu::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 1;
+    background:
+      linear-gradient(168deg, rgba(255,255,255,.14) 0%, rgba(255,255,255,.045) 18%, rgba(255,255,255,.01) 40%, rgba(255,255,255,0) 60%);
+  }
+  .tray-menu > * { position: relative; z-index: 2; }
+
+  .menu-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+
+  .menu-item {
+    display: grid;
+    grid-template-columns: 20px 1fr auto 18px;
+    align-items: center;
+    gap: var(--sp-10);
+    padding: var(--sp-10) var(--sp-12);
+    border-radius: var(--r-8);
+    font-size: var(--fs-13);
+    color: var(--text-1);
+    cursor: pointer;
+    border: 1px solid transparent;
+    background: transparent;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+  }
+  .menu-item:hover:not([aria-disabled="true"]):not(:disabled) { background: rgba(255,255,255,.08); }
+  .menu-item svg.icon { width: 16px; height: 16px; stroke: var(--text-2); fill: none; stroke-width: 1.6; }
+  .menu-item .label { flex: 1; }
+  .menu-item .shortcut {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: var(--fs-11);
+    color: var(--text-3);
+  }
+  .menu-item .check { width: 16px; height: 16px; display: grid; place-items: center; }
+  .menu-item .check svg { width: 14px; height: 14px; stroke: var(--accent-1); stroke-width: 2; fill: none; }
+  .menu-item[aria-checked="false"] .check svg { display: none; }
+  .menu-item .chev { width: 14px; height: 14px; stroke: var(--text-3); fill: none; stroke-width: 1.6; }
+
+  .menu-item[aria-disabled="true"], .menu-item:disabled { opacity: .45; cursor: not-allowed; }
+  .menu-item[aria-disabled="true"] .icon, .menu-item[aria-disabled="true"] .label,
+  .menu-item:disabled .icon, .menu-item:disabled .label { color: var(--text-3); }
+
+  .menu-sep { height: 1px; margin: var(--sp-8) var(--sp-12); background: rgba(255,255,255,.10); }
+
+  .submenu { list-style: none; margin: 2px 0 2px 20px; padding: 0 0 0 20px; display: flex; flex-direction: column; gap: 2px; }
+  .submenu .menu-item { padding-left: var(--sp-12); font-size: var(--fs-12); }
+
+  .menu-group > .submenu { display: none; }
+  .menu-group.open > .submenu { display: flex; }
+
+  .menu-note {
+    padding: var(--sp-10) var(--sp-12);
+    font-size: var(--fs-11);
+    color: var(--text-3);
+    border-top: 1px solid rgba(255,255,255,.08);
+    margin-top: var(--sp-8);
+  }
+
+  /* ---------- 右侧状态表 ---------- */
+  .status-card {
+    border-radius: var(--r-12);
+    border: 1px solid rgba(255,255,255,.14);
+    background: rgba(13,18,31,.72);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    backdrop-filter: blur(12px) saturate(160%);
+    padding: var(--sp-16);
+  }
+  .status-card h2 { font-size: var(--fs-15); margin: 0 0 var(--sp-12); }
+  table.status { width: 100%; border-collapse: collapse; font-size: var(--fs-12); }
+  table.status th {
+    text-align: left; font-size: var(--fs-11); letter-spacing: .08em; text-transform: uppercase;
+    color: var(--text-3); padding: var(--sp-8); border-bottom: 1px solid rgba(255,255,255,.10);
+  }
+  table.status td { padding: var(--sp-8); border-bottom: 1px solid rgba(255,255,255,.06); vertical-align: top; }
+  table.status td.k { color: var(--text-1); }
+  /* 类型列只有两个字的“勾选/动作”，不给它 nowrap 会被压成竖排 */
+  table.status th:nth-child(2), table.status td:nth-child(2) { white-space: nowrap; padding-right: var(--sp-12); }
+  table.status th:nth-child(3), table.status td:nth-child(3) { white-space: nowrap; }
+  table.status td.mono { font-family: ui-monospace, Menlo, monospace; font-size: var(--fs-11); color: var(--text-2); }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: var(--fs-11); border: 1px solid rgba(255,255,255,.16); color: var(--text-2); }
+  .tag.on { color: var(--accent-1); border-color: rgba(111,227,210,.35); background: rgba(111,227,210,.10); }
+  .tag.off { color: var(--text-3); }
+  .tag.dis { color: var(--danger); border-color: rgba(255,107,114,.30); background: rgba(255,107,114,.08); }
+
+  :focus-visible { outline: 2px solid var(--accent-1); outline-offset: 2px; border-radius: var(--r-8); }
+</style>
+</head>
+<body>
+  <div class="page-head">
+    <h1>托盘菜单 · 交互稿</h1>
+    <p>托盘图标弹出的一级 / 二级菜单。勾选态、禁用态、分隔线、快捷键提示均为可交互演示；图标全部为内联 SVG，不使用 emoji。右侧状态表逐项列出类型、勾选、禁用条件与触发动作。</p>
+  </div>
+
+  <div class="layout">
+    <!-- 菜单本体 -->
+    <nav class="tray-menu" aria-label="托盘菜单">
+      <ul class="menu-list">
+        <li>
+          <button class="menu-item" type="button" data-type="action">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M2 8h12M9 4l4 4-4 4"/></svg>
+            <span class="label">显示 / 隐藏设置台</span>
+            <span class="shortcut"></span>
+            <span class="check"></span>
+          </button>
+        </li>
+
+        <li class="menu-group open" data-group="surfaces">
+          <button class="menu-item" type="button" aria-expanded="true">
+            <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/></svg>
+            <span class="label">表面</span>
+            <span class="shortcut"></span>
+            <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
+          </button>
+          <ul class="submenu">
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><rect x="3" y="10" width="10" height="3" rx="1.5"/></svg>
+              <span class="label">Dock</span><span class="shortcut">Alt+Win+D</span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+              <span class="label">顶栏</span><span class="shortcut">Alt+Win+T</span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><rect x="4" y="5" width="8" height="6" rx="3"/></svg>
+              <span class="label">岛</span><span class="shortcut">Alt+Win+I</span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="5" height="5" rx="1"/><rect x="9" y="3" width="5" height="5" rx="1"/><rect x="2" y="10" width="5" height="4" rx="1"/><rect x="9" y="10" width="5" height="4" rx="1"/></svg>
+              <span class="label">台前调度</span><span class="shortcut">Alt+Win+S</span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1"/><circle cx="8" cy="8" r="2.5"/></svg>
+              <span class="label">壁纸</span><span class="shortcut"></span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="false" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><path d="M10 3a5 5 0 1 0 3 8 6 6 0 0 1-3-8z"/></svg>
+              <span class="label">夜灯</span><span class="shortcut">Alt+Win+N</span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+              <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="4" width="12" height="3" rx="1"/><path d="M2 10h12"/></svg>
+              <span class="label">标题栏</span><span class="shortcut"></span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+          </ul>
+        </li>
+
+        <li class="menu-group" data-group="material">
+          <button class="menu-item" type="button" aria-expanded="false">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/><path d="M3 8h10"/></svg>
+            <span class="label">材质</span>
+            <span class="shortcut"></span>
+            <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
+          </button>
+          <ul class="submenu">
+            <li><button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-type="radio">
+              <span class="label">亚克力 acrylic</span><span class="shortcut"></span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-type="radio">
+              <span class="label">轻拟物 neumorph</span><span class="shortcut"></span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemradio" aria-checked="true" data-type="radio">
+              <span class="label">液态玻璃 liquid-glass</span><span class="shortcut"></span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+            <li><button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-type="radio">
+              <span class="label">像素方块 pixel</span><span class="shortcut"></span>
+              <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+            </button></li>
+          </ul>
+        </li>
+
+        <li><div class="menu-sep"></div></li>
+
+        <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="true" data-type="check">
+          <svg class="icon" viewBox="0 0 16 16"><path d="M8 2v3M8 11v3M2 8h3M11 8h3"/></svg>
+          <span class="label">开机自启</span><span class="shortcut"></span>
+          <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+        </button></li>
+
+        <li><button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="false" data-type="check">
+          <svg class="icon" viewBox="0 0 16 16"><path d="M8 2l5 3v6l-5 3-5-3V5z"/></svg>
+          <span class="label">安全模式</span><span class="shortcut"></span>
+          <span class="check"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></span>
+        </button></li>
+
+        <li class="menu-group" data-group="advanced">
+          <button class="menu-item" type="button" aria-expanded="false">
+            <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2M4 4l1.5 1.5M10.5 10.5L12 12M12 4l-1.5 1.5M5.5 10.5L4 12"/></svg>
+            <span class="label">高级</span>
+            <span class="shortcut"></span>
+            <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
+          </button>
+          <ul class="submenu">
+            <li><button class="menu-item" type="button" data-type="action" disabled aria-disabled="true" tabindex="-1">
+              <svg class="icon" viewBox="0 0 16 16"><path d="M3 4h10M5 4V2h6v2M4 4l1 10h6l1-10"/></svg>
+              <span class="label">诊断转储</span><span class="shortcut"></span><span class="check"></span>
+            </button></li>
+            <li><button class="menu-item" type="button" data-type="action">
+              <svg class="icon" viewBox="0 0 16 16"><path d="M3 3h7l3 3v7H3z"/><path d="M6 7h4M6 10h4"/></svg>
+              <span class="label">打开日志目录</span><span class="shortcut"></span><span class="check"></span>
+            </button></li>
+            <li><button class="menu-item" type="button" data-type="action" disabled aria-disabled="true" tabindex="-1">
+              <svg class="icon" viewBox="0 0 16 16"><path d="M8 2a6 6 0 1 0 5 3M13 2v3h-3"/></svg>
+              <span class="label">重启内核</span><span class="shortcut"></span><span class="check"></span>
+            </button></li>
+          </ul>
+        </li>
+
+        <li><div class="menu-sep"></div></li>
+
+        <li><button class="menu-item" type="button" data-type="action">
+          <svg class="icon" viewBox="0 0 16 16"><path d="M6 3H4v10h2M10 3h2v10h-2M8 6v4"/></svg>
+          <span class="label">退出 IsleDesk</span><span class="shortcut"></span><span class="check"></span>
+        </button></li>
+      </ul>
+      <div class="menu-note">勾选态随配置实时回显；禁用项不响应点击与键盘激活。</div>
+    </nav>
+
+    <!-- 状态表 -->
+    <section class="status-card" aria-label="菜单状态表">
+      <h2>菜单项状态表</h2>
+      <table class="status">
+        <thead>
+          <tr><th>项</th><th>类型</th><th>勾选</th><th>禁用条件</th><th>触发动作</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="k">显示 / 隐藏设置台</td><td>动作</td><td><span class="tag off">—</span></td><td>无</td><td class="mono">core:window show / hide</td></tr>
+          <tr><td class="k">Dock</td><td>勾选</td><td><span class="tag on">启用</span></td><td>无</td><td class="mono">SetConfig dock.enabled · Hotkey Alt+Win+D</td></tr>
+          <tr><td class="k">顶栏</td><td>勾选</td><td><span class="tag on">启用</span></td><td>无</td><td class="mono">SetConfig topbar.enabled · Alt+Win+T</td></tr>
+          <tr><td class="k">岛</td><td>勾选</td><td><span class="tag on">启用</span></td><td>无</td><td class="mono">SetConfig island.enabled · Alt+Win+I</td></tr>
+          <tr><td class="k">台前调度</td><td>勾选</td><td><span class="tag on">启用</span></td><td>无</td><td class="mono">SetConfig stage.enabled · Alt+Win+S</td></tr>
+          <tr><td class="k">壁纸</td><td>勾选</td><td><span class="tag on">启用</span></td><td>无</td><td class="mono">SetConfig wallpaper.mode</td></tr>
+          <tr><td class="k">夜灯</td><td>勾选</td><td><span class="tag off">关闭</span></td><td>无</td><td class="mono">SetConfig nightlight.enabled · Alt+Win+N</td></tr>
+          <tr><td class="k">标题栏</td><td>勾选</td><td><span class="tag on">启用</span></td><td>Tier C 代理特性未编译进内核时，代理项降级 Tier A（E_CONFIG_DEPENDENCY）</td><td class="mono">SetConfig titlebar.tier</td></tr>
+          <tr><td class="k">材质（四套）</td><td>单选</td><td><span class="tag on">液态玻璃</span></td><td>无；仅 WebView 内预览，不落内核</td><td class="mono">Preview dry-run（§7.4.1）</td></tr>
+          <tr><td class="k">开机自启</td><td>勾选</td><td><span class="tag on">启用</span></td><td>无</td><td class="mono">SetConfig advanced.autostart</td></tr>
+          <tr><td class="k">安全模式</td><td>勾选</td><td><span class="tag off">关闭</span></td><td>开启后仅保留壁纸 + 夜灯，其余表面卸载</td><td class="mono">SetConfig advanced.safe_mode</td></tr>
+          <tr><td class="k">诊断转储</td><td>动作</td><td><span class="tag off">—</span></td><td><span class="tag dis">disabled：advanced.diag_enabled = false</span></td><td class="mono">DiagDump</td></tr>
+          <tr><td class="k">打开日志目录</td><td>动作</td><td><span class="tag off">—</span></td><td>无</td><td class="mono">settings_open_logs</td></tr>
+          <tr><td class="k">重启内核</td><td>动作</td><td><span class="tag off">—</span></td><td><span class="tag dis">disabled：内核离线 / 管道断开时</span></td><td class="mono">RestartKernel</td></tr>
+          <tr><td class="k">退出 IsleDesk</td><td>动作</td><td><span class="tag off">—</span></td><td>无</td><td class="mono">有序关闭序列（§3.6）</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+<script>
+  // 交互演示：子菜单展开 / 收起；勾选与单选切换；禁用项不响应。
+  document.querySelectorAll('.menu-group > .menu-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const group = btn.closest('.menu-group');
+      const open = group.classList.toggle('open');
+      btn.setAttribute('aria-expanded', String(open));
+    });
+  });
+
+  document.querySelectorAll('.menu-item[data-type="check"], .menu-item[data-type="radio"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.getAttribute('aria-disabled') === 'true') return;
+      if (btn.dataset.type === 'radio') {
+        const group = btn.closest('.submenu');
+        group.querySelectorAll('[data-type="radio"]').forEach((b) => b.setAttribute('aria-checked', 'false'));
+        btn.setAttribute('aria-checked', 'true');
+      } else {
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        btn.setAttribute('aria-checked', String(next));
+      }
+    });
+  });
+
+  // Esc 关闭所有展开的子菜单（演示稿内等效收起浮层）
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.menu-group.open').forEach((g) => {
+        g.classList.remove('open');
+        g.querySelector(':scope > .menu-item').setAttribute('aria-expanded', 'false');
+      });
+    }
+  });
+</script>
+</body>
+</html>
