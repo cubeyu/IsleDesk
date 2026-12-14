@@ -1,0 +1,257 @@
+/* 布局：左侧导航 + 右侧内容；液态玻璃为主材质 */
+
+.isle-shell {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  grid-template-rows: 56px 1fr;
+  grid-template-areas:
+    "rail header"
+    "rail content";
+  height: 100vh;
+  gap: 0;
+}
+
+/* ---------- 左侧导航 ---------- */
+.isle-rail {
+  grid-area: rail;
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-16) var(--sp-12);
+  gap: var(--sp-4);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(13, 18, 31, 0.55);
+  backdrop-filter: blur(12px) saturate(160%);
+}
+
+.rail-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10) var(--sp-16);
+}
+
+.rail-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-8);
+  display: grid;
+  place-items: center;
+  background: linear-gradient(150deg, rgba(111, 227, 210, 0.28), rgba(124, 140, 248, 0.28));
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.20);
+}
+
+.rail-brand-name { font-size: var(--fs-15); font-weight: var(--fw-600); }
+.rail-brand-sub { font-size: var(--fs-11); color: var(--text-3); }
+
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  overflow-y: auto;
+}
+
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10);
+  border-radius: var(--r-8);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  font-weight: var(--fw-500);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-hover) var(--ease-out-cubic), color var(--dur-hover);
+}
+
+.rail-item:hover { background: rgba(255, 255, 255, 0.06); color: var(--text-1); }
+
+.rail-item.is-active {
+  background: rgba(111, 227, 210, 0.12);
+  border-color: rgba(111, 227, 210, 0.28);
+  color: var(--text-1);
+}
+
+.rail-item .rail-index {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+  width: 18px;
+}
+
+.rail-footer {
+  margin-top: auto;
+  padding: var(--sp-10);
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+
+/* ---------- 顶栏 ---------- */
+.isle-header {
+  grid-area: header;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-16);
+  padding: 0 var(--sp-24);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.header-title { flex: 1; }
+.header-status { display: flex; align-items: center; gap: var(--sp-8); }
+
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-10);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.health-dot { width: 8px; height: 8px; border-radius: var(--r-pill); background: var(--ok); box-shadow: 0 0 6px rgba(99, 230, 166, 0.65); }
+.health-dot.off { background: var(--danger); box-shadow: 0 0 6px rgba(255, 107, 114, 0.65); }
+
+/* ---------- 内容 ---------- */
+.isle-content {
+  grid-area: content;
+  overflow-y: auto;
+  padding: var(--sp-24) var(--sp-24) var(--sp-40);
+}
+
+.page-head { margin-bottom: var(--sp-20); }
+.page-head .t-desc { margin-top: var(--sp-4); max-width: 640px; }
+
+.page-groups { display: flex; flex-direction: column; gap: var(--sp-20); max-width: 880px; }
+
+/* ---------- 液态玻璃卡片（主角材质，§6.8.1 + 任务基准） ---------- */
+.glass {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--r-18);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.18);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(160%);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.20),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -14px 24px -18px rgba(0, 0, 0, 0.55);
+  padding: var(--sp-20);
+}
+
+/* 两层 sheen：左上柔光 + 右侧细窄反光 */
+.glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    linear-gradient(104deg, rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, 0.055) 47%, rgba(255, 255, 255, 0.16) 50%, rgba(255, 255, 255, 0.055) 53%, rgba(255, 255, 255, 0) 58%),
+    linear-gradient(162deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.08) 26%, rgba(255, 255, 255, 0.02) 52%, rgba(255, 255, 255, 0) 74%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 底部暗边 rgba(0,0,0,.28) */
+.glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.glass > * { position: relative; z-index: 3; }
+
+.group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  margin-bottom: var(--sp-16);
+}
+
+/* 像素方块演示位（§6.8.1：圆角 0、2px 硬描边、2px 偏移硬阴影、无模糊） */
+.pixel-demo {
+  border-radius: 0;
+  border: 2px solid #2C3A57;
+  background: #12192A;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.pixel-demo::before, .pixel-demo::after { content: none; }
+
+/* 预览桌面小画布 */
+.preview-desk {  position: relative;  border-radius: var(--r-14);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background:
+    radial-gradient(420px 220px at 18% 20%, var(--desk-glow-2), transparent 60%),
+    radial-gradient(380px 220px at 84% 84%, var(--desk-glow-1), transparent 62%),
+    linear-gradient(160deg, var(--desk-b), var(--ink-900));
+  overflow: hidden;
+  padding: var(--sp-16);
+  min-height: 168px;
+}
+
+/* ---------- 四套材质演示位（§6.8.1，预览用，不进配置） ---------- */
+.mat-showcase {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--sp-16);
+  margin-top: var(--sp-16);
+}
+.mat-tile {
+  border-radius: var(--r-16);
+  padding: var(--sp-16);
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+}
+.mat-tile .ps-title { font-size: var(--fs-11); color: var(--text-2); }
+
+.mat-acrylic {
+  background: rgba(22, 29, 46, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: var(--r-16);
+  -webkit-backdrop-filter: blur(30px) saturate(130%);
+  backdrop-filter: blur(30px) saturate(130%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.mat-neumorph {
+  background: #1A2233;
+  border: none;
+  border-radius: var(--r-20);
+  box-shadow:
+    6px 6px 12px rgba(3, 6, 12, 0.55),
+    -6px -6px 12px rgba(122, 142, 180, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.mat-pixel-dark {
+  background: #12192A;
+  border: 2px solid #2C3A57;
+  border-radius: 0;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.mat-pixel-light {
+  background: #E8EDF5;
+  border: 2px solid #9AA8C2;
+  border-radius: 0;
+  box-shadow: 2px 2px 0 rgba(20, 28, 44, 0.45);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.mat-pixel-light .ps-title, .mat-pixel-light .t-desc { color: #2A3448; }
