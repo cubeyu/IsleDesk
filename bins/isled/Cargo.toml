@@ -1,0 +1,28 @@
+[package]
+name = "isled"
+description = "IsleDesk 内核可执行（托盘常驻 + 外观调度 + 自检）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "isled"
+path = "src/main.rs"
+
+[dependencies]
+isle-appearance = { workspace = true }
+isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-selftest = { path = "../../crates/isle-selftest" }
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
