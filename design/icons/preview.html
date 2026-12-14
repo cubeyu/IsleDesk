@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN" data-canvas-width="1600" data-canvas-height="4224">
+<head>
+<style id="isf-font">
+@font-face {
+  font-family: "Source Han Sans SC VF";
+  src: url("https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/infinite-canvas/fonts/v1/source-han-sans-sc-vf/source-han-sans-sc-vf.otf") format("opentype");
+  font-weight: 250 900;
+  font-style: normal;
+  font-display: swap;
+}
+</style>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图标资产 · 静态预览</title>
+<style>
+  :root {
+    --desk-dark: #0B1220;
+    --desk-dark-2: #131C2E;
+    --desk-light: #F4F7FB;
+    --desk-light-2: #E6ECF4;
+    --text-dark-1: #EDF2FA;
+    --text-dark-2: #A7B3C6;
+    --text-light-1: #161D2E;
+    --text-light-2: #4A5468;
+    --line-dark: rgba(255,255,255,0.10);
+    --line-light: rgba(22,29,46,0.12);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #04060B; }
+  body {
+    font-family: "Source Han Sans SC VF", -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: var(--text-dark-1);
+    padding: 24px 28px 48px;
+    pointer-events: none; /* 整页静态：能看不能点 */
+  }
+  header h1 { font-size: 18px; font-weight: 600; letter-spacing: 0.02em; }
+  header p { margin-top: 6px; font-size: 12px; color: var(--text-dark-2); }
+
+  .stage { margin-top: 28px; border-radius: 16px; padding: 20px 22px; }
+  .stage.dark  { background: linear-gradient(158deg, var(--desk-dark), var(--desk-dark-2)); border: 1px solid var(--line-dark); }
+  .stage.light { background: linear-gradient(158deg, var(--desk-light), var(--desk-light-2)); border: 1px solid var(--line-light); color: var(--text-light-1); }
+  .stage h2 { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .stage .sub { font-size: 11px; color: var(--text-dark-2); margin-bottom: 16px; }
+  .stage.light .sub { color: var(--text-light-2); }
+
+  .group { margin-top: 18px; }
+  .group-title { font-size: 12px; font-weight: 600; margin-bottom: 10px; }
+  .group-title .file { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace; font-size: 11px; opacity: 0.65; margin-left: 8px; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .box { display: flex; align-items: center; justify-content: center; min-height: 64px; }
+  .ic { display: block; }
+  .stage.dark  .ic { color: var(--text-dark-1); }
+  .stage.light .ic { color: var(--text-light-1); }
+  .caption { font-size: 10px; line-height: 1.5; text-align: center; color: var(--text-dark-2); }
+  .stage.light .caption { color: var(--text-light-2); }
+  .caption .dip { font-weight: 600; color: inherit; }
+
+  /* 放大镜格：16px 原始位图 CSS 8× 放大，pixelated 近邻采样 */
+  .zoom-section { margin-top: 28px; }
+  .zoom-row { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 14px; }
+  .zoom-cell { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .zoom-frame {
+    position: relative; width: 128px; height: 128px;
+    background: #FFFFFF;
+    background-image:
+      repeating-linear-gradient(0deg, rgba(22,29,46,0.10) 0 1px, transparent 1px 8px),
+      repeating-linear-gradient(90deg, rgba(22,29,46,0.10) 0 1px, transparent 1px 8px);
+    border: 1px solid var(--line-dark); border-radius: 10px;
+  }
+  .zoom-frame.light-bg { background: #F4F7FB; }
+  .zoom-frame svg {
+    position: absolute; inset: 0; width: 128px; height: 128px;
+    image-rendering: pixelated;
+  }
+  .zoom-note { font-size: 11px; color: var(--text-dark-2); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>图标资产 · 静态预览 · 不可点</h1>
+  <p>母题：日出弧（上）— 岛剪影（中）— 两道不等宽水纹（下）。本页为离线静态稿，无链接、无交互、无外部资源。</p>
+</header>
+
+<!-- 母题符号库：四份 SVG 的几何与同目录文件一致，此处内联仅为让 currentColor 在预览页可跟随底色 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="m256" viewBox="0 0 256 256">
+      <path d="M 92 94 A 36 36 0 0 1 164 94"/>
+      <path d="M 78 126 L 178 126 L 162 170 L 94 170 Z"/>
+      <path d="M 70 186 Q 90 178 110 186 Q 130 179 150 186"/>
+      <path d="M 104 200 Q 119 194 134 200 Q 145 195 156 200"/>
+    </symbol>
+    <symbol id="c256" viewBox="0 0 256 256">
+      <linearGradient id="p-bg" x1="0" y1="0" x2="0.72" y2="1">
+        <stop offset="0" stop-color="#7C8CF8"/>
+        <stop offset="1" stop-color="#3B3F86"/>
+      </linearGradient>
+      <linearGradient id="p-sheen" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08"/>
+        <stop offset="0.4" stop-color="#FFFFFF" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="p-shade" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0.55" stop-color="#000000" stop-opacity="0"/>
+        <stop offset="1" stop-color="#000000" stop-opacity="0.18"/>
+      </linearGradient>
+      <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#p-bg)"/>
+      <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#p-sheen)"/>
+      <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#p-shade)"/>
+      <path d="M 92 94 A 36 36 0 0 1 164 94" fill="none" stroke="#FFB673" stroke-width="8" stroke-linecap="round"/>
+      <path d="M 78 126 L 178 126 L 162 170 L 94 170 Z" fill="#6FE3D2"/>
+      <path d="M 70 186 Q 90 178 110 186 Q 130 179 150 186" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="8" stroke-linecap="round"/>
+      <path d="M 104 200 Q 119 194 134 200 Q 145 195 156 200" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="m16" viewBox="0 0 16 16">
+      <path d="M 4 5 A 4 4 0 0 1 12 5"/>
+      <path d="M 3 8 L 13 8 L 12 11 L 4 11 Z" fill="currentColor" stroke="none"/>
+      <path d="M 3 13 Q 5 12 7 13 Q 9 14 11 13"/>
+      <path d="M 8 15 Q 10 14 12 15"/>
+    </symbol>
+    <symbol id="c16" viewBox="0 0 16 16">
+      <path d="M 4 5 A 4 4 0 0 1 12 5" fill="none" stroke="#FFB673" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M 3 8 L 13 8 L 12 11 L 4 11 Z" fill="#6FE3D2"/>
+      <path d="M 3 13 Q 5 12 7 13 Q 9 14 11 13" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M 8 15 Q 10 14 12 15" fill="none" stroke="#6FE3D2" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<section class="stage dark" id="stage-dark">
+  <h2>深底（--desk-a / --desk-b 方向）</h2>
+  <p class="sub">检查：单色版在深底上的描边对比、彩色版渐变是否发灰发糊。</p>
+</section>
+
+<section class="stage light" id="stage-light">
+  <h2>浅底</h2>
+  <p class="sub">检查：单色版在浅底上的描边对比、彩色版暗部层次。</p>
+</section>
+
+<section class="zoom-section">
+  <h2 style="font-size:13px;font-weight:600;">16px 放大镜格（8× 近邻采样，每格 = 1 原始像素）</h2>
+  <div class="zoom-row">
+    <div class="zoom-cell">
+      <div class="zoom-frame">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:#EDF2FA">
+          <use href="#m16"/>
+        </svg>
+      </div>
+      <div class="zoom-note">tray-icon-mono.svg · 16px</div>
+    </div>
+    <div class="zoom-cell">
+      <div class="zoom-frame light-bg">
+        <svg viewBox="0 0 16 16">
+          <use href="#c16"/>
+        </svg>
+      </div>
+      <div class="zoom-note">tray-icon-color.svg · 16px</div>
+    </div>
+  </div>
+</section>
+
+<script>
+  // 零外部依赖；数据：图标符号、文件名、渲染尺寸（DIP）。
+  var ICONS = [
+    { id: "m256", file: "app-icon-mono.svg",   title: "应用图标 · 单色描边版", mono: true  },
+    { id: "c256", file: "app-icon-color.svg",  title: "应用图标 · 彩色版",     mono: false },
+    { id: "m16",  file: "tray-icon-mono.svg",  title: "托盘图标 · 单色版",     mono: true  },
+    { id: "c16",  file: "tray-icon-color.svg", title: "托盘图标 · 彩色版",     mono: false }
+  ];
+  var SIZES = [16, 20, 24, 32, 48, 64, 128, 256];
+  var DPI = [1.0, 1.25, 1.5, 2.0];
+  var DPI_LABEL = ["100%", "125%", "150%", "200%"];
+
+  function phys(dip, mul) { return Math.round(dip * mul); }
+
+  function cellHTML(icon, dip) {
+    var bits = DPI.map(function(m, i) {
+      return DPI_LABEL[i] + " " + phys(dip, m);
+    }).join(" · ");
+    var fillAttr = icon.mono ? 'fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"' : "";
+    var swAttr = icon.id === "m16" || icon.id === "c16" ? "" : fillAttr;
+    if (icon.id === "m16") swAttr = 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
+    return '<div class="cell">' +
+      '<div class="box"><svg class="ic" viewBox="0 0 ' + (icon.id.slice(-3) === "256" ? "256 256" : "16 16") + '" ' + swAttr +
+      ' style="width:' + dip + 'px;height:' + dip + 'px;"><use href="#' + icon.id + '"/></svg></div>' +
+      '<div class="caption"><span class="dip">' + dip + 'px</span><br>' + bits + " 物理px</div>" +
+    '</div>';
+  }
+
+  function stageHTML(stageEl) {
+    ICONS.forEach(function(icon) {
+      var group = document.createElement("div");
+      group.className = "group";
+      var cells = SIZES.map(function(s) { return cellHTML(icon, s); }).join("");
+      group.innerHTML =
+        '<div class="group-title">' + icon.title + '<span class="file">' + icon.file + '</span></div>' +
+        '<div class="row">' + cells + "</div>";
+      stageEl.appendChild(group);
+    });
+  }
+
+  stageHTML(document.getElementById("stage-dark"));
+  stageHTML(document.getElementById("stage-light"));
+</script>
+</body>
+</html>
