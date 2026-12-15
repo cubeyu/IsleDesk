@@ -16,6 +16,15 @@ import json
 import shutil
 import subprocess
 import sys
+
+# GitHub 的 Windows runner 上 Python 默认 stdout 是 cp1252，打印中文会
+# UnicodeEncodeError（v0.0.4 的 CI 就是这么红的：--check 逻辑正确，但最后一行
+# 「tokens.rs 与 tokens.json 一致」把进程 print 崩了）。统一改成 UTF-8。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 import tempfile
 from pathlib import Path
 
@@ -252,6 +261,8 @@ pub mod motion {{
     pub const AUTO_HIDE_POLL_MS: u32 = {mo['auto_hide_poll_ms']};
     /// 鱼眼放大时邻居被带动的权重
     pub const NEIGHBOR_WEIGHT: f64 = {mo['neighbor_weight']:.2f};
+    /// 玻璃底色的最长保鲜期（ms）：超过就重采，不许拿启动那一瞬的快照当一辈子
+    pub const BACKDROP_MAX_AGE_MS: u64 = {mo['backdrop_max_age_ms']};
     /// 固定步长推进频率（Hz）：高刷屏上也是这个粒度
     pub const STEP_HZ: f32 = {float(mo['step_hz']):.1f};
 

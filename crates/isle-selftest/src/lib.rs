@@ -98,6 +98,16 @@ pub fn run(config_path: &Path, opts: &Options) -> Report {
     // 真机探针：建窗 → present 一张表面 → 读回矩形与 ULW 返回码。
     // 纯逻辑自检永远抓不到「窗口在、像素不在」，这一项就是补那个洞。
     report.checks.push(check_dock_window_present());
+    // 外观总线：材质×亮度解析出的快照凭证可复现、可区分、越界夹紧。
+    report.checks.push(check_appearance_bus());
+    // 纯逻辑画布：同一份外观画两块面板，逐像素一致，非黑占比 ≥30% 且不是死色。
+    report.checks.push(check_dock_surface_pixels());
+    // 真机端到端：拉起子进程找 Dock 窗口，校验可见 / 在屏内 / 在任务栏之上，
+    // 并核对日志里同帧所有表面的 `app=` 凭证一致。
+    report.checks.push(check_dock_live_window());
+    // 第 15 项：同帧所有表面必须共享同一份外观快照（app= 与 lum= 全等）。
+    // 这一项是 v0.0.3 事故的直接对策——那次外观不一致只在像素上看得出。
+    report.checks.push(check_same_frame_luminance());
     // 托盘相关检查由可执行文件提供（见 bins/isled/src/app.rs::tray_probe），
     // 因为它需要真实的窗口与图标资源；`--no-tray` 时由调用方跳过。
     let _ = opts;
@@ -229,6 +239,605 @@ fn check_dock_window_present() -> Check {
     }
 }
 
+/// 外观总线断言：材质 × 亮度 → 同一份不可变快照。
+///
+/// 抓两类事故：(a) 同参两次解析出不同凭证（总线没收口）；(b) 同一帧里面板与
+/// 指示点各取各的亮度 / 材质，解析出两份不同外观。越界亮度必须夹紧，NaN 落 0。
+fn check_appearance_bus() -> Check {
+    use isle_core::surface::Appearance;
+    use isle_core::tokens::MaterialKind;
+
+    const KINDS: [MaterialKind; 4] = [
+        MaterialKind::Acrylic,
+        MaterialKind::Neumorph,
+        MaterialKind::LiquidGlass,
+        MaterialKind::Pixel,
+    ];
+    let mut problems: Vec<String> = Vec::new();
+    let mut sig_detail: Vec<String> = Vec::new();
+
+    // 1. 同一 (材质, 亮度) 解析两次，凭证必须相同（同一份快照可复现）。
+    for &k in &KINDS {
+        let a = Appearance::resolve(k, 0.42);
+        let b = Appearance::resolve(k, 0.42);
+        if a.signature() != b.signature() {
+            problems.push(format!("{k:?} 同参两次解析凭证不同"));
+        }
+    }
+
+    // 2. 同一亮度下四种材质凭证两两不同（不串味）。
+    let sigs: Vec<u32> = KINDS
+        .iter()
+        .map(|k| Appearance::resolve(*k, 0.3).signature())
+        .collect();
+    for i in 0..sigs.len() {
+        for j in (i + 1)..sigs.len() {
+            if sigs[i] == sigs[j] {
+                problems.push(format!(
+                    "{:?} 与 {:?} 凭证撞车 {:#010x}",
+                    KINDS[i], KINDS[j], sigs[i]
+                ));
+            }
+        }
+        sig_detail.push(format!("{:?}={:#010x}", KINDS[i], sigs[i]));
+    }
+
+    // 3. 高度角 -30°（夜里曲线端点）与亮度 1.0 必须解析出同一份快照。
+    for &k in &KINDS {
+        let by_alt = Appearance::from_altitude(k, -30.0);
+        let by_lum = Appearance::resolve(k, 1.0);
+        if by_alt.signature() != by_lum.signature() {
+            problems.push(format!("{k:?} 高度角 -30° 与亮度 1.0 凭证不同"));
+        }
+    }
+
+    // 4. 亮度越界夹紧：9.0→1.0，-9.0→0.0，NaN→0.0。
+    let up = Appearance::resolve(MaterialKind::Acrylic, 9.0);
+    let up_ref = Appearance::resolve(MaterialKind::Acrylic, 1.0);
+    let down = Appearance::resolve(MaterialKind::Acrylic, -9.0);
+    let down_ref = Appearance::resolve(MaterialKind::Acrylic, 0.0);
+    let nan = Appearance::resolve(MaterialKind::Acrylic, f32::NAN);
+    if up.signature() != up_ref.signature() {
+        problems.push("9.0 未夹紧到 1.0".into());
+    }
+    if down.signature() != down_ref.signature() {
+        problems.push("-9.0 未夹紧到 0.0".into());
+    }
+    if nan.luminance != 0.0 {
+        problems.push(format!("NaN 亮度={} 应为 0.0", nan.luminance));
+    }
+    if up.luminance != 1.0 || down.luminance != 0.0 {
+        problems.push("越界亮度未夹紧到 0..1".into());
+    }
+
+    let detail = format!(
+        "凭证 [{}]；夹紧 9.0→1.0、-9.0→0.0、NaN→0.0",
+        sig_detail.join(", ")
+    );
+    if problems.is_empty() {
+        Check::pass("外观总线（材质×亮度→同一份快照）", detail)
+    } else {
+        Check::fail(
+            "外观总线（材质×亮度→同一份快照）",
+            format!("{detail}；问题：{}", problems.join("；")),
+        )
+    }
+}
+
+/// 纯逻辑画布断言：拿 `Appearance` 的 `fill` / `fill_2` / `border` 做最小面板合成。
+///
+/// 不建窗口、不碰 GDI。断言两块"同帧表面"由同一份外观画出且逐像素一致；面板内
+/// 非黑像素 ≥30%，且不是 100% 同一色（有渐变 / 描边，不是一块死色）。
+fn check_dock_surface_pixels() -> Check {
+    use isle_core::surface::Appearance;
+    use isle_core::tokens::{Color, MaterialKind};
+
+    const W: i32 = 96;
+    const H: i32 = 64;
+    const PANEL: (i32, i32, i32, i32) = (8, 8, 80, 48);
+    const RADIUS: i32 = 14;
+
+    /// 圆角矩形 SDF 内部判定（<0 在内部）。
+    fn inside(x: i32, y: i32, rect: (i32, i32, i32, i32), r: i32) -> bool {
+        let (rx, ry, rw, rh) = rect;
+        if x < rx || y < ry || x >= rx + rw || y >= ry + rh {
+            return false;
+        }
+        let qx = (x - (rx + rw / 2)).abs() as f32 - (rw / 2 - r) as f32;
+        let qy = (y - (ry + rh / 2)).abs() as f32 - (rh / 2 - r) as f32;
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+        let d = outside + qx.max(qy).min(0.0);
+        d <= r as f32
+    }
+
+    /// 颜色合成到黑底（预乘），返回 (r, g, b)。
+    fn over_black(c: Color) -> (u8, u8, u8) {
+        let a = c.a.clamp(0.0, 1.0);
+        (
+            (c.r as f32 * a).round() as u8,
+            (c.g as f32 * a).round() as u8,
+            (c.b as f32 * a).round() as u8,
+        )
+    }
+
+    /// 画一块面板：fill→fill_2 纵向渐变，外缘 1px 描边；圆角外保持 0。
+    fn paint(app: &Appearance) -> Vec<u32> {
+        let mut px = vec![0u32; (W * H) as usize];
+        let (rx, ry, rw, rh) = PANEL;
+        let (tr, tg, tb) = over_black(app.material.fill);
+        let (br, bg, bb) = over_black(app.material.fill_2);
+        let (border_r, border_g, border_b) = over_black(app.material.border.color);
+        for y in 0..H {
+            let t = ((y - ry) as f32 / rh as f32).clamp(0.0, 1.0);
+            let row = (
+                (tr as f32 + (br - tr) as f32 * t).round() as u8,
+                (tg as f32 + (bg - tg) as f32 * t).round() as u8,
+                (tb as f32 + (bb - tb) as f32 * t).round() as u8,
+            );
+            for x in 0..W {
+                if !inside(x, y, PANEL, RADIUS) {
+                    continue;
+                }
+                let on_border =
+                    x - rx < 1 || y - ry < 1 || rx + rw - 1 - x < 1 || ry + rh - 1 - y < 1;
+                let (r, g, b) = if on_border {
+                    (border_r, border_g, border_b)
+                } else {
+                    row
+                };
+                let idx = (y * W + x) as usize;
+                px[idx] = (b as u32) | ((g as u32) << 8) | ((r as u32) << 16) | 0xFF_000000;
+            }
+        }
+        px
+    }
+
+    let kinds = [
+        MaterialKind::Acrylic,
+        MaterialKind::Neumorph,
+        MaterialKind::LiquidGlass,
+        MaterialKind::Pixel,
+    ];
+    let mut problems: Vec<String> = Vec::new();
+    let mut stats: Vec<String> = Vec::new();
+
+    for &k in &kinds {
+        let app = Appearance::resolve(k, 0.3);
+        let a = paint(&app);
+        let b = paint(&app);
+        if a != b {
+            problems.push(format!("{k:?} 两份面板像素不一致"));
+        }
+        let mut inside_count = 0usize;
+        let mut nonblack = 0usize;
+        let mut colors: std::collections::HashSet<(u8, u8, u8)> = std::collections::HashSet::new();
+        for y in 0..H {
+            for x in 0..W {
+                if !inside(x, y, PANEL, RADIUS) {
+                    continue;
+                }
+                inside_count += 1;
+                let v = a[(y * W + x) as usize];
+                let r = ((v >> 16) & 0xFF) as u8;
+                let g = ((v >> 8) & 0xFF) as u8;
+                let bl = (v & 0xFF) as u8;
+                if r | g | bl != 0 {
+                    nonblack += 1;
+                    colors.insert((r, g, bl));
+                }
+            }
+        }
+        let ratio = nonblack as f64 / inside_count.max(1) as f64;
+        stats.push(format!(
+            "{:?} 非黑 {:.0}% / {} 色",
+            k,
+            ratio * 100.0,
+            colors.len()
+        ));
+        if ratio < 0.30 {
+            problems.push(format!("{k:?} 非黑占比 {:.0}% < 30%", ratio * 100.0));
+        }
+        if colors.len() < 2 {
+            problems.push(format!("{k:?} 面板是单一死色（无渐变/描边）"));
+        }
+    }
+
+    let detail = stats.join("；");
+    if problems.is_empty() {
+        Check::pass("Dock 面板合成（同一帧同一外观，非黑占比≥30%）", detail)
+    } else {
+        Check::fail(
+            "Dock 面板合成（同一帧同一外观，非黑占比≥30%）",
+            format!("{detail}；问题：{}", problems.join("；")),
+        )
+    }
+}
+
+/// 从一行日志里提取 `app=` 后的 8 位十六进制凭证；没有返回 `None`。
+fn log_extract_app(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let needle = b"app=";
+    let pos = bytes.windows(needle.len()).position(|w| w == needle)?;
+    let start = pos + needle.len();
+    let mut hex = String::new();
+    for &b in &bytes[start..] {
+        let ch = b as char;
+        if ch.is_ascii_hexdigit() {
+            hex.push(ch);
+            if hex.len() == 8 {
+                break;
+            }
+        } else if !hex.is_empty() {
+            break;
+        }
+    }
+    if hex.len() == 8 {
+        Some(hex)
+    } else {
+        None
+    }
+}
+
+/// 读日志基线之后追加内容的末尾 200 行（避免历史记录污染本次判定）。
+fn log_tail_after(path: &Path, baseline: u64) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let suffix = text.get(baseline as usize..).unwrap_or(&text);
+    let lines: Vec<&str> = suffix.lines().collect();
+    let start = lines.len().saturating_sub(200);
+    lines[start..].join("\n")
+}
+
+/// 从一行日志里提取 `key=` 之后的第一个空白分隔字段（如 `lum=0.000` → `0.000`）。
+fn log_extract_field(line: &str, key: &str) -> Option<String> {
+    let pos = line.find(key)? + key.len();
+    let rest = &line[pos..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '，' || c == '、')
+        .unwrap_or(rest.len());
+    let value = rest[..end].trim_end_matches(['，', '、', ')', '）']);
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// 同帧 luminance 一致性探针（第 15 项）。
+///
+/// 外观总线要保证的是「同一帧里所有表面读的是同一份 `Appearance`」。这件事在纯逻辑层
+/// 由 `appearance_signature_is_stable_within_frame` 守着，但真机上有第二个可能：
+/// 表面代码各自重新 resolve 一次，中途亮度变了。日志里两种行各自带凭证——
+/// `[dock] surface app=xxxxxxxx lum=...`（resolve 时）与 `present ok ... app=xxxxxxxx`
+/// （每帧提交时）——所以判据很硬：**本次启动之后的所有 app= 必须字面相同，
+/// 且所有 surface 行的 lum= 必须相同**。
+///
+/// 只截「最近一次启动」之后的行：日志是 append-only，跨启动的亮度本来就该不同
+/// （取证时会用 `ISLEDESK_LUMINANCE` 切中间态），拿历史行比就是假红。
+fn check_same_frame_luminance() -> Check {
+    const NAME: &str = "同帧所有表面 luminance 一致（日志 app=/lum= 全等）";
+    let path = isle_core::paths::log_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Check::fail(NAME, format!("读不到日志：{}", path.display()));
+    };
+    // 锚点必须落在本次运行的**第一帧之前**：`surface app=` 与 `present ok` 都打在
+    // 「Dock 已创建 / Dock 已启动」之前，拿后者当锚点会把本次运行的行全剪掉。
+    // 「玻璃底色」每次启动只打一条，最适合当起点；没有就退回上一次建窗。
+    let start = text
+        .rfind("玻璃底色")
+        .or_else(|| text.rfind("Dock 已创建"))
+        .unwrap_or(0);
+    let seg = &text[start..];
+    if seg.trim().is_empty() {
+        return Check::fail(
+            NAME,
+            "日志里没有本次启动的段落（先跑一遍 Dock 再来自检，或确认 --no-tray 子进程起来了）",
+        );
+    }
+
+    let mut surfaces = 0usize;
+    let mut presents = 0usize;
+    let mut apps: Vec<String> = Vec::new();
+    let mut lums: Vec<String> = Vec::new();
+    for line in seg.lines() {
+        if !line.contains("app=") {
+            continue;
+        }
+        let Some(app) = log_extract_app(line) else {
+            continue;
+        };
+        if line.contains("present ok") {
+            presents += 1;
+            apps.push(app);
+        } else if line.contains("surface app=") {
+            surfaces += 1;
+            apps.push(app);
+            if let Some(lum) = log_extract_field(line, "lum=") {
+                lums.push(lum);
+            }
+        }
+    }
+
+    let mut uniq_apps = apps.clone();
+    uniq_apps.sort();
+    uniq_apps.dedup();
+    let mut uniq_lums = lums.clone();
+    uniq_lums.sort();
+    uniq_lums.dedup();
+
+    let mut problems: Vec<String> = Vec::new();
+    if surfaces == 0 {
+        problems.push("没有 surface 行（外观总线没打点？）".to_string());
+    }
+    if presents == 0 {
+        problems.push("没有 present ok 行（本次启动没提交过帧）".to_string());
+    }
+    if uniq_apps.len() > 1 {
+        problems.push(format!("app= 不一致：{}", uniq_apps.join(", ")));
+    }
+    if uniq_lums.len() > 1 {
+        problems.push(format!("lum= 不一致：{}", uniq_lums.join(", ")));
+    }
+
+    let detail = format!(
+        "surface {surfaces} 条 / present {presents} 条；app={}{}{}",
+        uniq_apps.first().cloned().unwrap_or_else(|| "-".into()),
+        if uniq_lums.is_empty() {
+            "；lum= 未打点（旧格式）".to_string()
+        } else {
+            format!("；lum={}", uniq_lums.join("/"))
+        },
+        if problems.is_empty() {
+            String::new()
+        } else {
+            format!("；{}", problems.join("；"))
+        },
+    );
+
+    if problems.is_empty() {
+        Check::pass(NAME, detail)
+    } else {
+        Check::fail(NAME, detail)
+    }
+}
+
+/// 真机端到端探针：拉起子进程 → 找本进程的 Dock 窗口 → 校验可见 / 在屏内 / 避让任务栏 →
+/// 核对日志同帧 `app=` 一致 → `--quit` 收掉并等进程消失。
+///
+/// 无交互桌面（CI runner）上找不到窗口：返回 `Check::fail` 并在 detail 注明"疑似无
+/// 交互桌面"，不 panic、不 hang，所有等待都有上限。
+fn check_dock_live_window() -> Check {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    const NAME: &str = "Dock 真机窗口（可见+在屏内+日志 app= 一致）";
+    const DOCK_CLASS: &str = "IsleDesk.Dock.Window";
+    const WAIT_WINDOW: Duration = Duration::from_secs(4);
+    const WAIT_EXIT: Duration = Duration::from_secs(3);
+    const WAIT_OLD_EXIT: Duration = Duration::from_secs(2);
+
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return Check::fail(NAME, format!("取 current_exe 失败：{e}")),
+    };
+
+    // 先收掉已在跑的同名实例：只发退出信号，兜底不强杀别人的会话。
+    if isle_win32::instance::running() {
+        let _ = isle_win32::instance::request_quit();
+        let deadline = Instant::now() + WAIT_OLD_EXIT;
+        while isle_win32::instance::running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if isle_win32::instance::running() {
+            return Check::fail(
+                NAME,
+                "已有 IsleDesk 实例在跑且未在 2 秒内退出（未强杀），放弃拉起子进程".to_string(),
+            );
+        }
+    }
+
+    // 日志基线长度：只核对本次启动之后追加的行。
+    let log_path = isle_core::paths::log_path();
+    let baseline = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+
+    let mut child = match std::process::Command::new(&exe).arg("--no-tray").spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return Check::fail(NAME, format!("拉起子进程失败：{e}（疑似无交互桌面）"));
+        }
+    };
+    let child_pid = child.id();
+
+    // 找 Dock 窗口：必须归属本次子进程、且已完成布局（宽 >50、高 >20），最多等 4 秒。
+    let class_wide: Vec<u16> = DOCK_CLASS
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let deadline = Instant::now() + WAIT_WINDOW;
+    let mut child_exit_code: Option<i32> = None;
+    let hwnd: Option<HWND> = loop {
+        // 先看子进程是否提前退出（单实例冲突 / 启动失败）。
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                child_exit_code = status.code();
+                break None;
+            }
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        let found = unsafe { FindWindowW(class_wide.as_ptr(), std::ptr::null()) };
+        if !found.is_null() {
+            let mut owner_pid: u32 = 0;
+            let _ = unsafe { GetWindowThreadProcessId(found, &mut owner_pid) };
+            let mut rc: RECT = unsafe { std::mem::zeroed() };
+            let got_rect = unsafe { GetWindowRect(found, &mut rc) } != 0;
+            let laid_out = got_rect && rc.right - rc.left > 50 && rc.bottom - rc.top > 20;
+            if owner_pid == child_pid && laid_out {
+                break Some(found);
+            }
+            // 不是本进程的窗口，或仍是 10×10 占位：继续等下一帧。
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+
+    let mut problems: Vec<String> = Vec::new();
+    let mut detail_parts: Vec<String> = Vec::new();
+
+    let Some(hwnd) = hwnd else {
+        // 收尾：找不到窗口也尝试请求退出，避免孤儿进程。
+        let _ = isle_win32::instance::request_quit();
+        let exit_deadline = Instant::now() + WAIT_EXIT;
+        while Instant::now() < exit_deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        let reason = match child_exit_code {
+            Some(code) => format!("子进程提前退出（exit code={code}），疑似单实例冲突或启动失败"),
+            None => {
+                "4 秒内未找到归属本进程的 Dock 窗口；疑似无交互桌面，或 Dock 被配置禁用".to_string()
+            }
+        };
+        return Check::fail(NAME, format!("{reason}（pid={child_pid}）"));
+    };
+
+    // 窗口矩形与主屏矩形。
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    let got_rect = unsafe { GetWindowRect(hwnd, &mut rc) } != 0;
+    let si = isle_win32::apps::screen_info(0);
+    let (mx, my, mw, mh) = si.monitor;
+
+    let visible = unsafe { IsWindowVisible(hwnd) != 0 };
+    let inside =
+        got_rect && rc.left >= mx && rc.top >= my && rc.right <= mx + mw && rc.bottom <= my + mh;
+
+    // 任务栏矩形：按贴边方向做避让判定；取不到或矩形退化就跳过这一条，但在 detail 写明。
+    let taskbar = isle_win32::apps::taskbar_rect();
+    let above_taskbar = match taskbar {
+        Some((tx, ty, tw, th)) if tw > 0 && th > 0 => {
+            let tr = tx + tw;
+            let tb = ty + th;
+            let on_bottom = tb >= my + mh - 8;
+            let on_top = ty <= my + 8;
+            if on_bottom {
+                // 底部任务栏：窗口底边不能压到任务栏顶边。
+                let ok = rc.bottom <= ty;
+                detail_parts.push(format!("任务栏（底部）rect ({tx},{ty})-({tr},{tb})"));
+                ok
+            } else if on_top {
+                // 顶部任务栏：窗口顶边不能压到任务栏底边。
+                let ok = rc.top >= tb;
+                detail_parts.push(format!("任务栏（顶部）rect ({tx},{ty})-({tr},{tb})"));
+                ok
+            } else {
+                detail_parts.push(format!(
+                    "任务栏 rect ({tx},{ty}) {tw}x{th} 不在可识别边缘，跳过避让判定"
+                ));
+                true
+            }
+        }
+        _ => {
+            detail_parts.push("未找到有效 Shell_TrayWnd 矩形，跳过任务栏避让判定".to_string());
+            true
+        }
+    };
+
+    detail_parts.push(format!(
+        "pid={child_pid}，窗口 rect ({},{})-({},{})，monitor ({},{})-({},{})",
+        rc.left,
+        rc.top,
+        rc.right,
+        rc.bottom,
+        mx,
+        my,
+        mx + mw,
+        my + mh
+    ));
+
+    if !visible {
+        problems.push("窗口 IsWindowVisible 为 FALSE".to_string());
+    }
+    if !got_rect {
+        problems.push("GetWindowRect 失败".to_string());
+    }
+    if !inside {
+        problems.push("窗口矩形落在主屏之外".to_string());
+    }
+    if !above_taskbar {
+        problems.push("窗口与任务栏区域重叠".to_string());
+    }
+
+    // 日志核对：≥1 条 present ok；所有 present ok 行的 app= 凭证一致。
+    let tail = log_tail_after(&log_path, baseline);
+    let mut present_ok = 0usize;
+    let mut present_fail = 0usize;
+    let mut apps: Vec<String> = Vec::new();
+    for line in tail.lines() {
+        if line.contains("present 失败") {
+            present_fail += 1;
+        }
+        if line.contains("present ok") {
+            present_ok += 1;
+            if let Some(app) = log_extract_app(line) {
+                apps.push(app);
+            }
+        }
+    }
+    let app_consistent = apps.windows(2).all(|w| w[0] == w[1]);
+    if present_ok == 0 {
+        problems.push("日志中没有 present ok 记录".to_string());
+    }
+    if present_fail > 0 {
+        problems.push(format!("日志中有 {present_fail} 条 present 失败"));
+    }
+    match apps.first() {
+        Some(app) => {
+            if !app_consistent {
+                problems.push(format!("present ok 行 app= 不一致：{}", apps.join(", ")));
+            }
+            detail_parts.push(format!("app={app}（{present_ok} 条 ok）"));
+        }
+        None => detail_parts.push(format!(
+            "日志行未携带 app= 凭证（旧格式），一致性未核对；present ok {present_ok} 条"
+        )),
+    }
+    if present_fail > 0 {
+        detail_parts.push(format!("present 失败 {present_fail} 条"));
+    }
+
+    // 收尾：--quit 收掉子进程，3 秒内等它消失；不强杀。
+    let _ = isle_win32::instance::request_quit();
+    let exit_deadline = Instant::now() + WAIT_EXIT;
+    let mut exited = false;
+    while Instant::now() < exit_deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                exited = true;
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    if !exited {
+        problems.push(format!("子进程 pid={child_pid} 3 秒内未退出（未强杀）"));
+    } else {
+        detail_parts.push("子进程已退出".to_string());
+    }
+
+    let detail = detail_parts.join("；");
+    if problems.is_empty() {
+        Check::pass(NAME, detail)
+    } else {
+        Check::fail(NAME, format!("{detail}；问题：{}", problems.join("；")))
+    }
+}
+
 /// ① 弹簧收敛：给定 ω/ζ，180 ms 内误差 < 1%，350 ms 静止。
 fn check_dock_spring() -> Check {
     use isle_core::dock::Spring;
@@ -346,11 +955,24 @@ fn check_dock_hit_slots() -> Check {
                 format!("DPI {dpi}：放大态第 1 格宽度没有变大"),
             );
         }
-        // 1.5× 放大时放大格与左邻格的矩形允许重叠一点点（设计稿间距 10px、放大外扩 10px，
-        // 邻居又被带大 15%，几何上必然压 1–2px；图标是方图，肉眼看不出来）。
-        // 但重叠超过 max(2, icon/20) 就说明间距或倍率被改坏了——那是真的会糊在一起。
+        // 放大态允许相邻格压一点点：鱼眼本来就是"挤在一起"的（macOS 也压）。
+        // v0.0.4 把邻居权重从 0.15 抬到 0.34（并且多了第二圈 0.34²），压的像素从
+        // 1–2 px 变成 3–4 px @96 DPI，所以阈值按**格宽比例**给：允许压到 icon/4
+        // （40 px 的 1/4 = 10 px）。超过就说明间距或倍率被改坏了，肉眼会糊成一片。
+        // 真正的判据仍然是"中心严格递增"——命中测试靠中心，不靠矩形不重叠。
         let overlap = zoomed.tiles[0].x + zoomed.tiles[0].w - zoomed.tiles[1].x;
-        let allowed = 2.max(m.icon / 20);
+        let allowed = 2.max(m.icon / 4);
+        let centers_ordered = zoomed.tiles.windows(2).all(|w| {
+            let a = w[0].x + w[0].w / 2;
+            let b = w[1].x + w[1].w / 2;
+            b > a
+        });
+        if !centers_ordered {
+            return Check::fail(
+                "Dock 命中区与槽位换算",
+                format!("DPI {dpi}：放大态格中心没有严格递增，命中会串格"),
+            );
+        }
         if overlap > allowed {
             return Check::fail(
                 "Dock 命中区与槽位换算",

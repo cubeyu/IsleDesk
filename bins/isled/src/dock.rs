@@ -32,13 +32,13 @@ use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DrawIconEx, GetCursorPos, PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos,
-    ShowWindow, TrackPopupMenu, UnregisterClassW, DI_NORMAL, HICON, HTCLIENT, HTTRANSPARENT,
-    HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL,
-    WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    DrawIconEx, GetCursorPos, GetForegroundWindow, PostMessageW, RegisterClassW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, UnregisterClassW, DI_NORMAL,
+    HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// 窗口类名。
@@ -47,6 +47,10 @@ const DOCK_CLASS: &str = "IsleDesk.Dock.Window";
 /// 队列里只要还有别的消息就会被无限推后，实测会整段"一帧都不跑"。
 /// 自投递消息进队即被处理，配合"最多一条在途"不会堆积）。
 const WM_DOCK_FRAME: u32 = WM_APP + 0x21;
+/// 设置台 / 托盘改完 config.toml 后投这条：Dock 重读配置并立刻重绘（不重启进程）。
+// 注意：WM_APP + 1 已被 instance::WM_ISLEDESK_QUIT 占用（那是发给内核窗口的），
+// Dock 窗口用 +0x41，两者绝不重叠。
+const WM_APP_CONFIG_RELOAD: u32 = WM_APP + 0x41;
 /// 帧间隔的默认值（60 Hz 屏，≈16.7 ms）。实际节奏按所在屏刷新率算，见 `frame_period_ms`。
 const FRAME_MS_FALLBACK: u64 = tokens::motion::FRAME_BUDGET_MS as u64;
 /// 本机主屏快门周期（毫秒），启动时按刷新率算一次（144 Hz → 6 ms，60 Hz → 16 ms）。
@@ -131,10 +135,16 @@ struct Dock {
     settled_logged: bool,
     /// 外观总线的取证日志只打一次（每帧都打会把日志刷爆，一帧就能说明问题）。
     app_logged: bool,
+    /// 指针采样的首次诊断（命中失败时，日志里必须能看清坐标换算）。
+    pointer_logged: bool,
     /// `present` 累计帧数（日志节流 + 自证用）
     present_count: u64,
     /// 身后的桌面（已模糊），用于"真玻璃"。必须在 Dock 不可见时采。
     backdrop: Option<Vec<u32>>,
+    /// 这份快照是什么时候采的（超过 `motion.backdrop_max_age_ms` 必须重采）
+    backdrop_at: Option<Instant>,
+    /// 上次采快照时的前台窗口：前台一换，玻璃底下的东西就变了
+    last_fg: isize,
     verbose: bool,
 }
 
@@ -240,8 +250,11 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         fs_hidden: false,
         settled_logged: false,
         app_logged: false,
+        pointer_logged: false,
         present_count: 0,
         backdrop: None,
+        backdrop_at: None,
+        last_fg: 0,
         verbose,
     };
     DOCK.get_or_init(|| Mutex::new(None));
@@ -301,6 +314,31 @@ pub fn apply(cfg: &Config, theme: Theme) {
     } else {
         hide(d);
     }
+}
+
+/// 重读 `%APPDATA%\IsleDesk\config.toml` 并立刻生效（设置台 / 托盘改完配置后调用）。
+///
+/// 读失败不改现状：宁可维持旧外观，也不要把用户正在看的 Dock 弄成默认样式。
+fn reload_from_disk() {
+    let path = isle_core::paths::config_path();
+    let loaded = isle_core::config::load(&path);
+    let theme = loaded
+        .config
+        .theme
+        .start
+        .resolve(isle_win32::registry::system_theme());
+    apply(&loaded.config, theme);
+    log(
+        &format!(
+            "配置已重载：{} 个图标（材质 {:?}，自动隐藏 {}）",
+            dock_lock()
+                .and_then(|g| g.as_ref().map(|d| d.items.len()))
+                .unwrap_or(0),
+            loaded.config.dock.material,
+            loaded.config.dock.auto_hide
+        ),
+        true,
+    );
 }
 
 /// 只换配色（主题切换）。
@@ -390,34 +428,39 @@ fn start_frame_clock(hwnd: isize) {
     let period = ((1000.0 / hz as f64).round() as u64).clamp(2, 20);
     FRAME_PERIOD_MS.store(period as u32, Ordering::Release);
 
-    // 优先等真实 vblank（§10.4）。拿不到就退回"按刷新率推导周期"，原因写进日志。
+    // 帧节拍**只用 deadline 推进**（v0.0.4 的关键修复）：v0.0.3 把 `WaitForVBlank`
+    // 放在帧线程最前面，首次等待在本机阻塞过 37 s，整条 UI 循环被它掐住——
+    // 指针采样 / 命中 / 重绘全不跑，表现就是"真鼠标停上去 Dock 一点反应都没有"，
+    // 而 `ISLEDESK_DOCK_FORCE_HOVER` 因为不依赖指针反而看着是好的。
+    //
+    // vblank 只留作**旁路统计**：独立线程、有界采样、丢前 2 个样本（首次等待
+    // 往往异常长，样本里第一个间隔根本不是 vblank），采完就退，绝不参与节拍。
     let wr = work_rect_for(hwnd);
-    let waiter = match vb::VblankWaiter::open_for((wr.x, wr.y, wr.w, wr.h)) {
+    match vb::VblankWaiter::open_for((wr.x, wr.y, wr.w, wr.h)) {
         Ok(w) => {
             log(
                 &format!(
-                    "vblank 等待：已绑定 {}（{hz} Hz，每帧 {period} ms）",
+                    "vblank 统计：已绑定 {}（{hz} Hz，每帧 {period} ms；旁路采样，不参与节拍）",
                     w.label()
                 ),
                 true,
             );
-            Some(w)
+            let spawned = std::thread::Builder::new()
+                .name("isled-vblank-stats".to_string())
+                .spawn(move || vblank_stats_probe(w, period));
+            if spawned.is_err() {
+                log("vblank 统计线程启动失败（不影响帧节拍）", true);
+            }
         }
-        Err(e) => {
-            log(
-                &format!("vblank 等待不可用，降级为按刷新率推导周期（{hz} Hz → {period} ms）：{e}"),
-                true,
-            );
-            None
-        }
-    };
+        Err(e) => log(
+            &format!("vblank 统计不可用（帧节拍按刷新率推导：{hz} Hz → {period} ms）：{e}"),
+            true,
+        ),
+    }
 
     let spawned = std::thread::Builder::new()
         .name("isled-dock-frame".to_string())
-        .spawn(move || match waiter {
-            Some(w) => frame_loop_vblank(hwnd, w, period),
-            None => frame_loop_deadline(hwnd, period),
-        });
+        .spawn(move || frame_loop_deadline(hwnd, period));
     match spawned {
         Ok(handle) => {
             if let Ok(mut slot) = FRAME_HANDLE.lock() {
@@ -439,42 +482,25 @@ fn stop_frame_thread() -> bool {
     }
 }
 
-/// 真 vblank 驱动：每次阻塞到 vblank 再投一帧，最多一条在途。
+/// vblank 旁路采样：只回答"这台机器等到的到底是不是真 vblank"，**不驱动任何东西**。
 ///
-/// 采样前 60 次等待的间隔写日志（均值 / 标准差），抖动超过周期 20% 说明等到的
-/// 不是真 vblank（虚拟机、远端桌面、驱动不做），只记警告、不擅自改口径。
-fn frame_loop_vblank(hwnd: isize, waiter: vb::VblankWaiter, period: u64) {
+/// 有界（最多 60 次等待）+ 丢前 2 个样本：首次等待常被 DWM 首次合成拉到几十秒，
+/// 那个间隔既不代表刷新率也不代表抖动，留着只会让统计说假话（P2-1）。
+fn vblank_stats_probe(waiter: vb::VblankWaiter, period: u64) {
     let mut stamps: Vec<Instant> = Vec::with_capacity(60);
-    let mut sampled = false;
-    while FRAME_RUNNING.load(Ordering::Acquire) {
-        if FRAME_IN_FLIGHT.load(Ordering::Acquire) {
-            // 上一帧还没处理完：别占着 vblank 空转，等一会儿再看
-            std::thread::sleep(Duration::from_millis(period / 2 + 1));
-            continue;
-        }
-        if let Err(e) = waiter.wait() {
-            log(
-                &format!("vblank 等待中途失败（{e}），降级为按刷新率推导周期"),
-                true,
-            );
-            frame_loop_deadline(hwnd, period);
-            return;
-        }
-        if stamps.len() < 60 {
-            stamps.push(Instant::now());
-        } else if !sampled {
-            sampled = true;
-            log_vblank_stats(&stamps, period);
-        }
-        if !FRAME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-            let posted = unsafe { PostMessageW(hwnd as HWND, WM_DOCK_FRAME, 0, 0) };
-            if posted == 0 {
-                FRAME_IN_FLIGHT.store(false, Ordering::Release);
-                break;
+    while stamps.len() < 60 && FRAME_RUNNING.load(Ordering::Acquire) {
+        match waiter.wait() {
+            Ok(()) => stamps.push(Instant::now()),
+            Err(e) => {
+                log(&format!("vblank 统计中途失败：{e}"), true);
+                return;
             }
         }
     }
-    if !sampled && stamps.len() >= 8 {
+    if stamps.len() > 2 {
+        stamps.drain(..2);
+    }
+    if stamps.len() >= 8 {
         log_vblank_stats(&stamps, period);
     }
 }
@@ -495,7 +521,7 @@ fn log_vblank_stats(stamps: &[Instant], period: u64) {
     let first: Vec<String> = deltas.iter().take(8).map(|d| format!("{d:.2}")).collect();
     log(
         &format!(
-            "vblank 实测：周期 {mean:.2} ms（名义 {period} ms），σ {sd:.2} ms = {pct:.1}%，n={}，前 8 个间隔 [{}]{}",
+            "vblank 实测：周期 {mean:.2} ms（名义 {period} ms），σ {sd:.2} ms = {pct:.1}%，n={}，前 8 个间隔 [{}]{}（已丢弃前 2 个样本）",
             deltas.len(),
             first.join(", "),
             if pct < 20.0 { "" } else { "（抖动 >20%，疑似不是真 vblank）" }
@@ -666,6 +692,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// 圆角矩形填充（抗锯齿边缘）。
+    /// 悬停贴片删掉后暂时没有调用点，留着给卡片 / 提示气泡复用。
+    #[allow(dead_code)]
     fn round_rect(&mut self, rect: Rect, radius: i32, c: Rgba) {
         self.round_rect_band(rect, radius, 0, rect.h, c, c);
     }
@@ -849,7 +877,6 @@ struct Palette {
     border: Rgba,
     /// 顶部高光 / 斜向 sheen（`None` 表示该材质不做高光）
     sheen: Option<Rgba>,
-    hover: Rgba,
     shadow: Rgba,
     shadow_blur_dip: f32,
 }
@@ -886,12 +913,6 @@ fn tok(c: tokens::Color) -> Rgba {
 
 fn palette(app: &Appearance) -> Palette {
     let m = app.material;
-    // 悬停背板：深色实例用浅色提亮，亮色实例用墨色压暗，透明度统一走 token。
-    let hover_base = if app.ink {
-        tokens::color::TEXT_1
-    } else {
-        tokens::color::INK_900
-    };
     let primary = m.shadow.first();
     Palette {
         fill_top: tok(m.fill),
@@ -901,10 +922,6 @@ fn palette(app: &Appearance) -> Palette {
             a: m.sheen_top_alpha,
             ..tok(m.border.color)
         }),
-        hover: Rgba {
-            a: tokens::opacity::HOVER_PILL,
-            ..tok(hover_base)
-        },
         shadow: primary.map(|s| tok(s.color)).unwrap_or(Rgba {
             r: 0.0,
             g: 0.0,
@@ -1110,18 +1127,39 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
     }
     canvas.stroke_round_rect(panel, m.radius, m.border.max(1), pal.border);
 
-    let t = d.hover_spring.x.clamp(0.0, 1.0);
+    // 玻璃切边：上缘一道 1px 内亮边 + 底部一段暗角。取值来自 `material.inner_*`，
+    // 不是新数字——v0.0.3 的面板只有均匀磨砂，看上去像白塑料，就差这一层。
+    let inner = m.border.max(1);
+    let mat = d.app.material;
+    if mat.inner_top_alpha > 0.0 {
+        let line = Rgba {
+            a: mat.inner_top_alpha,
+            ..tok(tokens::color::TEXT_1)
+        };
+        canvas.round_rect_band(panel, m.radius, inner, inner, line, Rgba { a: 0.0, ..line });
+    }
+    if mat.inner_bottom_shade_alpha > 0.0 {
+        let band = ((panel.h as f32) * tokens::opacity::SHEEN_BAND_RATIO * 0.5) as i32;
+        let shade = Rgba {
+            a: mat.inner_bottom_shade_alpha * 0.5,
+            ..tok(tokens::color::INK_900)
+        };
+        canvas.round_rect_band(
+            panel,
+            m.radius,
+            (panel.h - band - inner).max(inner),
+            band,
+            Rgba { a: 0.0, ..shade },
+            shade,
+        );
+    }
+
     // 拷一份布局：绘制过程中要可变借用 `d` 取图标缓存
     let tiles = d.layout.tiles.clone();
     let dots = d.layout.dots.clone();
     let show_dots = d.cfg.show_indicators;
 
     for (i, tile) in tiles.iter().enumerate() {
-        if d.hover_target == Some(i) && t > 0.01 {
-            let radius = ((tile.w as f32 * tokens::opacity::ICON_PILL_RATIO) as i32).max(2);
-            canvas.round_rect(*tile, radius, fade(pal.hover, t));
-        }
-
         if let Some(item) = d.items.get(i) {
             let icon = item.icon;
             if let Some((px, size)) = icon_bitmap(d, icon, tile.w) {
@@ -1153,7 +1191,8 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
 /// 同一个 `app=` 签名 + 同一个 `lum=` 派生出面板填充、描边、高光带、悬停背板、指示点五套取值。
 /// 这是外部可核对的凭证，不是"读代码相信它"。
 fn log_surfaces_once(d: &mut Dock, pal: &Palette) {
-    if !d.verbose || d.app_logged {
+    // 每次进程启动无条件打一条：这是外观凭证的取证行，--selftest 与用户排障都要读它，    // 不能因为没加 --verbose 就消失（v0.0.3 的教训：日志里没有的东西等于没发生）。
+    if d.app_logged {
         return;
     }
     d.app_logged = true;
@@ -1167,11 +1206,11 @@ fn log_surfaces_once(d: &mut Dock, pal: &Palette) {
             pal.fill_top.a,
             pal.border.a,
             pal.sheen.map_or(0.0, |c| c.a),
-            pal.hover.a,
+            tokens::opacity::HOVER_PILL,
             tokens::opacity::INDICATOR_IDLE,
             tokens::opacity::INDICATOR_HOVER,
         ),
-        true,
+        false,
     );
 }
 
@@ -1274,6 +1313,8 @@ fn refresh_backdrop(d: &mut Dock, x: i32, y: i32, w: i32, h: i32) {
         // 让 DWM 完成一次合成，别采到"正在消失"的帧
         std::thread::sleep(std::time::Duration::from_millis(24));
     }
+    d.backdrop_at = Some(Instant::now());
+    d.last_fg = unsafe { GetForegroundWindow() } as isize;
     let captured = apps::capture_screen(x, y, w, h);
     d.backdrop = match captured {
         Some(mut px) => {
@@ -1328,6 +1369,44 @@ fn saturate_rgba(px: &mut [u32], k: f32) {
         );
         *p = (*p & 0xFF00_0000) | (nr << 16) | (ng << 8) | nb;
     }
+}
+
+/// 按需重采玻璃底色，**不靠隐藏窗口**（隐藏会闪一下）。
+///
+/// 手法：先给同一矩形提交一帧全透明位图——分层窗口 alpha 全 0 时 DWM 不合成它，
+/// 于是下一次 `capture_screen` 抓到的就是"身后真实内容"，再模糊、提饱和、存起来。
+fn recapture_backdrop(d: &mut Dock, reason: &str) {
+    let m = d.metrics;
+    let win_w = d.layout.panel.w + 2 * m.shadow;
+    let win_h = d.layout.panel.h + 2 * m.shadow + m.overflow;
+    if win_w <= 0 || win_h <= 0 {
+        return;
+    }
+    let (x, y) = (d.win_x, d.win_y);
+    let Some(mut blank) = Dib::new(win_w, win_h) else {
+        return;
+    };
+    blank.clear();
+    if present(d.hwnd, &blank, x, y).is_err() {
+        return;
+    }
+    // 给 DWM 一次合成机会：太短会抓到"上一帧还没撤掉"的自己
+    std::thread::sleep(Duration::from_millis(8));
+    let Some(mut px) = apps::capture_screen(x, y, win_w, win_h) else {
+        return;
+    };
+    let radius = ((m.dpi as f32) * tokens::opacity::BACKDROP_BLUR_DIP / 96.0)
+        .round()
+        .max(4.0) as i32;
+    blur_rgba(&mut px, win_w, win_h, radius);
+    saturate_rgba(&mut px, app_saturate(d));
+    d.backdrop = Some(px);
+    d.backdrop_at = Some(Instant::now());
+    d.last_fg = unsafe { GetForegroundWindow() } as isize;
+    log(
+        &format!("玻璃重采：{reason}（{win_w}x{win_h}，模糊 {radius} px，透明帧过渡）"),
+        d.verbose,
+    );
 }
 
 /// 两遍可分离盒式模糊 ≈ 高斯（半径越大越接近）。只处理颜色，alpha 一律置满。
@@ -1473,6 +1552,18 @@ fn advance(d: &mut Dock) {
     };
     let over_panel = inside && d.layout.hit_panel(lx, ly);
 
+    if d.verbose && !d.pointer_logged {
+        d.pointer_logged = true;
+        let (ww, wh) = d.layout.window_size(&d.metrics);
+        log(
+            &format!(
+                "指针采样（首次）：cursor=({cx},{cy}) win=({},{}) size={ww}x{wh} 本地=({lx},{ly}) inside={inside} hit={target:?}",
+                d.win_x, d.win_y
+            ),
+            true,
+        );
+    }
+
     let mut dirty = false;
     let prev_hover = d.hover_target;
     d.hover_target = target;
@@ -1582,6 +1673,36 @@ fn advance(d: &mut Dock) {
         }
     } else if d.autohide.hidden() {
         d.autohide = AutoHide::new(false, now);
+    }
+
+    // 玻璃底色不许是"启动那一瞬的快照"：前台窗口换了、或者快照超龄，就重采一帧。
+    if !d.collapsed && d.backdrop.is_some() {
+        let fg = unsafe { GetForegroundWindow() } as isize;
+        let own = fg == d.hwnd;
+        // 三档触发，避免每 1.2 s 无脑重采（每次都要闪过一帧透明位图，代价不白付）：
+        //   ① 前台窗口换了          —— 玻璃底下的东西变了，立刻重采（用户测的就是这条）
+        //   ② 快照超龄 + 指针在 Dock 上 —— 用户正看着它，保鲜
+        //   ③ 快照硬超龄（8×）      —— 兜底：壁纸/桌面内容变了、前台却一直没换
+        let age = d
+            .backdrop_at
+            .map_or(u64::MAX, |t| t.elapsed().as_millis() as u64);
+        let stale = age >= tokens::motion::BACKDROP_MAX_AGE_MS;
+        let hard = age >= tokens::motion::BACKDROP_MAX_AGE_MS.saturating_mul(8);
+        let trigger = if fg != d.last_fg {
+            Some("前台窗口切换")
+        } else if stale && inside {
+            Some("指针在 Dock 上且快照超龄")
+        } else if hard {
+            Some("快照硬超龄（8× max_age）")
+        } else {
+            None
+        };
+        if !own {
+            if let Some(reason) = trigger {
+                recapture_backdrop(d, reason);
+                dirty = true;
+            }
+        }
     }
 
     if dirty {
@@ -1731,6 +1852,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     advance(d);
                 }
             }
+            0
+        }
+        WM_APP_CONFIG_RELOAD => {
+            reload_from_disk();
             0
         }
         WM_MOUSEMOVE => 0,
