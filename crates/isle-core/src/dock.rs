@@ -1168,18 +1168,19 @@ mod elastic_tests {
             let hover = Some(Hover::new(2, 1.0));
             let old = Layout::compute_legacy(count, &m, hover);
             let new = Layout::compute(count, &m, hover);
-            println!("---- dpi={dpi} icon={} hover={} range={} count={count} 悬停第 2 格 ----", m.icon, m.icon_hover, m.magnify_range());
+            println!(
+                "---- dpi={dpi} icon={} hover={} range={} count={count} 悬停第 2 格 ----",
+                m.icon,
+                m.icon_hover,
+                m.magnify_range()
+            );
             for (tag, l) in [("legacy", &old), ("elastic", &new)] {
                 let ns: Vec<String> = l
                     .tiles
                     .iter()
                     .map(|t| format!("{}x{}@{}", t.w, t.h, t.x))
                     .collect();
-                println!(
-                    "{tag:7} panel_w={:4} tiles: {}",
-                    l.panel.w,
-                    ns.join("  ")
-                );
+                println!("{tag:7} panel_w={:4} tiles: {}", l.panel.w, ns.join("  "));
             }
             let center = |l: &Layout, i: usize| l.tiles[i].x + l.tiles[i].w / 2;
             let d: Vec<String> = (1..count)
