@@ -343,3 +343,114 @@ Dock 段（`[dock]`）：
 | `dock.show_indicators` | `true` | bool | 图标下方运行指示点 |
 | `dock.items` | `[]` | 可执行文件路径数组（≤16） | 留空表示读任务栏已固定应用；超出 16 条会被截断 |
 | `dock.toggle_hotkey` | `"Ctrl+Alt+D"` | 热键串 | 显示 / 隐藏 Dock 的全局热键；格式非法会回填默认值 |
+
+## 10. 性能基线（v0.0.4，真机实测）
+
+### 10.1 测量环境
+
+- 机器：AMD Ryzen 9 6900HX（8 核 16 线程），Windows 11 Insider 29716.1013。
+- 显示器：2560×1440 @150%，DPI 144；主屏工作区 `(0,72)-(2560,1440)`，任务栏在顶部 `(0,0)-(2560,72)`。
+- 被测产物：`target/release/isled.exe`，`cargo +stable-x86_64-pc-windows-gnu build --release --bin isled`（GNU 工具链，release profile `strip="symbols"`）。
+- 采样方式：外部进程采样，**未改动 `bins/` 下任何代码**；CPU 双口径——`Get-Counter '\Process(isled)\% Processor Time'` 每秒一次 + `System.Diagnostics.Process.TotalProcessorTime` 增量；内存 / 句柄 / 线程取 `Get-Process` 快照。
+- 注意：采样时本机后台有 `llama-server`、Tabbit Browser、DoubaoWork 等进程，整机负载波动较大；空闲计数器在干净轮次接近 0，在高负载轮次被抬升。下列数字为真机原始值，未做归一化。
+
+### 10.2 指标口径与通过阈值
+
+| 指标 | 口径 | 阈值（建议） |
+| --- | --- | --- |
+| 空闲 CPU | 稳态空闲期间计数器均值（% 单核；100 = 一整核） | ≤ 2% 均值 |
+| 工作集 WS | `WorkingSet64` 稳态快照 | ≤ 40 MB |
+| 句柄数 | `HandleCount` 稳态快照 | 记录位，无硬性阈值 |
+| 线程数 | `Threads.Count` 稳态快照 | 记录位，无硬性阈值 |
+| 悬停稳态 CPU 增量 | 放大到位后静止 5 s 的 `TotalProcessorTime` 增量 | ≤ 50 ms / 5 s |
+| 单帧 repaint CPU | 空闲 CPU ms ÷ 窗口内帧数（帧数按日志 vblank 周期推算） | 记录位 |
+
+### 10.3 v0.0.4 实测基线（2026-12-15，`--no-tray`）
+
+| 指标 | 实测值 | 阈值判定 | 备注 |
+| --- | --- | --- | --- |
+| 空闲 CPU（计数器均值） | **0.31%**（干净轮次；逐秒样本 `1.54,0,0,0,1.53,0,0,0,0,0`） | ≤2%：**通过** | 高负载对照轮次均值 10.23%，样本含 30.46% 尖峰，系后台抢占所致 |
+| 空闲 CPU（处理器时间增量） | **78.12 ms / 10 s**（≈0.78% 单核） | — | 另一干净轮次 109.38 ms / 5 s |
+| 空闲工作集 WS | **24.60 MB**（另一轮 25.63 MB） | ≤40 MB：**通过** | — |
+| 空闲句柄数 | **281**（另一轮 286） | 记录位 | — |
+| 空闲线程数 | **17** | 记录位 | — |
+| 悬停稳态 CPU 增量（放大到位后 5 s） | **234.38 ms / 5 s**（计数器均值 1.22%，样本 `0,0,3.05,1.53,1.53`）；对照轮 437.5 ms / 5 s（3.06%） | ≤50 ms：**未达** | 本机高负载 + 非真 vblank 节拍下测得；历史坏版本为稳态每帧标脏、≈94% 单核、3 s 增量 2812 ms，本版未出现持续满核 |
+| 悬停稳态 WS / 句柄 / 线程 | **25.72–25.84 MB / 281 / 17** | — | — |
+| 帧节拍（日志 vblank 实测） | 周期 8.83–49.08 ms，σ 402–695%（n=59，标记「疑似不是真 vblank」） | — | 本机合成输出下 vblank 抖动只报告不判定，见 §6.5 |
+| 单帧 repaint CPU（空闲推算） | ≈0.033 ms/帧（78.12 ms ÷ 10 s 内约 240 帧） | 记录位 | 外部采样口径，未插桩；wall-clock 单帧耗时在不改代码前提下不可测 |
+
+历史对照（坏版本，供回归）：悬停稳态每帧标脏吃掉约 94% 单核，3 s CPU 增量 2812 ms；修好后稳态不再持续标脏。
+
+### 10.4 构建用时与产物体积
+
+| 项 | 实测值 |
+| --- | --- |
+| release 构建用时（gnu，含 LTO thin / codegen-units=1） | **71,955 ms**（1 m 11.955 s） |
+| `isled.exe` 体积 | **916,480 B**（≈0.874 MiB）；release profile 已 `strip="symbols"`，`target/release/` 下无 `.pdb` |
+| `cargo test --workspace` | **125 passed / 0 failed**（isle-appearance 33、solar-fixture 4、isle-core 68、isle-win32 6、isled 14），退出码 0 |
+| `python tools/gen_tokens.py --check` | 通过：`tokens.rs 与 tokens.json 一致`，退出码 0 |
+
+### 10.5 复测命令（基线 / 复测两步）
+
+```powershell
+# 0. 加载便携工具链（本机 msvc 宿主必挂 LNK1181 kernel32.lib，必须走 gnu）
+. "$env:LOCALAPPDATA\IsleDesk\devshell.ps1"
+
+# 1. 基线构建 + 测试
+cargo +stable-x86_64-pc-windows-gnu build --release --bin isled
+cargo +stable-x86_64-pc-windows-gnu test --workspace
+python tools/gen_tokens.py --check
+
+# 2. 空闲采样（5 s，进程名 isled）
+$p = Start-Process .\target\release\isled.exe -ArgumentList '--no-tray','--verbose' -PassThru
+Start-Sleep -Seconds 4
+$t0 = $p.TotalProcessorTime
+1..5 | ForEach-Object {
+    (Get-Counter '\Process(isled)\% Processor Time').CounterSamples.CookedValue
+    Start-Sleep -Seconds 1
+}
+$p.Refresh()
+"WS_MB={0} Handles={1} Threads={2} CpuMs={3}" -f `
+    [math]::Round($p.WorkingSet64/1MB,2), $p.HandleCount, $p.Threads.Count, `
+    ($p.TotalProcessorTime - $t0).TotalMilliseconds
+
+# 3. 悬停稳态（仓库自带 QA 钩子强制第 2 格，避开物理鼠标干扰；放大到位后采 5 s）
+$env:ISLEDESK_DOCK_FORCE_HOVER = '2'
+$p = Start-Process .\target\release\isled.exe -ArgumentList '--no-tray','--verbose' -PassThru
+# 等日志出现「放大到位」后再采 5 s；样本口径同第 2 步
+& .\target\release\isled.exe --quit
+```
+
+### 10.6 原始输出片段（本次真机采集）
+
+`--diagnose`：
+
+```text
+IsleDesk 0.0.4
+monitor: (0,0)-(2560,1440) 2560x1440
+work area: (0,72)-(2560,1440) 2560x1368（任务栏 (0,0)-(2560,72) 2560x72）
+dpi: 144
+dock rect: (1032,1207)-(1527,1362) 495x155（6 个图标）
+```
+
+悬停日志（强制钩子第 2 格，放大到位后稳态）：
+
+```text
+2026-12-15 15:18:46 [dock] 指针 (779,709) → 命中 Some(2)（窗口原点 1032,1207）
+2026-12-15 15:18:46 [dock] 开始放大第 2 格
+2026-12-15 15:18:46 [dock] present ok 1032,1207 495x155（第 2 帧）
+2026-12-15 15:18:46 [dock] present ok 1032,1207 495x155（第 3 帧）
+2026-12-15 15:18:46 [dock] 放大到位：第 2 格
+```
+
+vblank 节拍（本机非真 vblank，只报告不判定）：
+
+```text
+2026-12-15 15:18:46 [dock] vblank 实测：周期 9.74 ms（名义 4 ms），σ 41.94 ms = 430.4%，n=59，
+前 8 个间隔 [329.14, 8.34, 4.15, 4.18, 4.17, 4.16, 4.14, 4.18]（抖动 >20%，疑似不是真 vblank）
+```
+
+### 10.7 已知未达标项
+
+- 悬停稳态 5 s CPU 增量在本机测得 234–438 ms，未达 ≤50 ms 建议阈值；需在空载机器上复测以区分「后台抢占」与「稳态仍有残留 repaint」。计数器均值 1.22–3.06%，未复现坏版本的持续满核。
+- 本机 vblank 为降级节拍（周期 / 抖动见上），帧级 wall-clock 耗时无法在不改代码前提下外部测量。

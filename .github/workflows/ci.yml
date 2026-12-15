@@ -19,6 +19,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  VERSION: 0.0.4
+
 jobs:
   linux-tests:
     name: Linux 纯逻辑测试
@@ -225,7 +228,7 @@ jobs:
         run: |
           $toml = Get-Content -LiteralPath 'Cargo.toml' -Raw
           $inSection = $false
-          $resolved = '0.0.3'
+          $resolved = '0.0.4'
           foreach ($line in ($toml -split "`n")) {
             if ($line -match '^\s*\[(.+)\]\s*$') {
               $inSection = ($Matches[1] -eq 'workspace.package')
@@ -239,17 +242,8 @@ jobs:
           Write-Host "resolved version: $resolved"
           "VERSION=$resolved" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # 把下载到的示例配置放回 dist，供打包脚本收集。
-      - name: Stage downloaded config sample
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          if (Test-Path -LiteralPath 'dl\dist\config.sample.toml') {
-            Copy-Item -LiteralPath 'dl\dist\config.sample.toml' -Destination 'dist\config.sample.toml' -Force
-          } else {
-            Write-Warning "downloaded config.sample.toml missing; release zip will ship without it"
-          }
-
+      # 绿色版打包：解压即用 zip（isled.exe + README.txt + LICENSE + THIRD-PARTY.md
+      # + 自启/卸载脚本 + SHA256SUMS.txt）。脚本可重复执行，先清 dist 输出目录。
       - name: Package release zip
         shell: pwsh
         run: |
@@ -258,8 +252,10 @@ jobs:
       - name: Upload release zip artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IsleDesk-${{ env.VERSION }}-windows-x64
-          path: dist/IsleDesk-*-windows-x64.zip
+          name: IsleDesk-${{ env.VERSION }}-win64
+          path: |
+            dist/isled-v${{ env.VERSION }}-win64.zip
+            dist/SHA256SUMS.txt
           retention-days: 90
 
       # 让 Release 永远有可下载 zip：tag push 时发布到该 tag；
@@ -268,59 +264,69 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
-          name: IsleDesk v${{ env.VERSION }} (alpha)
-          files: dist/IsleDesk-*-windows-x64.zip
+          name: IsleDesk v${{ env.VERSION }} (pre-release)
+          files: |
+            dist/isled-v${{ env.VERSION }}-win64.zip
+            dist/SHA256SUMS.txt
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: true
           body: |
-            ## IsleDesk v${{ env.VERSION }} — first build with a working Dock
+            ## IsleDesk v${{ env.VERSION }} (pre-release)
 
-            Download `IsleDesk-v${{ env.VERSION }}-windows-x64.zip`, unzip it, run `isled.exe`.
-            A green tray icon means it is running (no main window — it is a tray app).
-            The Dock appears as a floating glass bar at the bottom centre of the primary display.
+            Download `isled-v${{ env.VERSION }}-win64.zip`, unzip it, run `isled.exe`.
 
-            **What works in this build**
+            **What this build does**
 
-            - Tray icon with right-click menu (theme switch / pause / quit).
-            - **Dock surface**: bottom-centred floating bar, live taskbar icons, fish-eye magnification
-              (1.5x, neighbours carried at 15% weight), click to launch / activate, right-click menu per item,
-              activity indicator dots, auto-hide (edge trigger + delay), global hotkey to toggle.
-            - Automatic dark / light theme routing driven by the registry setting.
-            - Single-instance guard; `--quit` shuts down cleanly with no residual window or process.
+            - **Repeatable portable packaging**: `tools/package.ps1` produces a green portable zip with README,
+              LICENSE, THIRD-PARTY.md, autostart / uninstall scripts and `SHA256SUMS.txt`; checksums cover every
+              payload file and the archive itself.
+            - **CI prerelease pipeline**: the release job packages on a Windows runner and uploads the versioned
+              zip and checksums as Release assets.
+            - **Performance baseline and retest procedure** are documented in `RUNBOOK.md` §10: idle CPU, working
+              set, handles / threads, steady-hover CPU delta, frame budget, build time and binary size.
 
-            **Not in this build**: top bar, dynamic island, settings console, left/right dock placement
-            (a `left`/`right` value in config falls back to `bottom` and logs `E_CONFIG_UNSUPPORTED`).
+            **Not in this build**
 
-            **Verify it yourself**: `isled.exe --selftest --verbose`, `isled.exe --diagnose`.
-            Read `RUNBOOK.md` first — it holds the one-click restore script, the registry-change list and the
-            troubleshooting order.
+            - No changes to `bins/` or `crates/` business code; no new Rust features.
+            - No tag or formal release is cut here; this pre-release is published by the maintainer.
 
-            Known limit: this alpha is signed with nothing, so SmartScreen may warn on first launch.
+            **Known issues**
+
+            - Steady-hover 5 s CPU delta measured 234–438 ms on a loaded machine, above the 50 ms target; needs a
+              quiet-machine retest to separate scheduler contention from residual repaint.
+            - Local vblank is a degraded tick; per-frame wall time cannot be measured externally without
+              instrumenting `bins/`.
+            - Unsigned binary: SmartScreen may warn on first launch; choose "More info → Run anyway".
+            - Tray menu is Chinese-only; the config schema may still change before v1.0.
 
             ---
 
-            ## IsleDesk v${{ env.VERSION }} — 第一个 Dock 能真正跑起来的版本
+            ## IsleDesk v${{ env.VERSION }}（预发布）
 
-            下载 `IsleDesk-v${{ env.VERSION }}-windows-x64.zip` → 解压 → 双击 `isled.exe`。
-            托盘区出现绿色图标即代表已在运行（不弹主窗口，这是托盘程序）。
-            Dock 是主屏底部居中的一条悬浮玻璃条。
+            下载 `isled-v${{ env.VERSION }}-win64.zip` → 解压 → 双击 `isled.exe`。
 
-            **本版本能用的东西**
+            **本版做了什么**
 
-            - 托盘图标 + 右键菜单（切换主题 / 暂停 / 退出）。
-            - **Dock 表面**：底部居中悬浮条、读任务栏已固定图标、鱼眼放大（1.5 倍，左右邻格按 15% 权重被带动）、
-              点击启动或切前台、单图标右键菜单、活动指示点、自动隐藏（贴边触发 + 延时收起）、全局热键唤出。
-            - 跟随系统深浅色自动切换主题。
-            - 单实例保护；`--quit` 干净退出，不留窗口与进程。
+            - **可重复的绿色版打包**：`tools/package.ps1` 产出免安装 zip，内含 README、LICENSE、THIRD-PARTY.md、
+              自启 / 卸载脚本与 `SHA256SUMS.txt`；校验和覆盖全部 payload 文件与归档自身。
+            - **CI 预发布流水线**：release job 在 Windows runner 上打包，并把带版本号的 zip 与校验和文件
+              作为 Release 资产上传。
+            - **性能基线与复测口径**写入 `RUNBOOK.md` §10：空闲 CPU、工作集、句柄 / 线程、悬停稳态 CPU 增量、
+              帧预算、构建用时与 exe 体积。
 
-            **本版本没有**：顶栏、动态岛、设置台；Dock 只支持底部停靠（配置写 `left`/`right` 会回退成 `bottom`
-            并记 `E_CONFIG_UNSUPPORTED`）。
+            **本版没有**
 
-            **自己验一遍**：`isled.exe --selftest --verbose`、`isled.exe --diagnose`。
-            先读 `RUNBOOK.md`——一键还原脚本、注册表改动清单、排查顺序都在里面。
+            - 未改动 `bins/`、`crates/` 业务代码；未新增 Rust 功能。
+            - 本提交不打 tag、不正式发版；预发布由维护者统一出 v0.0.4。
 
-            已知限制：alpha 版本未做代码签名，首次运行可能被 SmartScreen 拦一下。
+            **已知问题**
+
+            - 悬停稳态 5 s CPU 增量在本机高负载下测得 234–438 ms，未达 ≤50 ms 建议阈值；需在空载机器复测，
+              区分后台调度抢占与残留 repaint。
+            - 本机 vblank 为降级节拍；不改代码前提下帧级 wall-clock 耗时外部不可测。
+            - 程序未签名：首次运行 SmartScreen 可能提示拦截，选「更多信息 → 仍要运行」。
+            - 托盘菜单仅中文；v1.0 前配置 schema 可能调整。
 
   # 无人值守反馈通道：任一 job 失败时，把失败步骤的日志尾部提交回仓库 .ci/last-error.log，
   # 便于在没有 Actions 日志读取权限的环境里定位问题。成功后不提交任何东西。
