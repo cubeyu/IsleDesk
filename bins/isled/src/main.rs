@@ -15,6 +15,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod apps;
+#[cfg(windows)]
 mod dock;
 #[cfg(windows)]
 mod genie;

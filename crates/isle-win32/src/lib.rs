@@ -10,6 +10,7 @@
 #![cfg(windows)]
 
 pub mod appbar;
+pub mod appicon;
 pub mod apps;
 pub mod autostart;
 pub mod clock;
@@ -22,6 +23,7 @@ pub mod input;
 pub mod instance;
 pub mod registry;
 pub mod surface;
+pub mod sysinfo;
 pub mod taskbar;
 pub mod thumbnail;
 pub mod vblank;
