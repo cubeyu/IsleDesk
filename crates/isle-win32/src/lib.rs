@@ -26,6 +26,7 @@ pub mod taskbar;
 pub mod thumbnail;
 pub mod vblank;
 pub mod wallpaper;
+pub mod wincap;
 
 pub use error::WinError;
 
