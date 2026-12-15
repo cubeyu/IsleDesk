@@ -101,7 +101,13 @@ static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 // 线程局部的“上一次 `start` 失败错误码”（errno 风格）。
 // `start` 成功后清零为 `ISLEDESK_OK`；`start` panic 时写 `ISLEDESK_E_PANIC`。
+//
+// `#[allow]` 不是偷懒：初值本来就已经写成 `const { Cell::new(..) }` 了，
+// 但 clippy 1.97 的 `missing_const_for_thread_local` 仍会对这个形态误报
+// （检查器没识别 const 块），开 -D warnings 会直接红。留注释说明，等上游修。
+// 注意属性要挂在宏内部的 static 上：挂在外层会被判 unused attribute。
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
     static LAST_ERROR: Cell<i32> = const { Cell::new(ISLEDESK_OK) };
 }
 

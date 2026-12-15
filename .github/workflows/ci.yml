@@ -63,6 +63,12 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
+      - name: C ABI export surface gate
+        run: |
+          cargo build -p isle-abi --release
+          pwsh -NoProfile -File tools/qa/abi-symbols.ps1
+
   windows-build:
     name: Windows 编译 + 实跑门禁
     runs-on: windows-latest
@@ -112,6 +118,23 @@ jobs:
       - name: cargo build --release
         shell: pwsh
         run: cargo build --release
+
+      # C ABI 层（isle-abi）门禁：默认产物只许暴露五个正式符号，test-hooks 不许漏进去。
+      # workspace 门禁 cargo test/clippy --workspace 已经覆盖它的测试，这里再钉死导出面。
+      - name: C ABI export surface gate
+        shell: pwsh
+        run: |
+          cargo build -p isle-abi --release
+          if ($LASTEXITCODE -ne 0) { throw "isle-abi build failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File tools\qa\abi-symbols.ps1
+          if ($LASTEXITCODE -ne 0) { throw "abi symbol gate failed: $LASTEXITCODE" }
+
+      # test-hooks 只在显式开 feature 时存在：证明钩子本身可用，且它没进默认产物。
+      - name: C ABI test-hooks build
+        shell: pwsh
+        run: |
+          cargo test -p isle-abi --features test-hooks
+          if ($LASTEXITCODE -ne 0) { throw "isle-abi test-hooks failed: $LASTEXITCODE" }
 
       # 硬门禁 1：无托盘自检，退出码必须为 0。
       - name: Selftest (no-tray)
