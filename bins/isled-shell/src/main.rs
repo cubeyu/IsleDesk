@@ -1,38 +1,17 @@
-//! IsleDesk Mac 桌面整屏 spike（方案 B）。
+//! `isled-shell.exe` —— 外壳渲染层的独立入口（出图 / 单独预览用）。
 //!
-//! 两种运行方式：
-//! - 双击 / 不带参数：全屏分层窗口实时显示 `desktop` 画面；
-//! - `--pose <desktop|dock-hover|island-open> --out <png>`：离屏渲染同一条绘制链路，
-//!   手写 PNG 编码落盘，不截整屏、不依赖 DComp 背景刷。
-//! - `--quit`：通知正在运行的实例退出。
+//! 产品运行态是 `isled.exe`（内核 + 托盘 + 接管 + 叠层），本 bin 只是把
+//! `isle-shell` 的渲染层单独拎出来跑，方便出验收图和局部调试。
 //!
-//! 绘制链路：`wallpaper`（数学壁纸 + 三遍软件模糊）→ `scene`（顶栏 / Dock / 岛 /
-//! 台前调度 / 小组件 / 访达窗）→ `text`（GDI 覆盖率光栅）→ `png`（手写编码）。
-
-mod icons;
-mod layout;
-mod pose;
-mod scene;
-mod text;
-mod wallpaper;
-mod window;
+//! - 不带参数：全屏窗口显示 `desktop`；
+//! - `--pose <desktop|dock-hover|island-open> --out <png>`：离屏出图；
+//! - `--quit`：通知运行中的实例退出。
 
 use isle_core::png;
-use pose::Pose;
-use scene::{Scene, PHYS_H, PHYS_W};
-
-/// 渲染一帧 2560×1440 BGRA 位图（离屏出图与实时窗口共用）。
-fn render_frame(pose: Pose) -> Vec<u32> {
-    let (wall, blur) = wallpaper::build(PHYS_W as usize, PHYS_H as usize);
-    let mut frame = vec![0u32; (PHYS_W * PHYS_H) as usize];
-    let mut sink = text::Sink::default();
-    let mut scene = Scene::new(&mut frame, &wall, &blur, pose);
-    scene.render(&mut sink);
-    frame
-}
+use isle_shell::{render_frame, Pose, PHYS_H, PHYS_W};
 
 fn print_help() {
-    println!("isled-shell — Mac 桌面整屏 spike（方案 B）");
+    println!("isled-shell — IsleDesk 外壳渲染层");
     println!();
     println!("用法:");
     println!("  isled-shell.exe                              全屏窗口显示 desktop");
@@ -83,7 +62,7 @@ fn main() {
         return;
     }
     if quit {
-        window::quit();
+        isle_shell::window::quit();
         return;
     }
 
@@ -95,8 +74,8 @@ fn main() {
                 eprintln!("写 PNG 失败 {path}: {e}");
                 std::process::exit(1);
             }
-            println!("已写出 {path}（{PHYS_W}×{PHYS_H}，姿态 {})", pose.as_str());
+            println!("已写出 {path}（{PHYS_W}×{PHYS_H}，姿态 {}）", pose.as_str());
         }
-        None => std::process::exit(window::run(pose)),
+        None => std::process::exit(isle_shell::window::run(pose)),
     }
 }

@@ -1,0 +1,26 @@
+[package]
+name = "isle-shell"
+description = "IsleDesk 桌面外壳渲染层：顶栏 / Dock / 灵边岛 / 台前调度 / 组件，离屏出图与全屏叠加共用一条绘制链路"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+isle-core = { workspace = true }
+isle-appearance = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows = { workspace = true }

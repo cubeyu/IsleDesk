@@ -6,6 +6,7 @@ members = [
     "crates/isle-core",
     "crates/isle-win32",
     "crates/isle-selftest",
+    "crates/isle-shell",
     "bins/isled",
     "bins/isled-genie-demo",
     "bins/isled-guard",
@@ -23,6 +24,7 @@ repository = "https://github.com/cubeyu/IsleDesk"
 isle-appearance = { path = "crates/isle-appearance" }
 isle-core = { path = "crates/isle-core" }
 isle-win32 = { path = "crates/isle-win32" }
+isle-shell = { path = "crates/isle-shell" }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 thiserror = "2.0.21"

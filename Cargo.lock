@@ -65,6 +65,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "isle-shell"
+version = "0.0.4"
+dependencies = [
+ "isle-appearance",
+ "isle-core",
+ "isle-win32",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "isle-win32"
 version = "0.0.4"
 dependencies = [
@@ -81,6 +92,7 @@ dependencies = [
  "isle-appearance",
  "isle-core",
  "isle-selftest",
+ "isle-shell",
  "isle-win32",
  "windows-sys",
 ]
@@ -108,8 +120,7 @@ name = "isled-shell"
 version = "0.0.4"
 dependencies = [
  "isle-core",
- "isle-win32",
- "windows-sys",
+ "isle-shell",
 ]
 
 [[package]]

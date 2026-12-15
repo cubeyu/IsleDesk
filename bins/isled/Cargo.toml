@@ -17,6 +17,7 @@ isle-core = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 isle-selftest = { path = "../../crates/isle-selftest" }
+isle-shell = { workspace = true }
 isle-win32 = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

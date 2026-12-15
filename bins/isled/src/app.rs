@@ -263,14 +263,27 @@ fn run_kernel(
     // 5. 全局热键（被占用只写日志，继续跑）。
     register_hotkeys(hwnd, &loaded.config);
 
-    // 5.5 Dock 表面（建不出来只写日志，内核继续跑）。
-    if loaded.config.dock.enabled {
-        match crate::dock::create(&loaded.config, hwnd as isize, initial, verbose) {
-            Ok(()) => log("info", "Dock 已启动", verbose),
-            Err(e) => log("warn", &format!("Dock 创建失败：{e}"), verbose),
+    // 5.5 桌面外壳（顶栏 / Dock / 岛 / 台前调度 / 组件）：
+    // 一条叠层窗口画完整屏。起来了就不再建旧的独立 Dock 表面（否则两个 Dock 打架）；
+    // 叠层起不来时回退旧 Dock，保证"至少有个 Dock"。
+    let mut shell_up = false;
+    match isle_shell::overlay::start(hwnd as isize) {
+        Ok(_) => {
+            shell_up = true;
+            log("info", "桌面外壳叠层已启动（顶栏/ Dock / 岛 / 台前调度 / 组件）", verbose);
         }
-    } else {
-        log("info", "配置里 dock.enabled = false，不创建 Dock", verbose);
+        Err(e) => log("warn", &format!("桌面外壳启动失败，回退旧 Dock：{e}"), verbose),
+    }
+
+    if !shell_up {
+        if loaded.config.dock.enabled {
+            match crate::dock::create(&loaded.config, hwnd as isize, initial, verbose) {
+                Ok(()) => log("info", "Dock 已启动（回退模式）", verbose),
+                Err(e) => log("warn", &format!("Dock 创建失败：{e}"), verbose),
+            }
+        } else {
+            log("info", "配置里 dock.enabled = false，不创建 Dock", verbose);
+        }
     }
 
     // 5.8 任务栏接管（ADR-012）：开关关闭 / 无头环境 / 注册失败都会回退旧形态，不硬顶。
@@ -481,6 +494,8 @@ unsafe extern "system" fn kernel_wndproc(
 /// 只能靠这串日志判断卡在哪一步。`tools/qa/dock-smoke.ps1` 会逐条校验这些行。
 fn teardown(hwnd: HWND) {
     log("info", "[quit] 0/5 开始退出清理", false);
+    // 叠层先撤：它盖在最上面，留着会让人以为程序没退。
+    isle_shell::overlay::stop();
     // 接管清理先行：停心跳 → AppBar 注销 → 还原任务栏 → 清账本。
     crate::takeover::shutdown();
     crate::dock::destroy();
