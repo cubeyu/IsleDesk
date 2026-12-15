@@ -352,13 +352,19 @@ impl Spring {
     }
 }
 
-/// 单个图标所受的放大权重：悬停格取满、左右各一格取 15%、其余为 0。
+/// 单个图标所受的放大权重：悬停格取满，左右邻居按 `NEIGHBOR_WEIGHT` 的幂衰减。
+///
+/// v0.0.3 只给紧邻一格 15%、再往外直接 0：指针从第 3 格滑走时，第 2 格会"啪"地
+/// 弹回原尺寸，鱼眼看起来是断的（macOS 的是连续衰减）。现在一格 `w`、两格 `w²`
+/// （0.34 / 0.116），三格及以外才归零，衰减曲线是连续的。
 pub fn magnify_weight(index: usize, target: usize, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let distance = index.abs_diff(target);
+    let w = NEIGHBOR_WEIGHT as f32;
     match distance {
         0 => t,
-        1 => NEIGHBOR_WEIGHT as f32 * t,
+        1 => w * t,
+        2 => w * w * t,
         _ => 0.0,
     }
 }
@@ -590,19 +596,47 @@ mod tests {
     fn neighbour_gets_partial_magnification() {
         let m = m100();
         let l = Layout::compute(3, &m, Some(Hover::new(1, 1.0)));
-        // 15% 权重：40 * (1 + 0.5*0.15) = 43（左右各一格）
-        assert_eq!(l.tiles[0].w, 43);
-        assert_eq!(l.tiles[2].w, 43);
+        // 邻居权重 0.34：40 * (1 + 0.5*0.34) = 46.8 → 47（左右各一格）
+        assert_eq!(l.tiles[0].w, 47);
+        assert_eq!(l.tiles[2].w, 47);
+    }
+
+    #[test]
+    fn second_ring_follows_softly() {
+        let m = m100();
+        let l = Layout::compute(5, &m, Some(Hover::new(2, 1.0)));
+        // 两格权重 0.34² = 0.1156：40 * (1 + 0.5*0.1156) = 42.3 → 42
+        assert_eq!(l.tiles[0].w, 42);
+        assert_eq!(l.tiles[4].w, 42);
+        assert_eq!(l.tiles[1].w, 47);
+        assert_eq!(l.tiles[3].w, 47);
+    }
+
+    #[test]
+    fn magnify_falloff_is_monotone_and_bounded() {
+        let t = 1.0_f32;
+        let w0 = magnify_weight(3, 3, t);
+        let w1 = magnify_weight(4, 3, t);
+        let w2 = magnify_weight(5, 3, t);
+        let w3 = magnify_weight(6, 3, t);
+        assert!((w0 - 1.0).abs() < 1e-6, "悬停格必须满权重");
+        assert!(
+            w0 > w1 && w1 > w2 && w2 > 0.0,
+            "衰减必须严格递减：{w0} {w1} {w2}"
+        );
+        assert_eq!(w3, 0.0, "三格以外不动");
+        assert_eq!(magnify_weight(3, 3, 0.0), 0.0, "t=0 时整条 Dock 静止");
+        assert_eq!(magnify_weight(3, 3, 2.0), 1.0, "t 越界要夹紧");
     }
 
     #[test]
     fn far_tiles_are_untouched() {
         let m = m100();
-        let l = Layout::compute(5, &m, Some(Hover::new(2, 1.0)));
-        assert_eq!(l.tiles[0].w, m.icon, "隔两格不放大");
-        assert_eq!(l.tiles[4].w, m.icon);
-        assert_eq!(l.tiles[1].w, 43);
-        assert_eq!(l.tiles[3].w, 43);
+        let l = Layout::compute(7, &m, Some(Hover::new(3, 1.0)));
+        assert_eq!(l.tiles[0].w, m.icon, "隔三格不放大");
+        assert_eq!(l.tiles[6].w, m.icon);
+        assert_eq!(l.tiles[1].w, 42);
+        assert_eq!(l.tiles[5].w, 42);
     }
 
     #[test]

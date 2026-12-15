@@ -377,7 +377,9 @@ pub mod motion {
     pub const AUTO_HIDE_DELAY_MS: i64 = 320;
     pub const AUTO_HIDE_POLL_MS: u32 = 120;
     /// 鱼眼放大时邻居被带动的权重
-    pub const NEIGHBOR_WEIGHT: f64 = 0.15;
+    pub const NEIGHBOR_WEIGHT: f64 = 0.34;
+    /// 玻璃底色的最长保鲜期（ms）：超过就重采，不许拿启动那一瞬的快照当一辈子
+    pub const BACKDROP_MAX_AGE_MS: u64 = 1200;
     /// 固定步长推进频率（Hz）：高刷屏上也是这个粒度
     pub const STEP_HZ: f32 = 240.0;
 
@@ -398,7 +400,7 @@ pub mod opacity {
     pub const INDICATOR_IDLE: f32 = 0.700;
     pub const INDICATOR_HOVER: f32 = 1.000;
     /// 悬停格背板
-    pub const HOVER_PILL: f32 = 0.100;
+    pub const HOVER_PILL: f32 = 0.060;
     /// 顶部高光带的厚度占面板高度的比例
     pub const SHEEN_BAND_RATIO: f32 = 0.340;
     /// 自动隐藏收起后的窄条厚度（DIP）
