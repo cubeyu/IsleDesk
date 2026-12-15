@@ -27,7 +27,26 @@ toml = "1.2.3"
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 windows-sys = "0.101.0"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi"] }
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    # 岛内容层（crates/isle-win32/src/media.rs）：GSMTC 读「正在播放」+ 封面缩略图
+    "Media_Control",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    # WIC：封面流 → 56×56 BGRA 预乘
+    "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+windows-future = "0.3.2"
 
 [profile.release]
 lto = "thin"

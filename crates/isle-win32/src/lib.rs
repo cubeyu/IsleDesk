@@ -20,11 +20,13 @@ pub mod hotkey;
 pub mod iconcache;
 pub mod input;
 pub mod instance;
+pub mod media;
 pub mod registry;
 pub mod surface;
 pub mod taskbar;
 pub mod thumbnail;
 pub mod vblank;
+pub mod volume;
 pub mod wallpaper;
 
 pub use error::WinError;
