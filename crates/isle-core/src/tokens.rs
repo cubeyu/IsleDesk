@@ -363,6 +363,154 @@ pub const MAT_PIXEL: Material = Material {
     texture_alpha: 0.000,
 };
 
+// ---- 玻璃合成（isle-win32/src/glass.rs 消费）----
+pub mod glass {
+    /// 快照年龄上限（毫秒）：超过即过期，必须重采。
+    pub const SNAPSHOT_MAX_AGE_MS: u64 = 2000;
+    /// 两次重采之间的最小间隔（毫秒），防止事件风暴把 CPU 打满。
+    pub const SNAPSHOT_MIN_INTERVAL_MS: u64 = 250;
+    /// 采前隐藏窗口后等 DWM 合成一帧的时间，避免采到"正在消失"的自己。
+    pub const DWM_SETTLE_MS: u64 = 24;
+    /// 会触发重采的事件名（与 `glass::RefreshTrigger` 一一对应）。
+    pub const REFRESH_ON: [&str; 7] = [
+        "foreground",
+        "wallpaper",
+        "show",
+        "hide",
+        "move",
+        "display",
+        "dpi",
+    ];
+
+    /// 可分离高斯：sigma 以 DIP 计，实际像素 = sigma * dpi / 96。
+    #[derive(Clone, Copy, Debug)]
+    pub struct Blur {
+        pub sigma_dip: f32,
+        pub downsample: u32,
+        pub passes: u32,
+        pub edge_mode: &'static str,
+    }
+    pub const BLUR: Blur = Blur {
+        sigma_dip: 6.0,
+        downsample: 2,
+        passes: 3,
+        edge_mode: "extend",
+    };
+
+    /// 边缘折射：把边缘带内的采样点沿法线外推，做出"厚玻璃把背景推开"的错觉。
+    #[derive(Clone, Copy, Debug)]
+    pub struct Refraction {
+        pub band_dip: f32,
+        pub strength: f32,
+        pub samples: u32,
+        pub chromatic_dip: f32,
+        pub curve: &'static str,
+    }
+    pub const REFRACTION: Refraction = Refraction {
+        band_dip: 9.0,
+        strength: 0.95,
+        samples: 5,
+        chromatic_dip: 0.9,
+        curve: "smoothstep",
+    };
+
+    /// 上缘高光：macOS 液态玻璃靠这条 1px 线立住"实体感"。
+    #[derive(Clone, Copy, Debug)]
+    pub struct Highlight {
+        pub top_px: i32,
+        pub alpha: f32,
+        pub fade_ratio: f32,
+    }
+    pub const HIGHLIGHT: Highlight = Highlight {
+        top_px: 1,
+        alpha: 0.52,
+        fade_ratio: 0.10,
+    };
+
+    /// 内阴影：上缘压暗 + 下缘反光；缺了它面板会"浮在纸上"而不是"陷进玻璃"。
+    #[derive(Clone, Copy, Debug)]
+    pub struct InnerShadow {
+        pub top_alpha: f32,
+        pub bottom_alpha: f32,
+        pub spread_dip: f32,
+    }
+    pub const INNER_SHADOW: InnerShadow = InnerShadow {
+        top_alpha: 0.20,
+        bottom_alpha: 0.10,
+        spread_dip: 6.0,
+    };
+
+    /// 色调映射：对比 / 提亮 / gamma；深色实例再额外压暗。
+    #[derive(Clone, Copy, Debug)]
+    pub struct Tone {
+        pub contrast: f32,
+        pub lift: f32,
+        pub gamma: f32,
+        pub ink_darken: f32,
+    }
+    pub const TONE: Tone = Tone {
+        contrast: 1.05,
+        lift: 0.008,
+        gamma: 0.96,
+        ink_darken: 0.12,
+    };
+
+    /// 一套可切换候选（磨砂 / 折射边缘 / 全开）；倍数只作用于上面几组参数。
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Variant {
+        pub name: &'static str,
+        pub label: &'static str,
+        pub blur_mult: f32,
+        pub refraction_mult: f32,
+        pub highlight_mult: f32,
+        pub inner_mult: f32,
+    }
+    pub const VARIANTS: [Variant; 3] = [
+        Variant {
+            name: "frosted",
+            label: "磨砂（纯模糊，重霜）",
+            blur_mult: 1.80,
+            refraction_mult: 0.00,
+            highlight_mult: 0.45,
+            inner_mult: 0.45,
+        },
+        Variant {
+            name: "refract",
+            label: "折射边缘（锐利+强透镜）",
+            blur_mult: 0.70,
+            refraction_mult: 1.80,
+            highlight_mult: 0.80,
+            inner_mult: 0.90,
+        },
+        Variant {
+            name: "bloom",
+            label: "高光+内阴影全开",
+            blur_mult: 1.00,
+            refraction_mult: 1.00,
+            highlight_mult: 1.35,
+            inner_mult: 1.25,
+        },
+    ];
+    pub const DEFAULT_VARIANT: &str = "bloom";
+
+    /// 按名字取候选；未知名字返回 `None`。
+    pub fn variant(name: &str) -> Option<Variant> {
+        match name {
+            "frosted" => Some(VARIANTS[0]),
+            "refract" => Some(VARIANTS[1]),
+            "bloom" => Some(VARIANTS[2]),
+            _ => None,
+        }
+    }
+
+    /// 取候选，名字缺失/未知时退回 `DEFAULT_VARIANT`。
+    pub fn variant_or_default(name: Option<&str>) -> Variant {
+        name.and_then(variant)
+            .or_else(|| variant(DEFAULT_VARIANT))
+            .unwrap_or(VARIANTS[0])
+    }
+}
+
 // ---- 动效 ----
 pub mod motion {
     pub const PRESS_MS: i32 = 100;
@@ -478,5 +626,23 @@ mod tests {
         );
         let m = MaterialKind::LiquidGlass.material(true);
         assert!(m.fill.a < 0.5, "深色实例必须是墨色低透明度覆盖层");
+    }
+    #[test]
+    fn 玻璃候选齐全() {
+        assert_eq!(glass::VARIANTS.len(), 3, "A/B 至少要三套候选");
+        assert!(glass::variant("refract").is_some());
+        assert_eq!(
+            glass::variant_or_default(Some("并不存在")).name,
+            glass::DEFAULT_VARIANT
+        );
+        // 快照年龄上限是本轮的硬约束：必须 ≤ 2 s，否则又会"显示错层旧壁纸"
+        // 经 black_box 读常量：避免 clippy::assertions_on_constants 把常量断言判红（CI 是 -D warnings）
+        assert!(读(glass::SNAPSHOT_MAX_AGE_MS) <= 2000);
+        assert!(读(glass::BLUR.passes) >= 2, "单遍盒式模糊不够，会露出方块");
+    }
+
+    /// 透一层 `black_box` 读常量，让断言条件在编译期不可折叠。
+    fn 读<T>(v: T) -> T {
+        std::hint::black_box(v)
     }
 }

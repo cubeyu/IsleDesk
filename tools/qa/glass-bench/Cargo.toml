@@ -1,0 +1,23 @@
+[package]
+name = "glass-bench"
+description = "玻璃合成 A/B 验台：把 isle_core::glass 的产物直接铺到真桌面上一块分层窗口里，供像素级对照与截图取证"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# 独立工作区：本 crate 只给本机验收用，不参与 isled 的发布产物，也不进 CI 灰名单。
+[workspace]
+
+[dependencies]
+isle-core = { path = "../../../crates/isle-core" }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { path = "../../../crates/isle-win32" }
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

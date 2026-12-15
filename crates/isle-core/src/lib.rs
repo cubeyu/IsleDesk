@@ -7,7 +7,9 @@
 
 pub mod config;
 pub mod dock;
+pub mod glass;
 pub mod hotkey;
+pub mod input;
 pub mod paths;
 pub mod preview;
 pub mod surface;
