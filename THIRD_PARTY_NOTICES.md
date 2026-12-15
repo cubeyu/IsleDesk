@@ -19,6 +19,9 @@
 | `bins/isled/src/preview.rs` | 同上 + `apps/dock/src/multi_window_view.rs` | Dock 图标悬停预览窗的定位 / 尺寸 / 收起时序思路 |
 | `crates/isle-core/src/genie.rs` | `crates/muelle-core/src/genie.rs` | Genie 最小化形变的纯数学模型与单测 |
 | `crates/isle-win32/src/genie_anim.rs` | `spikes/src/bin/spike_genie.rs`、`apps/dock/src/flight.rs` | 按带切分绘制形变、逐帧呈现的做法 |
+| `crates/isle-core/src/dock.rs`（`elastic::Band`） | `crates/muelle-core/src/magnify.rs` | 鱼眼弹性带的拉伸中心、峰值倍率与影响半径闭式解；算法搬入本仓库重写，常量对齐 `tokens::size::DOCK_MAGNIFY_MAX_SCALE / DOCK_MAGNIFY_RANGE` |
+| `bins/isled-shell/src/scene.rs`（访达窗 / 图标网格） | `crates/muelle-shell/src/launcher.rs`、`files.rs`、`folder.rs`、`icon_cache.rs`、`imagery.rs` | 文件浏览器的左栏分区、图标网格与图标缓存思路；**未移植**配置 / 搜索 / 真实文件枚举，网格为 SDF 静态占位 |
+| `bins/isled-shell/src/scene.rs`（天气卡） | `crates/muelle-weather/src/model.rs`、`met.rs`、`client.rs` | 天气卡片的字段口径（当前天气 / 体感 / 风速）；**未接**网络客户端，本 spike 为静态假数据 |
 
 ### 移植原则
 
@@ -30,6 +33,35 @@
 
 - MyDockFinder：闭源，**不参考、不反编译、不复制**；
 - Seelen UI：AGPL-3.0，**一行都不引入**（会把整个仓库传染成 AGPL），只在架构讨论里做思路对照。
+
+---
+
+## e1roy/stage-manager-for-windows
+
+- 仓库：https://github.com/e1roy/stage-manager-for-windows
+- 许可证：MIT
+- 版权：Copyright (c) 2026 Renkai
+- 语言：上游为 Go，**不编译进本仓库**；只读取分组 / 排布 / 让位曲线算法，用 Rust 重写。
+
+### 参考清单
+
+| IsleDesk 目标位置 | 上游来源 | 说明 |
+|---|---|---|
+| `bins/isled-shell/src/scene.rs`（台前调度侧栏卡片排布） | `stage_mgr_go/internal/app/layout.go`、`lineup.go`、`flights.go`、`corner.go` | 侧栏卡片尺寸 / 间距 / 当前舞台高亮与分组让位思路；卡片缩略图本轮为渐变占位，算法本身未落地为可交互舞台 |
+
+---
+
+## Renly1994/xiaotang-daozai（岛仔）
+
+- 仓库：https://github.com/Renly1994/xiaotang-daozai
+- 许可证：MIT
+- 移植文件：`crates/isle-core/src/island.rs`
+
+### 参考清单
+
+| IsleDesk 目标文件 | 上游来源 | 说明 |
+|---|---|---|
+| `crates/isle-core/src/island.rs` | `src/app.rs`、`src/anim.rs`、`src/model.rs` | 灵动岛收 / 放两态状态机、收放进度 0..1、内容槽与尺寸插值；收放延迟 / 微胀系数 / 弹簧刚度等常量逐条在文件头注释标注上游文件与原值。本 spike 的壳层只渲染静态两态，未接弹簧实时动画 |
 
 ---
 

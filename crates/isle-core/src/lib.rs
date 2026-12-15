@@ -13,6 +13,8 @@ pub mod hotkey;
 pub mod input;
 pub mod island;
 pub mod paths;
+pub mod paint;
+pub mod png;
 pub mod preview;
 pub mod surface;
 /// 任务栏接管账本与守护心跳（纯逻辑，无 Win32）。

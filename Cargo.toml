@@ -9,6 +9,7 @@ members = [
     "bins/isled",
     "bins/isled-genie-demo",
     "bins/isled-guard",
+    "bins/isled-shell",
 ]
 
 [workspace.package]
