@@ -16,6 +16,8 @@
 //!      composition HWND can access-violate inside `dwmcore.dll`. Windows 11
 //!      re-enables through `DWMWA_USE_HOSTBACKDROPBRUSH` instead.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::{env, time::Instant};
 
 use windows_numerics::{Vector2, Vector3};
