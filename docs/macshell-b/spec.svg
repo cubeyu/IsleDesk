@@ -1,0 +1,221 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1440" viewBox="0 0 2560 1440" font-family="Noto Sans CJK SC, Noto Sans, sans-serif">
+  <!-- 方案 B · Muelle + 岛仔 组合 · 2560x1440 @DPI144 (1 DIP = 1.5 px)
+       顶栏 36DIP=54px 一整条 | Dock 64DIP=96px + 闭式解放大（中心 135，邻居 113/100）
+       岛 展开 320x48DIP=480x72px | 台前调度扇形 4 张 | 右侧组件 330x200 -->
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#dfe9f6"/><stop offset="0.45" stop-color="#c2d6ee"/><stop offset="1" stop-color="#a7c0e3"/>
+    </linearGradient>
+    <linearGradient id="rib1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3d8bff"/><stop offset="1" stop-color="#0b3fbe"/></linearGradient>
+    <linearGradient id="rib2" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f6fff"/><stop offset="1" stop-color="#062a86"/></linearGradient>
+    <linearGradient id="glassLight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#f2f6fc" stop-opacity="0.52"/>
+    </linearGradient>
+    <linearGradient id="keenedge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.25"/><stop offset="1" stop-color="#ffe2c2" stop-opacity="0.55"/>
+    </linearGradient>
+    <filter id="blurXl" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="34"/></filter>
+    <filter id="blurMd" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
+    <filter id="drop" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#0a1730" flood-opacity="0.30"/></filter>
+    <filter id="dropSm" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0a1730" flood-opacity="0.24"/></filter>
+    <linearGradient id="i1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7fb2ff"/><stop offset="1" stop-color="#2f63dc"/></linearGradient>
+    <linearGradient id="i2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9d8bff"/><stop offset="1" stop-color="#5c3ade"/></linearGradient>
+    <linearGradient id="i3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#66d8cd"/><stop offset="1" stop-color="#1f9d96"/></linearGradient>
+    <linearGradient id="i4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc08a"/><stop offset="1" stop-color="#ef7a39"/></linearGradient>
+    <linearGradient id="i5" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff96ad"/><stop offset="1" stop-color="#df456e"/></linearGradient>
+    <linearGradient id="i6" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#aab8ca"/><stop offset="1" stop-color="#6c7b91"/></linearGradient>
+    <linearGradient id="i7" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ee694"/><stop offset="1" stop-color="#26a34f"/></linearGradient>
+    <linearGradient id="i8" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f0c489"/><stop offset="1" stop-color="#c9903f"/></linearGradient>
+  </defs>
+
+  <!-- 壁纸 -->
+  <rect width="2560" height="1440" fill="url(#wall)"/>
+  <g filter="url(#blurXl)" opacity="0.95">
+    <path d="M980 -120 C1240 260 980 560 1180 860 C1330 1080 1180 1330 1080 1560 L1620 1560 C1700 1240 1580 900 1740 620 C1880 380 1720 120 1660 -120 Z" fill="url(#rib1)"/>
+    <path d="M1240 -120 C1520 220 1300 520 1520 760 C1700 960 1560 1260 1480 1560 L1980 1560 C2080 1180 1900 900 2080 600 C2200 400 2080 120 2040 -120 Z" fill="url(#rib2)" opacity="0.9"/>
+    <path d="M1760 140 C2060 320 1820 620 2060 820 C2250 980 2140 1200 2100 1440 L2560 1440 L2560 60 Z" fill="#0a2e7d" opacity="0.55"/>
+  </g>
+  <g filter="url(#blurMd)" opacity="0.5">
+    <path d="M700 240 C980 180 1120 360 1000 520 C880 680 640 620 620 460 C610 350 640 270 700 240 Z" fill="#ffffff" opacity="0.55"/>
+  </g>
+
+  <!-- 顶栏 · 一整条浅色玻璃 -->
+  <g filter="url(#dropSm)">
+    <rect x="12" y="12" width="2536" height="54" rx="27" fill="url(#glassLight)"/>
+    <rect x="12.75" y="12.75" width="2534.5" height="52.5" rx="26.25" fill="none" stroke="url(#keenedge)" stroke-width="1.5"/>
+  </g>
+  <circle cx="52" cy="39" r="15" fill="#1b2430"/>
+  <path d="M52 30 c6 0 8 6 4 9 c-2 2 -6 2 -8 0 c-4 -3 -2 -9 4 -9 z" fill="#ffffff" opacity="0.92"/>
+  <g font-size="16" fill="#1b2430">
+    <text x="88" y="44" font-weight="600">访达</text>
+    <text x="140" y="44" fill-opacity="0.78">文件</text>
+    <text x="192" y="44" fill-opacity="0.78">编辑</text>
+    <text x="244" y="44" fill-opacity="0.78">显示</text>
+    <text x="296" y="44" fill-opacity="0.78">前往</text>
+    <text x="348" y="44" fill-opacity="0.78">窗口</text>
+    <text x="400" y="44" fill-opacity="0.78">帮助</text>
+  </g>
+  <!-- 右侧托盘 -->
+  <g>
+    <path d="M2216 40 a13 13 0 0 1 26 0 z" fill="#1b2430" fill-opacity="0.85"/>
+    <circle cx="2229" cy="44" r="2.6" fill="#1b2430" fill-opacity="0.85"/>
+    <path d="M2272 34 l6 -12 6 12 h-4 l-2 -4 -2 4 z" fill="#1b2430" fill-opacity="0.85"/>
+    <rect x="2308" y="31" width="16" height="14" rx="3" fill="none" stroke="#1b2430" stroke-opacity="0.8" stroke-width="2"/>
+    <rect x="2326" y="35" width="3" height="6" rx="1.5" fill="#1b2430" fill-opacity="0.8"/>
+    
+    <text x="2444" y="44" font-size="14" fill="#1b2430" fill-opacity="0.80" text-anchor="end">周三 12月16日</text>
+    <text x="2532" y="44" font-size="15" font-weight="600" fill="#1b2430" text-anchor="end">12:48</text>
+  </g>
+
+  <!-- 灵动岛 · 展开态 320x48 DIP = 480x72 -->
+  <g filter="url(#drop)">
+    <rect x="1040" y="8" width="480" height="72" rx="36" fill="#04060a"/>
+    <rect x="1041" y="9" width="478" height="70" rx="35" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+  </g>
+  <rect x="1056" y="16" width="56" height="56" rx="14" fill="url(#i5)"/>
+  <g fill="#ffffff" opacity="0.85">
+    <rect x="1074" y="34" width="4" height="12" rx="2"/><rect x="1082" y="28" width="4" height="24" rx="2"/>
+    <rect x="1090" y="38" width="4" height="10" rx="2"/>
+  </g>
+  <text x="1126" y="40" font-size="15" fill="#ffffff">夜航西飞</text>
+  <text x="1126" y="60" font-size="12" fill="#ffffff" fill-opacity="0.55">Cici Radio · 岛屿电台</text>
+  <g fill="#f2c48a">
+    <rect x="1300" y="36" width="4" height="10" rx="2"/><rect x="1310" y="28" width="4" height="22" rx="2"/>
+    <rect x="1320" y="24" width="4" height="30" rx="2"/><rect x="1330" y="32" width="4" height="16" rx="2"/>
+    <rect x="1340" y="38" width="4" height="8" rx="2"/><rect x="1350" y="26" width="4" height="26" rx="2"/>
+    <rect x="1360" y="34" width="4" height="14" rx="2"/><rect x="1370" y="40" width="4" height="6" rx="2"/>
+  </g>
+  <circle cx="1478" cy="44" r="14" fill="#ffffff" fill-opacity="0.12"/>
+  <path d="M1474 37 l11 7 -11 7 z" fill="#ffffff" opacity="0.9"/>
+  <rect x="1040" y="76" width="480" height="4" rx="2" fill="#ffffff" fill-opacity="0.12"/>
+  <rect x="1040" y="76" width="188" height="4" rx="2" fill="#f2c48a" fill-opacity="0.85"/>
+
+  <!-- 台前调度 · 左侧竖列（当前组高亮） -->
+  <text x="52" y="352" font-size="14" fill="#1b2430" fill-opacity="0.60" letter-spacing="1">台前调度 · 4 窗</text>
+  <!-- 当前窗（Finder） -->
+  <g filter="url(#drop)">
+    <rect x="52" y="376" width="312" height="196" rx="14" fill="#f8fafd"/>
+    <rect x="52" y="376" width="312" height="28" rx="14" fill="#e9eef6"/>
+    <circle cx="70" cy="390" r="4" fill="#ff6058"/><circle cx="84" cy="390" r="4" fill="#ffbd2e"/><circle cx="98" cy="390" r="4" fill="#28c840"/>
+    <text x="116" y="395" font-size="11" fill="#5a6b82">Finder — IsleDesk</text>
+    <g fill="#c9d6e8"><rect x="70" y="418" width="44" height="44" rx="7"/><rect x="122" y="418" width="44" height="44" rx="7"/><rect x="174" y="418" width="44" height="44" rx="7"/></g>
+    <g fill="#dbe5f2"><rect x="70" y="470" width="44" height="44" rx="7"/><rect x="122" y="470" width="44" height="44" rx="7"/></g>
+    <rect x="230" y="418" width="112" height="96" rx="8" fill="#eef2f8"/>
+  </g>
+  <rect x="48" y="372" width="320" height="204" rx="16" fill="none" stroke="#f2c48a" stroke-opacity="0.95" stroke-width="3"/>
+  <!-- Safari -->
+  <g filter="url(#dropSm)">
+    <rect x="40" y="586" width="300" height="190" rx="14" fill="#ffffff" fill-opacity="0.94"/>
+    <rect x="40" y="586" width="300" height="28" rx="14" fill="#e9eef6"/>
+    <circle cx="58" cy="600" r="4" fill="#ff6058"/><circle cx="72" cy="600" r="4" fill="#ffbd2e"/><circle cx="86" cy="600" r="4" fill="#28c840"/>
+    <text x="104" y="605" font-size="11" fill="#5a6b82">Safari</text>
+    <rect x="58" y="628" width="190" height="10" rx="5" fill="#dbe4f0"/>
+    <rect x="58" y="648" width="264" height="7" rx="3.5" fill="#e6ecf5"/>
+    <rect x="58" y="662" width="230" height="7" rx="3.5" fill="#e6ecf5"/>
+    <rect x="58" y="686" width="122" height="70" rx="8" fill="#cfe0f7"/>
+    <rect x="192" y="686" width="130" height="70" rx="8" fill="#e3ebf7"/>
+  </g>
+  <!-- Terminal -->
+  <g filter="url(#dropSm)">
+    <rect x="40" y="792" width="300" height="190" rx="14" fill="#20262f"/>
+    <rect x="40" y="792" width="300" height="28" rx="14" fill="#2b333f"/>
+    <text x="58" y="811" font-size="11" fill="#9aa7b8">Terminal — isled</text>
+    <g font-family="monospace" font-size="11" fill="#5fd3c8">
+      <text x="58" y="842">$ isled --glass test</text>
+      <text x="58" y="862" fill="#8b98a9">glass dcomp Δ=+198.00</text>
+      <text x="58" y="882" fill="#8b98a9">cpu idle 0.00%  ws 13.7MB</text>
+      <text x="58" y="902" fill="#f2c48a">taskbar hidden (SW_HIDE)</text>
+      <text x="58" y="922" fill="#8b98a9">island 480x72 @(1040,8)</text>
+      <text x="58" y="942" fill="#8b98a9">dock 972x96 @(794,1314)</text>
+    </g>
+  </g>
+
+  <!-- 右侧组件 · 天气 -->
+  <g filter="url(#drop)">
+    <rect x="2140" y="330" width="340" height="200" rx="28" fill="url(#glassLight)"/>
+    <rect x="2140.75" y="330.75" width="338.5" height="198.5" rx="27.25" fill="none" stroke="url(#keenedge)" stroke-width="1.5"/>
+  </g>
+  <text x="2172" y="404" font-size="58" font-weight="700" fill="#1b2430">22°</text>
+  <text x="2172" y="436" font-size="15" fill="#1b2430" fill-opacity="0.7">晴 · 朔州</text>
+  <text x="2172" y="462" font-size="13" fill="#1b2430" fill-opacity="0.5">最高 26° 最低 11° · 空气 良</text>
+  <g font-size="12" fill="#1b2430" fill-opacity="0.6" text-anchor="middle">
+    <text x="2200" y="500">14时</text><text x="2262" y="500">16时</text><text x="2324" y="500">18时</text><text x="2386" y="500">20时</text><text x="2448" y="500">22时</text>
+  </g>
+  <g fill="#f2c48a">
+    <rect x="2192" y="480" width="16" height="10" rx="5"/><rect x="2254" y="480" width="16" height="8" rx="4"/>
+    <rect x="2316" y="480" width="16" height="6" rx="3"/><rect x="2378" y="480" width="16" height="6" rx="3"/>
+    <rect x="2440" y="480" width="16" height="4" rx="2"/>
+  </g>
+
+  <!-- 右侧组件 · 今日日程 -->
+  <g filter="url(#drop)">
+    <rect x="2140" y="558" width="340" height="200" rx="28" fill="url(#glassLight)"/>
+    <rect x="2140.75" y="558.75" width="338.5" height="198.5" rx="27.25" fill="none" stroke="url(#keenedge)" stroke-width="1.5"/>
+  </g>
+  <text x="2172" y="596" font-size="16" font-weight="600" fill="#1b2430">今天</text>
+  <g>
+    <rect x="2172" y="612" width="4" height="40" rx="2" fill="#f2c48a"/>
+    <text x="2192" y="628" font-size="14" fill="#1b2430">设计评审 · 岛与 Dock 对齐</text>
+    <text x="2192" y="648" font-size="12" fill="#1b2430" fill-opacity="0.55">14:00 – 15:00 · 线上</text>
+    <rect x="2172" y="670" width="4" height="40" rx="2" fill="#7fb2ff"/>
+    <text x="2192" y="686" font-size="14" fill="#1b2430">打包 v0.0.5</text>
+    <text x="2192" y="706" font-size="12" fill="#1b2430" fill-opacity="0.55">16:30 · 本机</text>
+  </g>
+
+  <!-- 窗口预览（悬停第 4 枚图标弹出） -->
+  <g filter="url(#drop)">
+    <rect x="1082" y="966" width="300" height="212" rx="18" fill="#f7faff" fill-opacity="0.96"/>
+    <rect x="1082" y="966" width="300" height="34" rx="18" fill="#e9eef6"/>
+    <circle cx="1102" cy="983" r="4.5" fill="#ff6058"/><circle cx="1118" cy="983" r="4.5" fill="#ffbd2e"/><circle cx="1134" cy="983" r="4.5" fill="#28c840"/>
+    <text x="1154" y="988" font-size="12" fill="#5a6b82">Safari — cubeyu.github.io</text>
+    <rect x="1102" y="1018" width="180" height="12" rx="6" fill="#dbe4f0"/>
+    <rect x="1102" y="1042" width="260" height="8" rx="4" fill="#e6ecf5"/>
+    <rect x="1102" y="1060" width="230" height="8" rx="4" fill="#e6ecf5"/>
+    <rect x="1102" y="1090" width="118" height="66" rx="10" fill="#cfe0f7"/>
+    <rect x="1232" y="1090" width="118" height="66" rx="10" fill="#e3ebf7"/>
+  </g>
+  <!-- 预览指向 dock 的连片 -->
+  <path d="M1232 1178 l14 22 h-28 z" fill="#f7faff" fill-opacity="0.96"/>
+
+  <!-- Dock（闭式解放大：中心 135，邻居 113/100，底部对齐） -->
+  <g filter="url(#drop)">
+    <rect x="794" y="1314" width="972" height="96" rx="24" fill="url(#glassLight)"/>
+    <rect x="794.75" y="1314.75" width="970.5" height="94.5" rx="23.25" fill="none" stroke="url(#keenedge)" stroke-width="1.5"/>
+  </g>
+  <!-- 1 -->
+  <rect x="812" y="1317" width="90" height="90" rx="22" fill="url(#i1)"/>
+  <path d="M841 1352 l26 10 -26 10 z" fill="#ffffff" opacity="0.92"/>
+  <!-- 2 (100) -->
+  <rect x="917" y="1307" width="100" height="100" rx="24" fill="url(#i2)"/>
+  <rect x="941" y="1333" width="52" height="48" rx="9" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="3"/>
+  <!-- 3 (113) -->
+  <rect x="1032" y="1294" width="113" height="113" rx="27" fill="url(#i3)"/>
+  <circle cx="1088" cy="1350" r="27" fill="none" stroke="#ffffff" stroke-opacity="0.86" stroke-width="3.5"/>
+  <circle cx="1088" cy="1350" r="11" fill="#ffffff" fill-opacity="0.86"/>
+  <!-- 4 悬停 (135, 抬升 12) -->
+  <rect x="1160" y="1268" width="135" height="135" rx="32" fill="url(#i4)"/>
+  <rect x="1188" y="1300" width="79" height="66" rx="9" fill="#ffffff" fill-opacity="0.92"/>
+  <rect x="1200" y="1314" width="54" height="6" rx="3" fill="#ef7a39"/>
+  <rect x="1200" y="1330" width="40" height="6" rx="3" fill="#ef7a39" opacity="0.6"/>
+  <rect x="1200" y="1346" width="48" height="6" rx="3" fill="#ef7a39" opacity="0.35"/>
+  <!-- 5 (113) -->
+  <rect x="1310" y="1294" width="113" height="113" rx="27" fill="url(#i7)"/>
+  <path d="M1346 1352 c0 -14 22 -14 22 0 c0 12 -22 16 -22 26 c0 -10 -8 -14 -8 -22 c0 -7 8 -11 8 -4" fill="none" stroke="#ffffff" stroke-width="3.5"/>
+  <!-- 6 (100) -->
+  <rect x="1438" y="1307" width="100" height="100" rx="24" fill="url(#i6)"/>
+  <path d="M1466 1332 h44 v38 h-44 z M1466 1343 h44" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="3"/>
+  <!-- 7 -->
+  <rect x="1553" y="1317" width="90" height="90" rx="22" fill="url(#i8)"/>
+  <g fill="#ffffff" opacity="0.9">
+    <rect x="1576" y="1341" width="44" height="30" rx="4" fill="none" stroke="#ffffff" stroke-width="3"/>
+    <circle cx="1598" cy="1356" r="5"/>
+  </g>
+  <!-- 8 -->
+  <rect x="1658" y="1317" width="90" height="90" rx="22" fill="#ffffff" fill-opacity="0.14"/>
+  <rect x="1659" y="1318" width="88" height="88" rx="21" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5"/>
+  <!-- 运行点 -->
+  <g fill="#1b2430" fill-opacity="0.45">
+    <circle cx="857" cy="1397" r="3"/><circle cx="967" cy="1397" r="3"/><circle cx="1088" cy="1397" r="3"/><circle cx="1227" cy="1397" r="3"/><circle cx="1366" cy="1397" r="3"/>
+  </g>
+</svg>

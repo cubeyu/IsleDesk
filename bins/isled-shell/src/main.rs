@@ -10,6 +10,7 @@
 //! 台前调度 / 小组件 / 访达窗）→ `text`（GDI 覆盖率光栅）→ `png`（手写编码）。
 
 mod icons;
+mod layout;
 mod pose;
 mod scene;
 mod text;

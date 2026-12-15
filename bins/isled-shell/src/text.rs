@@ -195,8 +195,10 @@ mod imp {
                     if cov <= 0.003 {
                         continue;
                     }
+                    // SVG 的 y 是基线；GDI 给的是字格顶边，按 0.78em 抬回基线。
+                    let ascent = (size_px as f32 * 0.78).round() as i32;
                     let dx = origin_x + gx - pad;
-                    let dy = y + gy - pad;
+                    let dy = y - ascent + gy - pad;
                     if dx < 0 || dy < 0 || dx >= w || dy >= h {
                         continue;
                     }

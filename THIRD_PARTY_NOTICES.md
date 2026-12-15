@@ -20,8 +20,8 @@
 | `crates/isle-core/src/genie.rs` | `crates/muelle-core/src/genie.rs` | Genie 最小化形变的纯数学模型与单测 |
 | `crates/isle-win32/src/genie_anim.rs` | `spikes/src/bin/spike_genie.rs`、`apps/dock/src/flight.rs` | 按带切分绘制形变、逐帧呈现的做法 |
 | `crates/isle-core/src/dock.rs`（`elastic::Band`） | `crates/muelle-core/src/magnify.rs` | 鱼眼弹性带的拉伸中心、峰值倍率与影响半径闭式解；算法搬入本仓库重写，常量对齐 `tokens::size::DOCK_MAGNIFY_MAX_SCALE / DOCK_MAGNIFY_RANGE` |
-| `bins/isled-shell/src/scene.rs`（访达窗 / 图标网格） | `crates/muelle-shell/src/launcher.rs`、`files.rs`、`folder.rs`、`icon_cache.rs`、`imagery.rs` | 文件浏览器的左栏分区、图标网格与图标缓存思路；**未移植**配置 / 搜索 / 真实文件枚举，网格为 SDF 静态占位 |
-| `bins/isled-shell/src/scene.rs`（天气卡） | `crates/muelle-weather/src/model.rs`、`met.rs`、`client.rs` | 天气卡片的字段口径（当前天气 / 体感 / 风速）；**未接**网络客户端，本 spike 为静态假数据 |
+| `bins/isled-shell/src/scene.rs`（Dock 字形 / 舞台卡示意块） | `crates/muelle-shell/src/launcher.rs`、`files.rs`、`folder.rs`、`icon_cache.rs`、`imagery.rs` | 应用图标与窗口缩略图的排布思路；本轮几何 / 配色以 `docs/macshell-b/spec.svg` 为准，网格与卡片均为 SDF / 灰条静态占位，**未移植**配置 / 搜索 / 真实文件枚举，未读真实 `.ico` |
+| `bins/isled-shell/src/scene.rs`（天气卡） | `crates/muelle-weather/src/model.rs`、`met.rs`、`client.rs` | 天气卡片的字段口径（当前温度 / 高低温 / 时段）；**未接**网络客户端，本 spike 为静态假数据 |
 
 ### 移植原则
 

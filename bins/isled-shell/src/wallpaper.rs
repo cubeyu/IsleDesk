@@ -1,8 +1,7 @@
-//! 数学绘制的 Sonoma 深色壁纸 + 自己的背景模糊（不依赖 DComp 背景刷）。
+//! 浅色 Win11 蓝飘带壁纸（对照 `spec.svg` 的 `wall` / `rib1` / `rib2` 定义）。
 //!
-//! 路线（见 spike 记录：DComp 背景刷在 GDI 截图里会全黑）：壁纸整屏画成不透明
-//! BGRA，再在内存里做三遍可分离盒式模糊，玻璃面板采样这张模糊图，截圆角 SDF。
-//! 这样离屏 PNG 与分层窗口走的是同一张底图，截出来的玻璃才成立。
+//! 路线不变：壁纸整屏画成不透明 BGRA，内存里三遍盒式模糊出一张副本，
+//! 玻璃面板采样这张模糊图；不依赖 DComp 背景刷，离屏 PNG 与分层窗口同底图。
 
 use isle_core::paint::box_blur;
 
@@ -16,28 +15,25 @@ fn lerp(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
     )
 }
 
-/// 壁纸竖向渐变锚点：深蓝 → 紫 → 暖橙地平线 → 回收到暗紫。
-const STOPS: [(f32, (u8, u8, u8)); 5] = [
-    (0.00, (21, 29, 61)),
-    (0.40, (43, 40, 96)),
-    (0.68, (74, 47, 94)),
-    (0.86, (138, 74, 82)),
-    (1.00, (36, 26, 46)),
-];
-
-fn gradient(t: f32) -> (u8, u8, u8) {
+/// 三锚点对角渐变：`#dfe9f6 → #c2d6ee → #a7c0e3`。
+fn base(t: f32) -> (u8, u8, u8) {
     let t = t.clamp(0.0, 1.0);
-    let mut i = 0;
-    while i < STOPS.len() - 2 && t > STOPS[i + 1].0 {
-        i += 1;
+    if t < 0.45 {
+        lerp((223, 233, 246), (194, 214, 238), t / 0.45)
+    } else {
+        lerp((194, 214, 238), (167, 192, 227), (t - 0.45) / 0.55)
     }
-    let (t0, c0) = STOPS[i];
-    let (t1, c1) = STOPS[i + 1];
-    let k = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
-    lerp(c0, c1, k)
 }
 
-/// 轻噪点：确定性 LCG，避免每帧出图都跳变。
+/// 竖向柔边飘带掩码：中心 x 随高度轻微漂移，左右各 `hw` 内软过渡。
+fn ribbon_mask(x: f32, y: f32, h: f32, cx: f32, drift: f32, hw: f32) -> f32 {
+    let cy = cx + drift * (y / h - 0.5);
+    let d = (x - cy).abs();
+    let edge = hw * 0.45;
+    (1.0 - ((d - hw + edge) / edge).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+}
+
+/// 确定性 LCG 轻噪点（±2/255）。
 fn noise(x: usize, y: usize) -> f32 {
     let mut n = (x as u64).wrapping_mul(374_761_393) ^ (y as u64).wrapping_mul(668_265_263);
     n = n.wrapping_mul(636_413_623).wrapping_add(144_269_504_089);
@@ -47,42 +43,57 @@ fn noise(x: usize, y: usize) -> f32 {
 /// 生成不透明壁纸与三遍模糊后的副本。返回 `(壁纸, 模糊壁纸)`，都是 BGRA。
 pub fn build(w: usize, h: usize) -> (Vec<u32>, Vec<u32>) {
     let mut wall = vec![0xFF_FF_FF_FFu32; w * h];
-    let cx = w as f32 * 0.5;
-    let horizon = h as f32 * 0.86;
+    let wf = w as f32;
+    let hf = h as f32;
 
     for y in 0..h {
-        let t = y as f32 / h as f32;
-        let base = gradient(t);
+        let v = y as f32 / hf;
         for x in 0..w {
-            // 地平线暖光：径向衰减的橙色光晕。
-            let dx = (x as f32 - cx) / (w as f32 * 0.55);
-            let dy = (y as f32 - horizon) / (h as f32 * 0.22);
-            let glow = (- (dx * dx + dy * dy)).exp();
-            let warm = (232.0, 145.0, 90.0);
-            let r = (base.0 as f32 + (warm.0 - base.0 as f32) * glow * 0.35)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let g = (base.1 as f32 + (warm.1 - base.1 as f32) * glow * 0.30)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let b = (base.2 as f32 + (warm.2 - base.2 as f32) * glow * 0.22)
-                .round()
-                .clamp(0.0, 255.0) as u8;
+            let u = x as f32 / wf;
+            let mut c = base((u + v) * 0.5);
 
-            let n = noise(x, y) * 3.0;
-            let r = (r as f32 + n).clamp(0.0, 255.0) as u8;
-            let g = (g as f32 + n).clamp(0.0, 255.0) as u8;
-            let b = (b as f32 + n).clamp(0.0, 255.0) as u8;
+            // rib1：#3d8bff → #0b3fbe，主蓝飘带。
+            let m1 = ribbon_mask(x as f32, v, hf, wf * 0.55, -100.0, wf * 0.24);
+            let rib1 = lerp((61, 139, 255), (11, 63, 190), v);
+            c = blend(c, rib1, m1 * 0.72);
 
-            // BGRA，不透明。
+            // rib2：#1f6fff → #062a86，右侧叠一条。
+            let m2 = ribbon_mask(x as f32, v, hf, wf * 0.71, 140.0, wf * 0.20);
+            let rib2 = lerp((31, 111, 255), (6, 42, 134), v);
+            c = blend(c, rib2, m2 * 0.55);
+
+            // 右下角深蓝压角 #0a2e7d。
+            let corner = ((u - 0.72).max(0.0) * (v - 0.35).max(0.0) * 3.0).clamp(0.0, 1.0);
+            c = blend(c, (10, 46, 125), corner * 0.40);
+
+            // 左上白色柔斑。
+            let bx = (x as f32 - wf * 0.27) / (wf * 0.18);
+            let by = (y as f32 - hf * 0.30) / (hf * 0.22);
+            let blob = (- (bx * bx + by * by)).exp() * 0.55;
+            c = blend(c, (255, 255, 255), blob);
+
+            let n = noise(x, y) * 2.0;
+            let r = (c.0 as f32 + n).clamp(0.0, 255.0) as u8;
+            let g = (c.1 as f32 + n).clamp(0.0, 255.0) as u8;
+            let b = (c.2 as f32 + n).clamp(0.0, 255.0) as u8;
+
             wall[y * w + x] = 0xFF << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
         }
     }
 
-    // 三遍盒式模糊：单遍半径 8 ≈ 高斯 σ≈8，三遍叠加得到软而不脏的背景模糊。
+    // 三遍盒式模糊：近似 SVG 的 Gaussian blur 34/22，软而不脏。
     let mut blurred = wall.clone();
     for _ in 0..3 {
-        blurred = box_blur(&blurred, w, h, 8);
+        blurred = box_blur(&blurred, w, h, 14);
     }
     (wall, blurred)
+}
+
+fn blend(dst: (u8, u8, u8), src: (u8, u8, u8), k: f32) -> (u8, u8, u8) {
+    let k = k.clamp(0.0, 1.0);
+    (
+        (dst.0 as f32 + (src.0 as f32 - dst.0 as f32) * k).round() as u8,
+        (dst.1 as f32 + (src.1 as f32 - dst.1 as f32) * k).round() as u8,
+        (dst.2 as f32 + (src.2 as f32 - dst.2 as f32) * k).round() as u8,
+    )
 }

@@ -317,7 +317,12 @@ impl<'a> Canvas<'a> {
                 let w0 = ((bx - px) * (cy - py) - (cx - px) * (by - py)) / area;
                 let w1 = ((cx - px) * (ay - py) - (ax - px) * (cy - py)) / area;
                 let w2 = 1.0 - w0 - w1;
-                let cov = (w0.min(w1).min(w2) * 3.0).clamp(0.0, 1.0);
+                // 重心坐标全正即在三角形内；内侧 1px 用重心余量做边缘抗锯齿。
+                let cov = if w0 > 0.0 && w1 > 0.0 && w2 > 0.0 {
+                    (w0.min(w1).min(w2) * 18.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 if cov > 0.002 {
                     self.blend(x, y, c.fade(cov));
                 }

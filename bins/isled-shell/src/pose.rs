@@ -30,5 +30,6 @@ impl Pose {
     }
 
     /// Dock 悬停格下标（`dock-hover` 姿态用，第 4 个图标，0 基 = 3）。
+    #[allow(dead_code)]
     pub const HOVER_INDEX: usize = 3;
 }
