@@ -816,7 +816,15 @@ impl Palette {
 
 fn paint_plate(canvas: &mut Canvas, plate: Rect, radius: i32, pal: &Palette, margin: i32) {
     canvas.soft_shadow(plate, radius, margin, pal.shadow);
-    canvas.round_rect_band(plate, radius, pal.fill_top, pal.fill_bottom);
+    // 完全遮蔽：`UpdateLayeredWindow` 提交的像素不会被合成器模糊，token 里那点
+    // 玻璃透明度只会让桌面文字"漏"上来（实测 0.95 仍能看到下面的正文）。色相、
+    // 渐变、rim、柔光全部照用 token，靠这几层表达材质，不靠透光。
+    canvas.round_rect_band(
+        plate,
+        radius,
+        pal.fill_top.at_least(1.0),
+        pal.fill_bottom.at_least(1.0),
+    );
     canvas.stroke_round_rect(plate, radius, 1, pal.border);
     // 顶部 1 px rim：玻璃"有厚度"的第一信号（§6.8.1）。
     let rim = Rect::new(plate.x + radius / 2, plate.y + 1, plate.w - radius, 1);
@@ -946,33 +954,56 @@ fn paint_capsule(
     let text_w = (inner.right() - text_x).max(0);
     match primary {
         Some(item) => {
-            draw_text(
-                canvas,
-                mask,
-                fonts,
-                Rect::new(text_x, cy, text_w, cover / 2),
-                &item.title,
-                dip(13, dpi),
-                W_STRONG,
-                pal.text_1,
-                false,
-            );
             let detail = if item.detail.is_empty() {
                 item.kind.label().to_string()
             } else {
                 item.detail.clone()
             };
-            draw_text(
-                canvas,
-                mask,
-                fonts,
-                Rect::new(text_x, cy + cover / 2, text_w, cover / 2),
-                &detail,
-                dip(11, dpi),
-                W_BODY,
-                pal.text_2,
-                false,
-            );
+            // 胶囊只有 128 DIP：封面 28 + 间距 8 剩下 72 DIP 放字。两行都放得下才
+            // 用"标题 + 详情"，放不下就只留一行信息量更大的那句，不要靠省略号硬截。
+            let fit_both = est_text(&item.title, dip(13, dpi)) <= text_w
+                && est_text(&detail, dip(11, dpi)) <= text_w;
+            if fit_both {
+                draw_text(
+                    canvas,
+                    mask,
+                    fonts,
+                    Rect::new(text_x, cy, text_w, cover / 2),
+                    &item.title,
+                    dip(13, dpi),
+                    W_STRONG,
+                    pal.text_1,
+                    false,
+                );
+                draw_text(
+                    canvas,
+                    mask,
+                    fonts,
+                    Rect::new(text_x, cy + cover / 2, text_w, cover / 2),
+                    &detail,
+                    dip(11, dpi),
+                    W_BODY,
+                    pal.text_2,
+                    false,
+                );
+            } else {
+                let only = if item.detail.is_empty() {
+                    item.title.as_str()
+                } else {
+                    detail.as_str()
+                };
+                draw_text(
+                    canvas,
+                    mask,
+                    fonts,
+                    Rect::new(text_x, cy, text_w, cover),
+                    only,
+                    dip(13, dpi),
+                    W_STRONG,
+                    pal.text_1,
+                    false,
+                );
+            }
         }
         None => {
             let label = if show_clock {
@@ -1002,6 +1033,20 @@ fn header_label(now_min: u32, show_clock: bool) -> String {
     } else {
         model::date_label(clock::now_unix(), clock::local_offset_minutes())
     }
+}
+
+/// 粗略字宽估算（物理像素）：CJK/全角按 1 em、其余按 0.56 em。
+///
+/// 只用来回答"这行字放不放得下"，不需要精确排版宽度——精确测量要靠
+/// `DrawTextW` 的 `DT_CALCRECT`，而它每次都要建 DC，胶囊每帧都量不划算。
+fn est_text(s: &str, px: i32) -> i32 {
+    let em: f32 = s.chars().map(|c| if is_wide(c) { 1.0 } else { 0.56 }).sum();
+    (em * px as f32).round() as i32
+}
+
+fn is_wide(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6)
 }
 
 /// 胶囊左侧的类别图标：同一块方形底上按 `Kind` 画不同形状。
@@ -1688,5 +1733,13 @@ mod tests {
         assert_eq!(local_point(lp), (5, 7));
         let neg = (((-3i32) as u16 as isize) | (((-4i32) as u16 as isize) << 16)) as LPARAM;
         assert_eq!(local_point(neg), (-3, -4));
+    }
+
+    #[test]
+    fn est_text_treats_cjk_as_full_width() {
+        // 72 DIP @96dpi = 72 px：7 个汉字估算 91 px，放不下；3 个汉字 39 px 放得下。
+        assert!(est_text("排版遮挡已修", 13) > 72);
+        assert!(est_text("正在充电", 13) <= 60);
+        assert!(est_text("69%", 13) < 30, "ASCII 与数字按半角估");
     }
 }

@@ -63,6 +63,18 @@ impl Rgba {
         }
     }
 
+    /// 把透明度抬到不低于 `a`。
+    ///
+    /// 分层窗口用 `UpdateLayeredWindow` 提交，合成器不会替我们模糊底板后面
+    /// 的桌面，所以 token 里那点玻璃透明度会让下面的页面文字直接透上来、
+    /// 和岛内文字打架。材质照旧取 token 的色相与渐变，只把遮蔽力拉到下限。
+    pub fn at_least(self, a: f32) -> Self {
+        Self {
+            a: self.a.max(a),
+            ..self
+        }
+    }
+
     /// 预乘后的分量为 `rgb * a`。
     fn premultiplied(self) -> (f32, f32, f32) {
         (self.r * self.a, self.g * self.a, self.b * self.a)
@@ -311,6 +323,14 @@ mod tests {
 
     fn alpha(p: u32) -> u32 {
         (p >> 24) & 0xFF
+    }
+
+    #[test]
+    fn at_least_only_raises_alpha() {
+        let c = Rgba::white(0.2).at_least(0.95);
+        assert!((c.a - 0.95).abs() < 1e-6, "低于下限时抬到下限");
+        let d = Rgba::white(0.99).at_least(0.95);
+        assert!((d.a - 0.99).abs() < 1e-6, "已经够不透明就不要改动");
     }
 
     #[test]

@@ -356,8 +356,14 @@ impl Layout {
         let mut cards = Vec::with_capacity(kinds.len());
         let mut actions = Vec::with_capacity(kinds.len());
         let mut y = header.bottom() + gap;
+        // 底板高度是弹簧值（展开中会比目标小），也可能被形态上限截断。
+        // 排不下的卡片一律不排：宁可这一帧少一张，也不能把卡片画到岛外面去。
+        let bottom_limit = h - pad;
         for k in kinds {
             let card_h = ((k.card_dip() as f64) * f64::from(m.dpi) / 96.0).round() as i32;
+            if y + card_h > bottom_limit {
+                break;
+            }
             let card = Rect::new(pad, y, (w - pad * 2).max(0), card_h);
             // 按钮从右往左排，右侧留 10 DIP 的内缩。
             let inset = (10.0 * f64::from(m.dpi) / 96.0).round() as i32;
@@ -905,6 +911,53 @@ mod tests {
         assert!(mm.content_height(Form::Multi, &many) <= MULTI_MAX_H);
         let one = [Kind::Media];
         assert!(mm.content_height(Form::Expanded, &one) >= MIN_EXPANDED_H_DIP);
+    }
+
+    #[test]
+    fn cards_never_overflow_the_plate() {
+        // 5 张卡 + 展开态底板：底板高度由 `content_height` 给，卡片必须全部落在里面。
+        let mut i = Island::new(true); // 立刻落位，免去逐帧推进
+        for k in [
+            Kind::Notification,
+            Kind::Notification,
+            Kind::Media,
+            Kind::Power,
+            Kind::Volume,
+        ] {
+            i.push(Item::new(k, "x"), Origin::Internal);
+        }
+        i.expand(0);
+        i.tick(10, 0.016);
+        let (w, h) = i.size();
+        let l = i.layout();
+        let mm = i.metrics();
+        assert!(
+            l.cards_bottom() <= h - mm.pad_expanded,
+            "bottom={} h={} pad={} cards={} header={}",
+            l.cards_bottom(),
+            h,
+            mm.pad_expanded,
+            l.cards.len(),
+            mm.header
+        );
+        assert!(w >= 320);
+        // 5 张卡在这个高度里放得下，不该被截掉。
+        assert_eq!(l.cards.len(), 5, "{l:?}");
+    }
+
+    #[test]
+    fn extra_cards_are_dropped_instead_of_drawn_outside() {
+        let mut i = Island::new(true);
+        for _ in 0..40 {
+            i.push(Item::new(Kind::Notification, "x"), Origin::Internal);
+        }
+        i.expand(0);
+        i.tick(10, 0.016);
+        let (_, h) = i.size();
+        let mm = i.metrics();
+        let l = i.layout();
+        assert!(l.cards_bottom() <= h - mm.pad_expanded);
+        assert!(l.cards.len() < 40, "放不下的卡片要丢掉");
     }
 
     #[test]
