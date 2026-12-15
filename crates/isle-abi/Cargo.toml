@@ -1,0 +1,22 @@
+[package]
+name = "isle-abi"
+description = "IsleDesk 对外 C ABI 层：cdylib/staticlib 导出面，供 CTools / Tako / Go / Python 等外部调用"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "isledesk"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+isle-appearance = { workspace = true }
+serde = { workspace = true }
+serde_json = "1.0"
+
+[features]
+default = []
+# 仅内部契约测试使用：额外导出 isledesk_test_panic，验证 panic 不会穿出 FFI 边界。
+test-hooks = []
