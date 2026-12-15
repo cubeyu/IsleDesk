@@ -19,6 +19,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Windows 的 CI runner 上 stdout 默认是 cp1252，中文 print 会抛 UnicodeEncodeError，
+# 于是 --check 明明通过也会被判红（windows job 长期失败就是这个原因）。
+# 统一钉成 UTF-8，不依赖平台 locale。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "design" / "tokens.json"
 OUT = ROOT / "crates" / "isle-core" / "src" / "tokens.rs"
