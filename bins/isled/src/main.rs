@@ -16,6 +16,10 @@
 mod app;
 #[cfg(windows)]
 mod dock;
+#[cfg(windows)]
+mod settings;
+#[cfg(windows)]
+mod tray;
 
 use std::path::PathBuf;
 
@@ -95,7 +99,7 @@ impl Args {
     }
 }
 
-fn version() -> &'static str {
+pub(crate) fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 

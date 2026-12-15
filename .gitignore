@@ -44,3 +44,5 @@ tests/fixtures/solar.csv
 
 # 验台是独立 workspace，构建产物不入库
 tools/qa/glass-bench/target/
+# 真机自证本地证据（截图/脚本，不入库）
+evidence/

@@ -292,6 +292,76 @@ pub struct DockConfig {
     /// 显示 / 隐藏 Dock 的全局热键
     #[serde(default = "default_dock_hotkey")]
     pub toggle_hotkey: String,
+    /// 图标基础尺寸（DIP）。托盘 / 设置台的「小 / 中 / 大」档位写入，
+    /// 取值由 tokens 的 `icon` / `icon_hover` 推导（见 [`IconSizeTier`]）。
+    #[serde(default = "default_icon_size_dip")]
+    pub icon_size_dip: u16,
+}
+
+/// Dock 图标尺寸档（小 / 中 / 大）。
+///
+/// DIP 取值由 tokens 的基础图标 `DOCK_ICON` 与悬停图标 `DOCK_ICON_HOVER` 推导，
+/// 业务代码不另造魔法数：小 = 基础图标，中 = 两档中点，大 = 悬停图标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IconSizeTier {
+    /// 基础图标尺寸（tokens `icon`）。
+    #[default]
+    Small,
+    /// 基础与悬停之间的中点。
+    Medium,
+    /// 悬停图标尺寸（tokens `icon_hover`）。
+    Large,
+}
+
+impl IconSizeTier {
+    pub const ALL: [IconSizeTier; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// 菜单 / 设置台显示名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "小",
+            Self::Medium => "中",
+            Self::Large => "大",
+        }
+    }
+
+    /// 档 → 基础图标 DIP。
+    pub fn dip(self) -> u16 {
+        let rest = crate::tokens::size::DOCK_ICON as u16;
+        let hover = crate::tokens::size::DOCK_ICON_HOVER as u16;
+        match self {
+            Self::Small => rest,
+            Self::Medium => (rest + hover) / 2,
+            Self::Large => hover,
+        }
+    }
+
+    /// DIP → 最近档位（配置被手改成非档位值时回填用）。
+    pub fn from_dip(dip: u16) -> Self {
+        let rest = crate::tokens::size::DOCK_ICON;
+        let hover = crate::tokens::size::DOCK_ICON_HOVER;
+        let mid = (rest + hover) / 2;
+        let d = i32::from(dip);
+        let dr = (d - rest).abs();
+        let dm = (d - mid).abs();
+        let dh = (d - hover).abs();
+        if dr <= dm && dr <= dh {
+            Self::Small
+        } else if dm <= dh {
+            Self::Medium
+        } else {
+            Self::Large
+        }
+    }
+}
+
+/// 合法图标 DIP 区间（与开发文档 §7.2.2 一致：[36, 96]）。
+const ICON_SIZE_DIP_MIN: u16 = 36;
+const ICON_SIZE_DIP_MAX: u16 = 96;
+
+fn default_icon_size_dip() -> u16 {
+    crate::tokens::size::DOCK_ICON as u16
 }
 
 /// Dock 图标数量上限（超出的条目在修复时截断）。
@@ -310,6 +380,7 @@ impl Default for DockConfig {
             show_indicators: true,
             items: Vec::new(),
             toggle_hotkey: default_dock_hotkey(),
+            icon_size_dip: default_icon_size_dip(),
         }
     }
 }
@@ -349,7 +420,18 @@ impl DockConfig {
         if crate::hotkey::HotkeySpec::parse(&cfg.toggle_hotkey).is_err() {
             cfg.toggle_hotkey = d.toggle_hotkey;
         }
+        // 图标尺寸：越界回填默认档；合法区间内归一到最近档位的 DIP。
+        if !(ICON_SIZE_DIP_MIN..=ICON_SIZE_DIP_MAX).contains(&cfg.icon_size_dip) {
+            cfg.icon_size_dip = d.icon_size_dip;
+        } else {
+            cfg.icon_size_dip = IconSizeTier::from_dip(cfg.icon_size_dip).dip();
+        }
         cfg
+    }
+
+    /// 当前图标尺寸对应的档位。
+    pub fn icon_size_tier(&self) -> IconSizeTier {
+        IconSizeTier::from_dip(self.icon_size_dip)
     }
 }
 
@@ -1154,6 +1236,50 @@ lon = 114.0
             ..Default::default()
         };
         assert_eq!(many.repaired().items.len(), DOCK_MAX_ITEMS);
+    }
+
+    #[test]
+    fn dock_icon_size_default_and_roundtrip() {
+        let cfg = Config::default();
+        assert_eq!(cfg.dock.icon_size_dip, 40, "默认图标尺寸应是 tokens icon=40");
+        let text = cfg.to_toml().unwrap();
+        let (back, issues) = Config::parse(&text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(back.dock.icon_size_dip, 40);
+        assert_eq!(back.dock, cfg.dock);
+
+        let mut cfg = Config::default();
+        cfg.dock.icon_size_dip = IconSizeTier::Large.dip();
+        let text = cfg.to_toml().unwrap();
+        let (back, issues) = Config::parse(&text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(back.dock.icon_size_dip, IconSizeTier::Large.dip());
+    }
+
+    #[test]
+    fn icon_size_tier_maps_tokens_without_magic_numbers() {
+        let rest = crate::tokens::size::DOCK_ICON as u16;
+        let hover = crate::tokens::size::DOCK_ICON_HOVER as u16;
+        assert_eq!(IconSizeTier::Small.dip(), rest);
+        assert_eq!(IconSizeTier::Large.dip(), hover);
+        assert_eq!(IconSizeTier::Medium.dip(), (rest + hover) / 2);
+        for tier in IconSizeTier::ALL {
+            assert_eq!(IconSizeTier::from_dip(tier.dip()), tier);
+        }
+    }
+
+    #[test]
+    fn icon_size_out_of_range_is_repaired_to_default() {
+        let (cfg, issues) = Config::parse("[dock]\nicon_size_dip = 5\n").unwrap();
+        let _ = issues;
+        let (fixed, _) = cfg.sanitized();
+        assert_eq!(fixed.dock.icon_size_dip, 40);
+
+        let cfg = DockConfig {
+            icon_size_dip: 200,
+            ..Default::default()
+        };
+        assert_eq!(cfg.repaired().icon_size_dip, 40);
     }
 
     #[test]
