@@ -10,6 +10,9 @@ pub mod dock;
 pub mod hotkey;
 pub mod paths;
 pub mod preview;
+/// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
+/// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。
+pub mod tokens;
 
 pub use config::{Config, ConfigError, ConfigIssue, LoadedConfig, MigrationError, SCHEMA_VERSION};
 pub use hotkey::{HotkeyError, HotkeyKey, HotkeySpec};
