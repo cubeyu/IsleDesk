@@ -76,34 +76,89 @@ function Wait-NoIsled {
     return $false
 }
 
-# 从 32bpp BGRA BMP 里数图标列：图标不透明（alpha≈255）且"行内非底板色"，
-# 逐列统计不透明像素数，连续 >0 的列段即一个图标。
+# 从 32bpp BGRA BMP 里数图标列。
+#
+# 判据演进（两次都被环境打脸，记下来避免以后再踩）：
+# 1. v0.0.3 用"逐列统计高饱和像素 ≥3 就算图标列"。本机彩色壁纸下成立（底板被糊开、
+#    饱和度冲淡），但 CI runner 没有壁纸，底板就是一整块浓色雾面 → 330 列全达标 →
+#    span=1。对照实验：从 main 拉只含 gen_tokens 修复、图标代码原样的分支跑同一条 CI，
+#    诊断数字逐位相同（span=1 宽度=330 不透明列=15567），确认与图标改动无关。
+# 2. 改成"颜色+硬边"双信号后本机 span=6（正好 6 枚），到 CI 上变成 span=3：面板自身的
+#    上下边框在**每一列**都是一条硬边，把间隙列也算成了图标列。
+#
+# 现在换成**几何**判据，不再猜"哪一列像图标"：
+#   出厂 6 枚图标时窗口宽度 W 与像素单位的比例是固定的（W = 330·s，s = dpi/96），
+#   于是每枚图标的矩形和图标之间的间隙矩形都是已知的。逐个比较"图标格内 vs 间隙内"
+#   的硬边密度：图标格里有真图标，能量必然显著高于间隙（间隙只有底板 + 被糊开的桌面）。
+#   这个比值是同一帧内的相对量，对壁纸、材质、DPI 都不敏感；而且顺带验证了图标
+#   确实落在该落的位置上（旧判据只数"有几段彩色"，位置错了也照样绿）。
 function Measure-IconColumns {
     param([string]$Path)
     $bytes = [IO.File]::ReadAllBytes($Path)
     $w = [BitConverter]::ToInt32($bytes, 18)
     $dataOff = [BitConverter]::ToInt32($bytes, 10)
     $h = [Math]::Abs([BitConverter]::ToInt32($bytes, 22))
-    # 判据换成"高饱和像素"：玻璃底板是低饱和雾面，图标是彩色（或纯黑/纯白的高对比字形）。
-    # 用 alpha 判会把整块玻璃底板算成图标（v0.0.3 的底板已经不透明了）。
-    $cols = New-Object int[] $w
-    for ($y = 0; $y -lt $h; $y++) {
+    if ($w -le 0 -or $h -le 0) {
+        return [pscustomobject]@{ Width = $w; Spans = 0; Thick = 0; DetailCols = 0; Ratio = 0 }
+    }
+
+    # 只看面板内部：避开阴影外圈与面板自身的上下边框。
+    $y0 = [Math]::Max(1, [int]($h * 0.30))
+    $y1 = [Math]::Min($h - 1, [int]($h * 0.70))
+    if ($y1 -le $y0) { $y0 = 1; $y1 = $h - 1 }
+
+    # 面板宽度 = 2*pad + 6*icon + 5*gap = 330 像素单位（100% 时 6*40+5*10+2*20）。
+    $s = $w / 330.0
+    $icon = [int][Math]::Round(40 * $s)
+    $gap = [int][Math]::Round(10 * $s)
+    $pad = [int][Math]::Round(20 * $s)
+    if ($icon -lt 8) { $icon = [int][Math]::Max(8, ($w - 2) / 7) }
+
+    # 每列的行间亮度梯度累加，作为"硬边密度"。
+    $energy = New-Object double[] $w
+    for ($y = $y0 + 1; $y -le $y1; $y++) {
+        $rowOff = $dataOff + ($y * $w) * 4
+        $prevOff = $rowOff - ($w * 4)
         for ($x = 0; $x -lt $w; $x++) {
-            $o = $dataOff + (($y * $w) + $x) * 4
-            $b = $bytes[$o]; $g = $bytes[$o + 1]; $r = $bytes[$o + 2]
-            $mx = [Math]::Max($r, [Math]::Max($g, $b)); $mn = [Math]::Min($r, [Math]::Min($g, $b))
-            $sat = if ($mx -eq 0) { 0 } else { ($mx - $mn) / $mx }
-            if ($sat -ge 0.35 -and $mx -ge 40) { $cols[$x]++ }
+            $o = $rowOff + $x * 4
+            $p = $prevOff + $x * 4
+            $yc = (([int]$bytes[$o + 2] * 77) + ([int]$bytes[$o + 1] * 151) + ([int]$bytes[$o] * 28)) -shr 8
+            $yp = (([int]$bytes[$p + 2] * 77) + ([int]$bytes[$p + 1] * 151) + ([int]$bytes[$p] * 28)) -shr 8
+            $energy[$x] += [Math]::Abs($yc - $yp)
         }
     }
-    $spans = 0; $inSpan = $false; $thick = 0
-    for ($x = 0; $x -lt $w; $x++) {
-        if ($cols[$x] -ge 3) {
-            if (-not $inSpan) { $spans++; $inSpan = $true }
-            $thick += $cols[$x]
-        } else { $inSpan = $false }
+
+    $cellEnergy = @(); $gapEnergy = @()
+    for ($i = 0; $i -lt 6; $i++) {
+        $left = $pad + $i * ($icon + $gap)
+        $right = [Math]::Min($w - 1, $left + $icon - 1)
+        if ($left -ge $w - 1) { break }
+        $sum = 0.0; $n = 0
+        for ($x = $left; $x -le $right; $x++) { $sum += $energy[$x]; $n++ }
+        $cellEnergy += ($(if ($n -gt 0) { $sum / $n } else { 0 }))
+        if ($i -lt 5) {
+            $gLeft = $left + $icon
+            $gRight = [Math]::Min($w - 1, $gLeft + $gap - 1)
+            $gs = 0.0; $gn = 0
+            for ($x = $gLeft; $x -le $gRight; $x++) { $gs += $energy[$x]; $gn++ }
+            if ($gn -gt 0) { $gapEnergy += ($gs / $gn) }
+        }
     }
-    return [pscustomobject]@{ Width = $w; Spans = $spans; Thick = $thick }
+
+    $gapBase = if ($gapEnergy.Count -gt 0) { ($gapEnergy | Measure-Object -Average).Average } else { 0.0 }
+    $spans = 0; $thick = 0
+    foreach ($e in $cellEnergy) {
+        if ($gapBase -le 0.0) { if ($e -gt 0) { $spans++ } }
+        elseif ($e -ge $gapBase * 1.6) { $spans++ }
+        $thick += [int]$e
+    }
+    $ratio = if ($gapBase -gt 0) {
+        [Math]::Round((($cellEnergy | Measure-Object -Average).Average) / $gapBase, 2)
+    } else { 0 }
+    return [pscustomobject]@{
+        Width = $w; Spans = $spans; Thick = $thick
+        DetailCols = $cellEnergy.Count; Ratio = $ratio
+    }
 }
 
 # 面板内部三项像素判据（对 ULW 源位图，不是对 IPC 数值）：
@@ -182,7 +237,7 @@ Add-Check (($bs.NonBlack -lt 0.85) -and ($bs.Alpha -lt 0.30) -and ($bs.LumaVar -
 $dumpBmp = Join-Path $probeOut 'dock-surface.bmp'
 if (Test-Path $dumpBmp) {
     $m = Measure-IconColumns -Path $dumpBmp
-    Add-Check ($m.Spans -ge 4) '位图里能数出 ≥4 个图标列' "span=$($m.Spans) 宽度=$($m.Width) 不透明列=$($m.Thick)"
+    Add-Check ($m.Spans -ge 4) '位图里能数出 ≥4 个图标列' "图标格=$($m.Spans)/$($m.DetailCols) 宽度=$($m.Width) 格内/间隙能量比=$($m.Ratio)"
 
     # 三项像素硬判据：任何一项不合，"看不见的 Dock" 都会让冒烟变红。
     $st = Measure-SurfaceStats -Path $dumpBmp

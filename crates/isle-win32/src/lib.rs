@@ -15,6 +15,7 @@ pub mod clock;
 pub mod error;
 pub mod glass;
 pub mod hotkey;
+pub mod iconcache;
 pub mod input;
 pub mod instance;
 pub mod registry;

@@ -19,27 +19,32 @@ use isle_appearance::Theme;
 use isle_core::config::{Config, DockConfig};
 use isle_core::dock as geom;
 use isle_core::dock::{AutoHide, DockMaterial, Hover, Layout, Metrics, Rect};
+use isle_core::glass as glassc;
+use isle_core::input::Slot;
 use isle_core::surface::{kind_of, Appearance};
 use isle_core::tokens;
 
 use isle_win32::apps;
 use isle_win32::clock;
+use isle_win32::glass as glassw;
+use isle_win32::input::{InputEvent, PointerInput};
 use isle_win32::surface::{present, Dib};
 use isle_win32::vblank as vb;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DrawIconEx, GetCursorPos, GetForegroundWindow, PostMessageW, RegisterClassW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, UnregisterClassW, DI_NORMAL,
-    HICON, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE,
+    GetCursorPos, GetForegroundWindow, PostMessageW, RegisterClassW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, UnregisterClassW,
+    HTTRANSPARENT, HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+// `WM_MOUSELEAVE` 只在 Controls 里导出，不在 WindowsAndMessaging（踩过一次）。
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 
 /// 窗口类名。
 const DOCK_CLASS: &str = "IsleDesk.Dock.Window";
@@ -145,6 +150,11 @@ struct Dock {
     backdrop_at: Option<Instant>,
     /// 上次采快照时的前台窗口：前台一换，玻璃底下的东西就变了
     last_fg: isize,
+    /// 指针输入接线器（`#3` 的 `isle_win32::input`）：`WM_MOUSEMOVE` 驱动，
+    /// 帧循环里 `poll()` 只做兜底。悬停目标从此有"消息"这条真正的入口。
+    input: PointerInput,
+    /// 桌面样本缓存（`#3` 的 `isle_win32::glass`）：自排除捕获 + 过期/节流判定都在里面。
+    glass: glassw::Backdrop,
     verbose: bool,
 }
 
@@ -255,6 +265,8 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         backdrop: None,
         backdrop_at: None,
         last_fg: 0,
+        input: PointerInput::new(),
+        glass: glassw::Backdrop::new(),
         verbose,
     };
     DOCK.get_or_init(|| Mutex::new(None));
@@ -1032,67 +1044,19 @@ fn dump_bmp(path: &Path, dib: &mut Dib) {
     let _ = std::fs::write(path, out);
 }
 
-fn icon_bitmap(d: &mut Dock, icon: isize, size: i32) -> Option<(Vec<u32>, i32)> {
-    if icon == 0 || size <= 0 {
+fn icon_bitmap(d: &mut Dock, icon: isize, target: &str, size: i32) -> Option<(Vec<u32>, i32)> {
+    if icon == 0 || size <= 0 || target.is_empty() {
         return None;
     }
     let key = (icon, size);
     if let Some(hit) = d.icon_cache.get(&key) {
         return Some(hit.clone());
     }
-
-    // **双底采样求 alpha**：`DrawIconEx` 只对自带 alpha 通道的 32bpp 图标写 alpha，
-    // 老式图标（图标 + AND 掩码）画进 32bpp DIB 时 alpha 全是 0，直接提交就是
-    // 一片"看不见"或者（被上层当成不透明时）纯黑方块——用户 2 倍截图里第 3 枚
-    // 图标正是纯黑方块。
-    //
-    // 解法：同一枚图标分别画在纯白底与纯黑底上，设原色 c、alpha a：
-    //   白底结果 = c·a + 255·(1−a)      黑底结果 = c·a
-    // 于是 a = 255 − (白 − 黑)（逐通道取最大估计），预乘色 = 黑底结果。
-    // 纯 GDI、无额外依赖，对半透明边缘和纯黑字形都成立。
-    let mut white = Dib::new(size, size)?;
-    let mut black = Dib::new(size, size)?;
-    for px in white.pixels() {
-        *px = 0xFFFF_FFFF;
-    }
-    for px in black.pixels() {
-        *px = 0xFF00_0000;
-    }
-    unsafe {
-        for dib in [&white, &black] {
-            let _ = DrawIconEx(
-                dib.hdc() as HDC,
-                0,
-                0,
-                icon as HICON,
-                size,
-                size,
-                0,
-                std::ptr::null_mut(),
-                DI_NORMAL,
-            );
-        }
-    }
-
-    let wpx = white.pixels().to_vec();
-    let bpx = black.pixels().to_vec();
-    let mut out = Vec::with_capacity(bpx.len());
-    for (w, b) in wpx.iter().zip(bpx.iter()) {
-        let (wr, wg, wb) = ((w >> 16) & 0xFF, (w >> 8) & 0xFF, w & 0xFF);
-        let (br, bg, bb) = ((b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF);
-        let a = (255 - wr.saturating_sub(br))
-            .max(255 - wg.saturating_sub(bg))
-            .max(255 - wb.saturating_sub(bb))
-            .min(255);
-        // 预乘色直接取黑底结果（正好是 c·a）；alpha 为 0 时整像素清零
-        out.push(if a == 0 {
-            0
-        } else {
-            (a << 24) | (br << 16) | (bg << 8) | bb
-        });
-    }
-
-    let entry = (out, size);
+    // 取图交给 `apps::icon_frame_from_path`：`iconcache` 按目标像素挑图标自带的
+    // 32bpp 原生帧（alpha 是图标作者给的，不靠双底采样反解），缺档才在预乘空间
+    // 重采样；GDI 的 `StretchBlt`/HALFTONE 在 32bpp DIB 间会把 alpha 抹成 0，不走它。
+    let frame = apps::icon_frame_from_path(target, size)?;
+    let entry = (frame.px, frame.w);
     d.icon_cache.insert(key, entry.clone());
     Some(entry)
 }
@@ -1162,7 +1126,8 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
     for (i, tile) in tiles.iter().enumerate() {
         if let Some(item) = d.items.get(i) {
             let icon = item.icon;
-            if let Some((px, size)) = icon_bitmap(d, icon, tile.w) {
+            let target = item.target.clone();
+            if let Some((px, size)) = icon_bitmap(d, icon, &target, tile.w) {
                 canvas.composite(&px, size, tile.x, tile.y, tile.w);
             }
         }
@@ -1382,29 +1347,37 @@ fn recapture_backdrop(d: &mut Dock, reason: &str) {
     if win_w <= 0 || win_h <= 0 {
         return;
     }
-    let (x, y) = (d.win_x, d.win_y);
-    let Some(mut blank) = Dib::new(win_w, win_h) else {
-        return;
-    };
-    blank.clear();
-    if present(d.hwnd, &blank, x, y).is_err() {
+    let rect = glassw::Rect::new(d.win_x, d.win_y, win_w, win_h);
+    // 采样本体交给 `isle_win32::glass`：它先用 `WDA_EXCLUDEFROMCAPTURE` 把自己排除出捕获
+    // （拿不到这条才退回"隐藏窗口 + 等 DWM 合成"），失败计数也在里面。
+    if !d.glass.sync(d.hwnd, rect, m.dpi, glassw::monotonic_ms()) {
+        log(
+            &format!(
+                "玻璃重采未成：{reason}（累计失败 {} 次，沿用上一份快照）",
+                d.glass.failures()
+            ),
+            d.verbose,
+        );
         return;
     }
-    // 给 DWM 一次合成机会：太短会抓到"上一帧还没撤掉"的自己
-    std::thread::sleep(Duration::from_millis(8));
-    let Some(mut px) = apps::capture_screen(x, y, win_w, win_h) else {
+    let Some(sample) = d.glass.sample().cloned() else {
         return;
     };
-    let radius = ((m.dpi as f32) * tokens::opacity::BACKDROP_BLUR_DIP / 96.0)
-        .round()
-        .max(4.0) as i32;
-    blur_rgba(&mut px, win_w, win_h, radius);
-    saturate_rgba(&mut px, app_saturate(d));
-    d.backdrop = Some(px);
+    // 模糊/饱和度/色调全部来自 tokens 的 `glass` 段（`Params::resolve` 已按 DPI 与候选倍数算好）。
+    let app = Appearance::resolve(kind_of(d.cfg.material), d.luminance);
+    let params = glassc::Params::resolve(app.kind, app.ink, m.dpi, None);
+    let toned = glassc::blur_and_tone(&sample, &params);
+    if toned.bgra.len() != (win_w * win_h) as usize {
+        return;
+    }
+    d.backdrop = Some(toned.bgra);
     d.backdrop_at = Some(Instant::now());
     d.last_fg = unsafe { GetForegroundWindow() } as isize;
     log(
-        &format!("玻璃重采：{reason}（{win_w}x{win_h}，模糊 {radius} px，透明帧过渡）"),
+        &format!(
+            "玻璃重采：{reason}（{win_w}x{win_h}，sigma {:.1} px，自排除捕获）",
+            params.sigma_px
+        ),
         d.verbose,
     );
 }
@@ -1481,6 +1454,52 @@ fn show_and_present(d: &mut Dock) {
 }
 
 /// 每帧推进：指针检测、放大动画、自动隐藏、全屏避让。
+/// 把当前布局喂给指针输入层（槽位为窗口内坐标、原点为窗口屏幕坐标，全部物理像素）。
+fn sync_input_geometry(d: &mut Dock) {
+    let slots: Vec<Slot> = d
+        .layout
+        .tiles
+        .iter()
+        .map(|t| Slot::new(t.x, t.y, t.w, t.h))
+        .collect();
+    let p = d.layout.panel;
+    d.input
+        .set_geometry((d.win_x, d.win_y), slots, Slot::new(p.x, p.y, p.w, p.h));
+}
+
+/// 把一次输入事件落到 Dock 状态上，并**自投递一帧**。
+///
+/// 不投这一帧是不行的：帧循环在「无脏区 + 弹簧到位」后会停摆（这是 v0.0.3
+/// 悬停不放大的一半原因），消息到了却不投帧，画面要等到下一次别的原因重绘才更新。
+fn apply_input_event(d: &mut Dock, ev: InputEvent) {
+    let changed = match ev {
+        InputEvent::Hover(t) => {
+            if d.hover_target == t {
+                false
+            } else {
+                d.hover_target = t;
+                log(&format!("指针消息 → 悬停 {t:?}"), d.verbose);
+                true
+            }
+        }
+        InputEvent::Leave => {
+            let had = d.hover_target.is_some() || d.hover_index.is_some();
+            d.hover_target = None;
+            if had {
+                log("指针离开 Dock（WM_MOUSELEAVE）", d.verbose);
+            }
+            had
+        }
+        // 点击走 `click()`，这里不重复触发（否则一次点击开两个实例）
+        InputEvent::Press => false,
+    };
+    if changed {
+        unsafe {
+            let _ = PostMessageW(d.hwnd as HWND, WM_DOCK_FRAME, 0, 0);
+        }
+    }
+}
+
 fn advance(d: &mut Dock) {
     if d.user_hidden {
         return;
@@ -1545,10 +1564,15 @@ fn advance(d: &mut Dock) {
     let inside = cx >= d.win_x && cx < d.win_x + win_w && cy >= d.win_y && cy < d.win_y + win_h;
     let lx = cx - d.win_x;
     let ly = cy - d.win_y;
+    // 悬停目标不再在这里"自己算"：交给 `PointerInput`（`WM_MOUSEMOVE` + `TrackMouseEvent` 驱动，
+    // 移出窗口一定收得到 `WM_MOUSELEAVE`）。这里每帧把当前布局喂进去——放大动画期间槽位
+    // 每帧都在动，几何不刷新的话指针停在放大后的图标边缘会判定不到；
+    // 然后 `poll()` 兜底一次：合成器/远程桌面下消息会漏，只认消息会「指针进去了画面不更新」。
+    sync_input_geometry(d);
+    let _ = d.input.poll();
     let target = match d.force_hover {
         Some(i) => Some(i),
-        None if inside => d.layout.hit(lx, ly),
-        None => None,
+        None => d.input.target(),
     };
     let over_panel = inside && d.layout.hit_panel(lx, ly);
 
@@ -1675,33 +1699,27 @@ fn advance(d: &mut Dock) {
         d.autohide = AutoHide::new(false, now);
     }
 
-    // 玻璃底色不许是"启动那一瞬的快照"：前台窗口换了、或者快照超龄，就重采一帧。
+    // 玻璃底色不许是"启动那一瞬的快照"。两件事分开：
+    //   ① 前台窗口换了 —— 事件，显式 `glass.mark(Foreground)`（玻璃底下的东西变了）
+    //   ② 样本过期 / 区域或 DPI 变了 / 上次采失败 —— 由 `Backdrop::needs_capture` 判
     if !d.collapsed && d.backdrop.is_some() {
         let fg = unsafe { GetForegroundWindow() } as isize;
         let own = fg == d.hwnd;
-        // 三档触发，避免每 1.2 s 无脑重采（每次都要闪过一帧透明位图，代价不白付）：
-        //   ① 前台窗口换了          —— 玻璃底下的东西变了，立刻重采（用户测的就是这条）
-        //   ② 快照超龄 + 指针在 Dock 上 —— 用户正看着它，保鲜
-        //   ③ 快照硬超龄（8×）      —— 兜底：壁纸/桌面内容变了、前台却一直没换
-        let age = d
-            .backdrop_at
-            .map_or(u64::MAX, |t| t.elapsed().as_millis() as u64);
-        let stale = age >= tokens::motion::BACKDROP_MAX_AGE_MS;
-        let hard = age >= tokens::motion::BACKDROP_MAX_AGE_MS.saturating_mul(8);
-        let trigger = if fg != d.last_fg {
-            Some("前台窗口切换")
-        } else if stale && inside {
-            Some("指针在 Dock 上且快照超龄")
-        } else if hard {
-            Some("快照硬超龄（8× max_age）")
-        } else {
-            None
-        };
-        if !own {
-            if let Some(reason) = trigger {
-                recapture_backdrop(d, reason);
-                dirty = true;
-            }
+        if !own && fg != d.last_fg {
+            d.glass.mark(glassw::RefreshTrigger::Foreground);
+        }
+        let m = d.metrics;
+        let rw = d.layout.panel.w + 2 * m.shadow;
+        let rh = d.layout.panel.h + 2 * m.shadow + m.overflow;
+        let rect = glassw::Rect::new(d.win_x, d.win_y, rw, rh);
+        if !own && d.glass.needs_capture(glassw::monotonic_ms(), rect, m.dpi) {
+            let reason = if fg != d.last_fg {
+                "前台窗口切换"
+            } else {
+                "样本过期/区域变化"
+            };
+            recapture_backdrop(d, reason);
+            dirty = true;
         }
     }
 
@@ -1858,7 +1876,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             reload_from_disk();
             0
         }
-        WM_MOUSEMOVE => 0,
+        WM_MOUSEMOVE => {
+            // v0.0.3 这里是 `=> 0`——消息到了直接丢掉，悬停只能靠帧循环轮询，
+            // 而帧循环在静止时会停摆，于是"真鼠标不动、FORCE_HOVER 能动"。
+            if let Some(mut guard) = dock_lock() {
+                if let Some(d) = guard.as_mut() {
+                    if let Some(ev) =
+                        d.input
+                            .handle(hwnd as isize, msg, wparam, lparam)
+                    {
+                        apply_input_event(d, ev);
+                    }
+                }
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            if let Some(mut guard) = dock_lock() {
+                if let Some(d) = guard.as_mut() {
+                    if let Some(ev) = d.input.handle(hwnd as isize, msg, wparam, lparam) {
+                        apply_input_event(d, ev);
+                    }
+                }
+            }
+            0
+        }
         WM_LBUTTONUP => {
             click();
             0
@@ -1870,23 +1912,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NCHITTEST => {
             let sx = (lparam & 0xFFFF) as u16 as i16 as i32;
             let sy = ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let hit = dock_lock()
+            // 面板内必须答 `HTCLIENT`，否则悬停消息永远进不来；面板外答穿透。
+            let (panel, origin, hidden) = dock_lock()
                 .and_then(|guard| {
                     guard.as_ref().map(|d| {
-                        if d.collapsed || d.user_hidden {
-                            false
-                        } else {
-                            let (lx, ly) = (sx - d.win_x, sy - d.win_y);
-                            d.layout.hit(lx, ly).is_some() || d.layout.hit_panel(lx, ly)
-                        }
+                        let p = d.layout.panel;
+                        (
+                            Slot::new(p.x, p.y, p.w, p.h),
+                            (d.win_x, d.win_y),
+                            d.collapsed || d.user_hidden,
+                        )
                     })
                 })
-                .unwrap_or(false);
-            if hit {
-                HTCLIENT as LRESULT
-            } else {
-                HTTRANSPARENT as LRESULT
+                .unwrap_or((Slot::new(0, 0, 0, 0), (0, 0), true));
+            if hidden {
+                return HTTRANSPARENT as LRESULT;
             }
+            isle_win32::input::hit_test(hwnd as isize, sx, sy, panel, origin) as LRESULT
         }
         WM_DPICHANGED => {
             let dpi = (wparam & 0xFFFF) as u32;
