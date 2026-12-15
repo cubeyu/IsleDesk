@@ -32,11 +32,11 @@ dependencies = [
 
 [[package]]
 name = "isle-appearance"
-version = "0.0.3"
+version = "0.0.4"
 
 [[package]]
 name = "isle-core"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "isle-appearance",
  "serde",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "isle-selftest"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "isle-appearance",
  "isle-core",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "isle-win32"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "isle-appearance",
  "isle-core",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "isled"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "isle-appearance",
  "isle-core",
