@@ -742,7 +742,17 @@ fn repaint(s: &mut IslandSurface) {
         let plate = Rect::new(margin, margin, pw, ph);
         let radius = state.layout().radius;
         paint_plate(&mut canvas, plate, radius, &palette, margin);
-        paint_content(&mut canvas, text_dib, fonts, state, plate, dpi, &palette);
+        let show_clock = s.cfg.show_clock;
+        paint_content(
+            &mut canvas,
+            text_dib,
+            fonts,
+            state,
+            plate,
+            dpi,
+            &palette,
+            show_clock,
+        );
     }
 
     match present(s.hwnd, dib, ox, oy) {
@@ -825,12 +835,13 @@ fn paint_content(
     plate: Rect,
     dpi: u32,
     pal: &Palette,
+    show_clock: bool,
 ) {
     let layout = state.layout();
     let now_min = clock::local_minutes_of_day();
     if !layout.form.is_expanded() {
         paint_capsule(
-            canvas, mask, fonts, state, &layout, plate, dpi, pal, now_min,
+            canvas, mask, fonts, state, &layout, plate, dpi, pal, now_min, show_clock,
         );
         return;
     }
@@ -847,7 +858,7 @@ fn paint_content(
             header.w / 2,
             header.h,
         ),
-        "ISLAND",
+        "灵动岛",
         dip(11, dpi),
         W_STRONG,
         pal.text_3,
@@ -863,7 +874,7 @@ fn paint_content(
             header.w / 2,
             header.h,
         ),
-        &model::clock_label(now_min),
+        &header_label(now_min, show_clock),
         dip(13, dpi),
         W_BODY,
         pal.text_2,
@@ -902,6 +913,7 @@ fn paint_capsule(
     dpi: u32,
     pal: &Palette,
     now_min: u32,
+    show_clock: bool,
 ) {
     let inner = Rect::new(
         plate.x + layout.capsule.x,
@@ -919,34 +931,19 @@ fn paint_capsule(
         pal.accent_2.fade(0.22),
     );
     let primary = state.primary();
-    let playing = primary.map(|i| i.playing).unwrap_or(false);
-    if playing {
-        let base = (cy + cover) as f32 - dip(8, dpi) as f32;
-        let bar_w = (dip(2, dpi)).max(2);
-        for (k, h) in [0.35f32, 0.65, 0.5].iter().enumerate() {
-            let bh = (cover as f32 - dip(14, dpi) as f32) * h;
-            let x = cx + dip(8, dpi) + k as i32 * (bar_w + dip(2, dpi));
-            canvas.round_rect(
-                Rect::new(x, base as i32 - bh as i32, bar_w, bh as i32),
-                bar_w / 2,
-                pal.accent,
-            );
-        }
-    } else {
-        // 暂停时画一个静止的播放三角
-        let s = cover as f32 * 0.34;
-        let mx = (cx + cover / 2) as f32;
-        let my = (cy + cover / 2) as f32;
-        canvas.triangle(
-            (mx - s * 0.5, my - s),
-            (mx - s * 0.5, my + s),
-            (mx + s * 0.8, my),
-            pal.accent,
-        );
-    }
+    paint_kind_glyph(
+        canvas,
+        primary.map(|i| i.kind).unwrap_or(Kind::Notification),
+        primary.map(|i| i.playing).unwrap_or(false),
+        Rect::new(cx, cy, cover, cover),
+        dpi,
+        pal,
+    );
 
     let text_x = cx + cover + dip(8, dpi);
-    let text_w = (inner.right() - text_x - dip(44, dpi)).max(0);
+    // 128 宽减去左右内边距只有 108 DIP：封面 + 两行字已经用满，
+    // 胶囊态不再塞右侧时钟（时钟留在空胶囊与展开态标题行）。
+    let text_w = (inner.right() - text_x).max(0);
     match primary {
         Some(item) => {
             draw_text(
@@ -978,12 +975,17 @@ fn paint_capsule(
             );
         }
         None => {
+            let label = if show_clock {
+                model::clock_label(now_min)
+            } else {
+                model::date_label(clock::now_unix(), clock::local_offset_minutes())
+            };
             draw_text(
                 canvas,
                 mask,
                 fonts,
                 Rect::new(text_x, cy, text_w, cover),
-                &model::clock_label(now_min),
+                &label,
                 dip(15, dpi),
                 W_STRONG,
                 pal.text_1,
@@ -991,26 +993,180 @@ fn paint_capsule(
             );
         }
     }
+}
 
-    // 右：时钟（有主内容时）
-    if primary.is_some() && state_hint_clock() {
-        draw_text(
-            canvas,
-            mask,
-            fonts,
-            Rect::new(inner.right() - dip(40, dpi), cy, dip(40, dpi), cover),
-            &model::clock_label(now_min),
-            dip(12, dpi),
-            W_BODY,
-            pal.text_3,
-            true,
-        );
+/// 标题行右侧那格字：按时钟开关回退成日期。
+fn header_label(now_min: u32, show_clock: bool) -> String {
+    if show_clock {
+        model::clock_label(now_min)
+    } else {
+        model::date_label(clock::now_unix(), clock::local_offset_minutes())
     }
 }
 
-/// 胶囊右侧是否再放一个时钟：有主内容时放，没内容时主区已经是时钟了。
-fn state_hint_clock() -> bool {
-    true
+/// 胶囊左侧的类别图标：同一块方形底上按 `Kind` 画不同形状。
+///
+/// 画的是形状而不是图标字体：分层窗口的 32 位 DIB 里 GDI 不写 alpha，
+/// 文字/图标都得自己按覆盖率合成，形状比字形更好控。
+fn paint_kind_glyph(
+    canvas: &mut Canvas,
+    kind: Kind,
+    playing: bool,
+    cover: Rect,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let cx = cover.x as f32 + cover.w as f32 / 2.0;
+    let cy = cover.y as f32 + cover.h as f32 / 2.0;
+    let s = cover.w as f32 * 0.26;
+    let thin = (dip(2, dpi)).max(1) as f32;
+    let tint = match kind {
+        Kind::Media => pal.accent,
+        Kind::Notification => pal.accent_2,
+        Kind::Power => pal.warn,
+        Kind::Volume => pal.ok,
+        _ => pal.text_2,
+    };
+    match kind {
+        Kind::Media if playing => {
+            // 均衡器三根柱
+            let bar_w = (dip(2, dpi)).max(2);
+            for (k, h) in [0.5f32, 1.0, 0.7].iter().enumerate() {
+                let bh = s * 2.0 * h;
+                canvas.round_rect(
+                    Rect::new(
+                        (cx - s * 0.6) as i32 + k as i32 * (bar_w + dip(2, dpi)),
+                        (cy + s - bh) as i32,
+                        bar_w,
+                        bh as i32,
+                    ),
+                    bar_w / 2,
+                    tint,
+                );
+            }
+        }
+        Kind::Media => {
+            canvas.triangle(
+                (cx - s * 0.5, cy - s * 0.9),
+                (cx - s * 0.5, cy + s * 0.9),
+                (cx + s * 0.9, cy),
+                tint,
+            );
+        }
+        Kind::Power => {
+            // 电池：外框 + 正极小凸起 + 内部电量条
+            let body = Rect::new(
+                (cx - s * 1.1) as i32,
+                (cy - s * 0.7) as i32,
+                (s * 2.0) as i32,
+                (s * 1.4) as i32,
+            );
+            canvas.stroke_round_rect(body, dip(3, dpi), dip(1, dpi), tint);
+            canvas.round_rect(
+                Rect::new(
+                    body.right() + dip(1, dpi),
+                    (cy - s * 0.3) as i32,
+                    (dip(2, dpi)).max(1),
+                    (s * 0.6) as i32,
+                ),
+                1,
+                tint,
+            );
+            canvas.round_rect(
+                Rect::new(
+                    body.x + dip(2, dpi),
+                    body.y + dip(2, dpi),
+                    (body.w - dip(4, dpi)).max(1) * 3 / 5,
+                    (body.h - dip(4, dpi)).max(1),
+                ),
+                dip(2, dpi),
+                tint.fade(0.9),
+            );
+        }
+        Kind::Volume => {
+            // 喇叭：方块 + 三角 + 两条斜线当声波
+            canvas.round_rect(
+                Rect::new(
+                    (cx - s * 1.1) as i32,
+                    (cy - s * 0.35) as i32,
+                    (s * 0.8) as i32,
+                    (s * 0.7) as i32,
+                ),
+                1,
+                tint,
+            );
+            canvas.triangle(
+                (cx - s * 0.4, cy - s * 0.9),
+                (cx - s * 0.4, cy + s * 0.9),
+                (cx + s * 0.35, cy),
+                tint,
+            );
+            canvas.line(
+                cx + s * 0.5,
+                cy - s * 0.7,
+                cx + s * 1.1,
+                cy,
+                thin,
+                tint.fade(0.7),
+            );
+            canvas.line(
+                cx + s * 0.5,
+                cy + s * 0.7,
+                cx + s * 1.1,
+                cy,
+                thin,
+                tint.fade(0.7),
+            );
+        }
+        Kind::Download => {
+            canvas.line(cx, cy - s, cx, cy + s * 0.5, thin, tint);
+            canvas.triangle(
+                (cx - s * 0.8, cy + s * 0.2),
+                (cx + s * 0.8, cy + s * 0.2),
+                (cx, cy + s * 1.2),
+                tint,
+            );
+            canvas.line(
+                cx - s,
+                cy + s * 1.3,
+                cx + s,
+                cy + s * 1.3,
+                thin,
+                tint.fade(0.8),
+            );
+        }
+        Kind::Todo => {
+            canvas.line(
+                cx - s * 0.9,
+                cy,
+                cx - s * 0.2,
+                cy + s * 0.7,
+                thin * 1.4,
+                tint,
+            );
+            canvas.line(
+                cx - s * 0.2,
+                cy + s * 0.7,
+                cx + s * 1.0,
+                cy - s * 0.8,
+                thin * 1.4,
+                tint,
+            );
+        }
+        Kind::Notification => {
+            canvas.circle(cx, cy - s * 0.2, s * 0.55, tint);
+            canvas.round_rect(
+                Rect::new(
+                    (cx - s * 0.9) as i32,
+                    (cy + s * 0.6) as i32,
+                    (s * 1.8) as i32,
+                    (dip(2, dpi)).max(1),
+                ),
+                1,
+                tint.fade(0.75),
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1054,46 +1210,37 @@ fn paint_card(
         actions.len() as i32 * (dip(28, dpi) + dip(6, dpi))
     };
     let text_w = (rect.right() - dip(10, dpi) - buttons_w - text_x).max(0);
-    let label = match item.kind {
-        Kind::Media => format!(
-            "{} · {}",
-            item.kind.label(),
-            if item.playing {
-                "播放中"
-            } else {
-                "已暂停"
-            }
-        ),
-        _ => item.kind.label().to_string(),
+
+    // 卡片高度由 `Kind::card_dip` 决定（媒体 64 / 通知 56 / 下载 48 / 待办 44 /
+    // 电量与音量 40）。两行放不下就只留标题——宁可少一行字，也不能让文字压到
+    // 进度条或溢出到下一张卡。
+    let title_h = dip(17, dpi);
+    let detail_h = dip(13, dpi);
+    let bar_zone = if item.progress.is_some() {
+        dip(9, dpi)
+    } else {
+        dip(4, dpi)
     };
+    let room = rect.h - dip(11, dpi) - title_h - bar_zone;
+    let show_detail = !item.detail.is_empty() && room >= detail_h;
+
     draw_text(
         canvas,
         mask,
         fonts,
-        Rect::new(text_x, rect.y + dip(8, dpi), text_w, dip(14, dpi)),
-        &label,
-        dip(11, dpi),
-        W_BODY,
-        pal.text_3,
-        false,
-    );
-    draw_text(
-        canvas,
-        mask,
-        fonts,
-        Rect::new(text_x, rect.y + dip(24, dpi), text_w, dip(18, dpi)),
+        Rect::new(text_x, rect.y + dip(5, dpi), text_w, title_h),
         &item.title,
         dip(13, dpi),
         W_STRONG,
         pal.text_1,
         false,
     );
-    if !item.detail.is_empty() {
+    if show_detail {
         draw_text(
             canvas,
             mask,
             fonts,
-            Rect::new(text_x, rect.y + dip(42, dpi), text_w, dip(14, dpi)),
+            Rect::new(text_x, rect.y + dip(5, dpi) + title_h, text_w, detail_h),
             &item.detail,
             dip(11, dpi),
             W_BODY,
@@ -1104,7 +1251,7 @@ fn paint_card(
     if let Some(p) = item.progress {
         let track = Rect::new(
             text_x,
-            rect.bottom() - dip(10, dpi),
+            rect.bottom() - dip(6, dpi),
             text_w,
             (dip(3, dpi)).max(2),
         );

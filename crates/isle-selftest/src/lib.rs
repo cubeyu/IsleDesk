@@ -560,10 +560,12 @@ fn check_dock_surface_pixels() -> Check {
         let (border_r, border_g, border_b) = over_black(app.material.border.color);
         for y in 0..H {
             let t = ((y - ry) as f32 / rh as f32).clamp(0.0, 1.0);
+            // 先在 i32 里做差再进 f32：u8 直接相减在 debug 下会
+            // `attempt to subtract with overflow`（release 静默回绕，等于算错色）。
             let row = (
-                (tr as f32 + (br - tr) as f32 * t).round() as u8,
-                (tg as f32 + (bg - tg) as f32 * t).round() as u8,
-                (tb as f32 + (bb - tb) as f32 * t).round() as u8,
+                (f32::from(tr) + (f32::from(br) - f32::from(tr)) * t).round() as u8,
+                (f32::from(tg) + (f32::from(bg) - f32::from(tg)) * t).round() as u8,
+                (f32::from(tb) + (f32::from(bb) - f32::from(tb)) * t).round() as u8,
             );
             for x in 0..W {
                 if !inside(x, y, PANEL, RADIUS) {
