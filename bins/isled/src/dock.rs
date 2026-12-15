@@ -79,8 +79,10 @@ struct Dock {
     layout: Layout,
     /// 正在放大的格（动画结束后变回 `None`）
     hover_index: Option<usize>,
-    /// 放大进度（线性 0–1，绘制时再套 easeOutCubic）
-    hover_progress: f32,
+    /// 放大进度：欠阻尼弹簧闭式解（§6.1.2），取值 0–1 即放大权重
+    hover_spring: geom::Spring,
+    /// 系统关了动画（`SPI_GETCLIENTAREAANIMATION`）：所有过渡直落目标
+    reduced_motion: bool,
     /// 指针当前所在格
     hover_target: Option<usize>,
     /// 单调起点：动画与自动隐藏都按它的 elapsed 走（秒级时间源会让动画卡成 1 Hz）
@@ -180,7 +182,8 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         items,
         layout,
         hover_index: None,
-        hover_progress: 0.0,
+        hover_spring: geom::Spring::new(),
+        reduced_motion: !apps::animations_enabled(),
         hover_target: None,
         started,
         last_frame: started,
@@ -245,7 +248,7 @@ pub fn apply(cfg: &Config, theme: Theme) {
     }
     d.items = next;
     d.hover_index = None;
-    d.hover_progress = 0.0;
+    d.hover_spring.settle(0.0);
     d.hover_target = None;
     d.layout = Layout::compute(d.items.len(), &d.metrics, None);
 
@@ -857,7 +860,7 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
     }
     canvas.stroke_round_rect(panel, m.radius, m.border.max(1), pal.border);
 
-    let t = d.hover_progress;
+    let t = d.hover_spring.x.clamp(0.0, 1.0);
     // 拷一份布局：绘制过程中要可变借用 `d` 取图标缓存
     let tiles = d.layout.tiles.clone();
     let dots = d.layout.dots.clone();
@@ -1000,11 +1003,6 @@ fn advance(d: &mut Dock) {
     let over_panel = inside && d.layout.hit_panel(lx, ly);
 
     let mut dirty = false;
-    let step = if geom::dip::MAGNIFY_MS > 0 {
-        dt / geom::dip::MAGNIFY_MS as f32
-    } else {
-        1.0
-    };
     let prev_hover = d.hover_target;
     d.hover_target = target;
     if d.verbose && prev_hover != target {
@@ -1017,40 +1015,52 @@ fn advance(d: &mut Dock) {
         );
     }
 
+    // 弹簧推进（§6.1.2）：换目标只改 target，位置与速度延续，不重置、不重新起。
+    // 跨格时先让当前格收到 0 再切到新格，避免一个格子瞬间接管另一个格子的位移。
+    let reduced = d.reduced_motion;
     match target {
         Some(t) if d.hover_index == Some(t) => {
-            if d.hover_progress < 1.0 {
-                d.hover_progress = (d.hover_progress + step).min(1.0);
-                dirty = true;
-                if d.verbose && d.hover_progress >= 1.0 {
-                    log(&format!("放大到位：第 {t} 格"), d.verbose);
-                }
+            if reduced {
+                d.hover_spring.settle(1.0);
+            } else {
+                d.hover_spring.step(dt / 1000.0, 1.0);
+            }
+            dirty = true;
+            if d.verbose && d.hover_spring.at_rest(1.0, 0.01) {
+                log(&format!("放大到位：第 {t} 格"), d.verbose);
             }
         }
         Some(t) => {
             if d.hover_index.is_some() {
-                // 先收回再切格，避免跨格时图形跳变
-                d.hover_progress = (d.hover_progress - step * 1.8).max(0.0);
-                if d.hover_progress <= 0.0001 {
+                // 先收回再切格
+                if reduced {
+                    d.hover_spring.settle(0.0);
+                } else {
+                    d.hover_spring.step(dt / 1000.0, 0.0);
+                }
+                if d.hover_spring.at_rest(0.0, 0.02) {
                     d.hover_index = Some(t);
+                    d.hover_spring.settle(0.0);
                 }
                 dirty = true;
             } else {
                 d.hover_index = Some(t);
-                d.hover_progress = 0.0;
+                d.hover_spring.settle(0.0);
                 dirty = true;
                 if d.verbose {
-                    log(
-                        &format!("开始放大第 {t} 格（dt={dt:.2}ms，step={step:.3}）"),
-                        d.verbose,
-                    );
+                    log(&format!("开始放大第 {t} 格（dt={dt:.2}ms）"), d.verbose);
                 }
             }
         }
         None => {
-            if d.hover_progress > 0.0 {
-                d.hover_progress = (d.hover_progress - step * 1.8).max(0.0);
-                if d.hover_progress <= 0.0001 {
+            if d.hover_index.is_some() {
+                if reduced {
+                    d.hover_spring.settle(0.0);
+                } else {
+                    d.hover_spring.step(dt / 1000.0, 0.0);
+                }
+                if d.hover_spring.at_rest(0.0, 0.02) {
+                    d.hover_spring.settle(0.0);
                     d.hover_index = None;
                 }
                 dirty = true;
@@ -1060,7 +1070,7 @@ fn advance(d: &mut Dock) {
 
     // 关闭放大时只保留悬停高亮，图标不随指针变形
     let eased = if d.cfg.magnify {
-        geom::ease_out_cubic(f64::from(d.hover_progress)) as f32
+        d.hover_spring.x.clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -1082,7 +1092,7 @@ fn advance(d: &mut Dock) {
         if flipped && d.autohide.hidden() {
             d.collapsed = true;
             d.hover_index = None;
-            d.hover_progress = 0.0;
+            d.hover_spring.settle(0.0);
             repaint(d);
             log("Dock 自动隐藏", d.verbose);
             return;
@@ -1277,7 +1287,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     d.metrics = Metrics::for_dpi(dpi, d.cfg.material, d.cfg.scale);
                     d.layout = Layout::compute(d.items.len(), &d.metrics, None);
                     d.hover_index = None;
-                    d.hover_progress = 0.0;
+                    d.hover_spring.settle(0.0);
                     d.surface = None;
                     repaint(d);
                 }

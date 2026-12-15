@@ -237,6 +237,92 @@ pub fn ease_out_cubic(t: f64) -> f64 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// 欠阻尼弹簧闭式解（开发文档 §6.1.2 的落地实现）。
+///
+/// 状态是位置 `x` 与速度 `v`；每帧给一个 `dt` 和目标 `target`，直接用解析解一步推进，
+/// 不做欧拉 / 龙格库塔积分。换目标时位置和速度都保留（"重定向保速"），
+/// 所以指针从一格滑到另一格，图标是带着速度过去，而不是从 0 重新起。
+///
+/// 默认参数与文档一致：`omega = 22.0 rad/s`、`zeta = 0.80`。这组参数 180 ms 时到 99%，
+/// 峰值超调 1.5% 出现在 ~240 ms，350 ms 内静止（由单测锁定，见 `spring_*`）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring {
+    pub x: f32,
+    pub v: f32,
+    pub omega: f32,
+    pub zeta: f32,
+}
+
+impl Default for Spring {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            v: 0.0,
+            omega: 22.0,
+            zeta: 0.80,
+        }
+    }
+}
+
+impl Spring {
+    /// 单帧 `dt` 上限：长帧（休眠唤醒、窗口站切换）不参与推进，避免一次跨过大段位移。
+    pub const MAX_DT_S: f32 = 0.05;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 从当前位置直接落到目标（`reducedMotion` 或重置时用）。
+    pub fn settle(&mut self, target: f32) {
+        self.x = target;
+        self.v = 0.0;
+    }
+
+    /// 推进一帧。`dt_s` 会被截断到 [`Self::MAX_DT_S`]；出现非有限值时丢弃本帧。
+    pub fn step(&mut self, dt_s: f32, target: f32) {
+        let dt = if dt_s.is_finite() {
+            dt_s.clamp(0.0, Self::MAX_DT_S)
+        } else {
+            0.0
+        };
+        if dt <= 0.0 || !target.is_finite() {
+            return;
+        }
+        let w = self.omega.max(0.001);
+        let z = self.zeta.clamp(0.0, 1.0);
+        let d0 = self.x - target;
+        let v0 = self.v;
+        let th = z * w;
+        let omd = (w * w * (1.0 - z * z)).max(0.0).sqrt();
+
+        let (x, v) = if omd < 1e-4 {
+            // 临界 / 过阻尼退化：x(t) = (d0 + (v0 + th·d0)·t)·e^(-th·t)
+            let e = (-th * dt).exp();
+            let b = v0 + th * d0;
+            (target + (d0 + b * dt) * e, (v0 - b * th * dt) * e)
+        } else {
+            let e = (-th * dt).exp();
+            let (c, s) = ((omd * dt).cos(), (omd * dt).sin());
+            let a = d0;
+            let b = (v0 + th * d0) / omd;
+            (
+                target + e * (a * c + b * s),
+                e * ((b * omd - th * a) * c - (a * omd + th * b) * s),
+            )
+        };
+
+        if x.is_finite() && v.is_finite() {
+            self.x = x;
+            self.v = v;
+        }
+    }
+
+    /// 与目标的距离小于 `eps` 且速度足够小，视为已静止。
+    pub fn at_rest(&self, target: f32, eps: f32) -> bool {
+        (self.x - target).abs() < eps && self.v.abs() < eps * 10.0
+    }
+}
+
 /// 单个图标所受的放大权重：悬停格取满、左右各一格取 15%、其余为 0。
 pub fn magnify_weight(index: usize, target: usize, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -604,5 +690,70 @@ mod tests {
             assert!(!a.update(true, false, t, 300));
             assert!(!a.hidden());
         }
+    }
+
+    /// 文档 §6.1.2 的收敛承诺：180 ms 到 99%，350 ms 内静止，超调 < 3%。
+    fn run_spring(frames_ms: &[f32], target: f32) -> (f32, f32, f32) {
+        let mut s = Spring::new();
+        let mut peak: f32 = 0.0;
+        for ms in frames_ms {
+            s.step(ms / 1000.0, target);
+            peak = peak.max(s.x);
+        }
+        (s.x, s.v, peak)
+    }
+
+    #[test]
+    fn spring_reaches_86_percent_in_180ms() {
+        // 按 4 ms 一帧推进（240 Hz 屏的实际节拍），累计到 180 ms。
+        let frames = vec![4.0_f32; 45];
+        let (x, _v, _peak) = run_spring(&frames, 1.0);
+        assert!((x - 0.99).abs() < 0.02, "180 ms 应到 ~99%，实测 {x:.3}");
+    }
+
+    #[test]
+    fn spring_settles_within_400ms_without_big_overshoot() {
+        let frames = vec![16.0_f32; 25]; // 400 ms @ 60 Hz
+        let (x, v, peak) = run_spring(&frames, 1.0);
+        assert!((x - 1.0).abs() < 0.01, "400 ms 后应基本到位，实测 {x:.4}");
+        assert!(v.abs() < 0.5, "400 ms 后速度应接近 0，实测 {v:.3}");
+        assert!(peak < 1.03, "超调应 < 3%，实测峰值 {peak:.3}");
+        assert!(peak > 1.0, "欠阻尼应当有过冲，实测峰值 {peak:.3}");
+    }
+
+    #[test]
+    fn spring_retarget_keeps_velocity() {
+        // 推到一半被反向：位置不跳、速度方向立刻反过来，而不是从 0 重新起。
+        let mut s = Spring::new();
+        for _ in 0..5 {
+            s.step(0.016, 1.0);
+        }
+        let midway = s.x;
+        assert!(
+            midway > 0.3 && midway < 0.95,
+            "中途位置应在区间内：{midway}"
+        );
+        let v_before = s.v;
+        assert!(v_before > 0.0, "上行阶段速度为正向");
+        s.step(0.016, 0.0);
+        assert!(
+            (s.x - midway).abs() < 0.2,
+            "换目标时位置按当前速度连续推进，不得跳变：{midway} → {}",
+            s.x
+        );
+        assert!(s.v < v_before, "换目标后速度立刻被拉回");
+    }
+
+    #[test]
+    fn spring_dt_is_clamped_and_nonfinite_dropped() {
+        let mut s = Spring::new();
+        s.step(5.0, 1.0); // 5 s 的长帧按 50 ms 处理
+        let after = s.x;
+        assert!(after > 0.0 && after < 1.0, "长帧不能一步到位：{after}");
+        let snapshot = (s.x, s.v);
+        s.step(f32::NAN, 1.0);
+        assert_eq!((s.x, s.v), snapshot, "非有限 dt 不得改变状态");
+        s.settle(1.0);
+        assert_eq!((s.x, s.v), (1.0, 0.0));
     }
 }

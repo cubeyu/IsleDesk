@@ -13,8 +13,8 @@ use windows_sys::Win32::UI::Shell::{
     ExtractIconExW, SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetCursorPos, PrivateExtractIconsW, SystemParametersInfoW, HICON, SPI_GETWORKAREA,
-    SW_SHOWNORMAL,
+    DestroyIcon, GetCursorPos, PrivateExtractIconsW, SystemParametersInfoW, HICON,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL,
 };
 
 use crate::error::WinError;
@@ -120,6 +120,20 @@ pub fn work_area() -> Option<(i32, i32, i32, i32)> {
         return None;
     }
     Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top))
+}
+
+/// 系统是否允许动画（`SPI_GETCLIENTAREAANIMATION`）。关闭时表面应直落目标，不做过渡。
+pub fn animations_enabled() -> bool {
+    let mut on: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut on as *mut i32 as *mut c_void,
+            0,
+        )
+    };
+    ok != 0 && on != 0
 }
 
 /// 当前显示模式（调用线程所在主屏）的刷新率，单位 Hz；取不到或返回 0/1 时按 60。
