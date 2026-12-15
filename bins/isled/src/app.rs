@@ -48,8 +48,10 @@ use isle_win32::wallpaper;
 
 /// 托盘回调消息（避开 `WM_APP+1/2` 的退出 / 重载信号）。
 const WM_ISLEDESK_TRAY: u32 = WM_APP + 3;
-/// 全局热键 ID。
+/// 全局热键 ID（主题切换）。
 const HOTKEY_ID: i32 = 1;
+/// 全局热键 ID（显示 / 隐藏 Dock）。
+const HOTKEY_DOCK_ID: i32 = 2;
 /// 调度定时器 ID。
 const TIMER_ID: usize = 1;
 /// 托盘图标 ID。
@@ -65,6 +67,7 @@ const MENU_PAUSE: usize = 1004;
 const MENU_OPEN_CONFIG: usize = 1005;
 const MENU_RELOAD: usize = 1006;
 const MENU_QUIT: usize = 1007;
+const MENU_DOCK: usize = 1008;
 
 /// 内核运行态，挂在主消息线程上。
 struct KernelState {
@@ -76,6 +79,7 @@ struct KernelState {
     /// 图标是否为本进程创建（`IDI_APPLICATION` 为系统共享图标，不能销毁）。
     icon_owned: bool,
     hotkey_registered: bool,
+    dock_hotkey_registered: bool,
     verbose: bool,
     config_path: PathBuf,
 }
@@ -92,6 +96,8 @@ fn state_lock() -> Option<MutexGuard<'static, KernelState>> {
 
 /// 命令行分发。返回进程退出码。
 pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::error::Error>> {
+    // 先声明 DPI 感知，再创建任何窗口：否则 125%/150% 下整个 Dock 会被系统拉伸。
+    isle_win32::apps::enable_dpi_awareness();
     if args.selftest {
         let opts = isle_selftest::Options {
             no_tray: args.no_tray,
@@ -239,6 +245,7 @@ fn run_kernel(
         hicon: 0,
         icon_owned: false,
         hotkey_registered: false,
+        dock_hotkey_registered: false,
         verbose,
         config_path: config_path.to_path_buf(),
     };
@@ -254,7 +261,17 @@ fn run_kernel(
     }
 
     // 5. 全局热键（被占用只写日志，继续跑）。
-    register_hotkey(hwnd, &loaded.config);
+    register_hotkeys(hwnd, &loaded.config);
+
+    // 5.5 Dock 表面（建不出来只写日志，内核继续跑）。
+    if loaded.config.dock.enabled {
+        match crate::dock::create(&loaded.config, hwnd as isize, initial, verbose) {
+            Ok(()) => log("info", "Dock 已启动", verbose),
+            Err(e) => log("warn", &format!("Dock 创建失败：{e}"), verbose),
+        }
+    } else {
+        log("info", "配置里 dock.enabled = false，不创建 Dock", verbose);
+    }
 
     // 6. 开机自启。
     sync_autostart(&loaded.config, verbose);
@@ -383,7 +400,11 @@ unsafe extern "system" fn kernel_wndproc(
             0
         }
         WM_HOTKEY => {
-            on_hotkey();
+            if wparam as i32 == HOTKEY_DOCK_ID {
+                crate::dock::toggle();
+            } else {
+                on_hotkey();
+            }
             0
         }
         WM_TIMER => {
@@ -415,12 +436,17 @@ unsafe extern "system" fn kernel_wndproc(
     }
 }
 
-/// 退出清理：注销热键 → 删托盘 → 销毁窗口。
+/// 退出清理：销毁 Dock → 注销热键 → 删托盘 → 销毁窗口。
 fn teardown(hwnd: HWND) {
+    crate::dock::destroy();
     if let Some(mut st) = state_lock() {
         if st.hotkey_registered {
             hotkey::unregister(st.hwnd, HOTKEY_ID);
             st.hotkey_registered = false;
+        }
+        if st.dock_hotkey_registered {
+            hotkey::unregister(st.hwnd, HOTKEY_DOCK_ID);
+            st.dock_hotkey_registered = false;
         }
         if st.tray_active {
             let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -649,6 +675,12 @@ fn show_menu(hwnd: HWND) {
     append_item(menu, checked(manual.is_none()), MENU_AUTO, "跟随日程");
     append_item(menu, checked(paused), MENU_PAUSE, "暂停调度");
     append_separator(menu);
+    append_item(
+        menu,
+        checked(crate::dock::is_visible()),
+        MENU_DOCK,
+        "显示 Dock",
+    );
     append_item(menu, MF_STRING, MENU_OPEN_CONFIG, "打开配置");
     append_item(menu, MF_STRING, MENU_RELOAD, "重新加载配置");
     append_separator(menu);
@@ -677,6 +709,7 @@ fn show_menu(hwnd: HWND) {
         MENU_DARK => set_manual(Some(Theme::Dark)),
         MENU_AUTO => set_manual(None),
         MENU_PAUSE => toggle_pause(),
+        MENU_DOCK => crate::dock::toggle(),
         MENU_OPEN_CONFIG => open_config(),
         MENU_RELOAD => on_reload(hwnd),
         MENU_QUIT => {
@@ -723,6 +756,8 @@ fn on_tick() {
         apply_theme_safe(&st.config, theme, st.verbose);
         apply_wallpaper(&st.config, theme, st.verbose);
         update_tooltip(st.hwnd as HWND, theme);
+        drop(st);
+        crate::dock::set_theme(theme);
     }
 }
 
@@ -735,6 +770,8 @@ fn on_hotkey() {
     apply_wallpaper(&st.config, theme, st.verbose);
     update_tooltip(st.hwnd as HWND, theme);
     log("info", &format!("热键切换到 {theme}"), st.verbose);
+    drop(st);
+    crate::dock::set_theme(theme);
 }
 
 /// 菜单：钉死 / 解除手动覆盖。
@@ -746,6 +783,8 @@ fn set_manual(theme: Option<Theme>) {
             apply_theme_safe(&st.config, target, st.verbose);
             apply_wallpaper(&st.config, target, st.verbose);
             update_tooltip(st.hwnd as HWND, target);
+            drop(st);
+            crate::dock::set_theme(target);
         }
         None => {
             // 回到跟随日程：立即补一次采样，避免等到下一个 tick。
@@ -791,27 +830,54 @@ fn apply_wallpaper(cfg: &Config, theme: Theme, verbose: bool) {
     }
 }
 
-/// 注册全局热键（解析失败 / 被占用都只写日志）。
-fn register_hotkey(hwnd: HWND, cfg: &Config) {
+/// 注册全局热键：主题切换 + Dock 显示/隐藏（解析失败 / 被占用都只写日志）。
+fn register_hotkeys(hwnd: HWND, cfg: &Config) {
     let verbose = state_lock().map(|st| st.verbose).unwrap_or(false);
-    let spec = match HotkeySpec::parse(&cfg.hotkeys.toggle_appearance) {
-        Ok(spec) => spec,
-        Err(e) => {
-            log("warn", &format!("热键解析失败：{e}"), verbose);
-            return;
-        }
-    };
-    match hotkey::register(hwnd as isize, HOTKEY_ID, &spec) {
-        Ok(()) => {
-            if let Some(mut st) = state_lock() {
-                st.hotkey_registered = true;
+
+    match HotkeySpec::parse(&cfg.hotkeys.toggle_appearance) {
+        Ok(spec) => match hotkey::register(hwnd as isize, HOTKEY_ID, &spec) {
+            Ok(()) => {
+                if let Some(mut st) = state_lock() {
+                    st.hotkey_registered = true;
+                }
             }
+            Err(e) => log(
+                "warn",
+                &format!("热键 {spec} 注册失败（被占用）：{e}"),
+                verbose,
+            ),
+        },
+        Err(e) => log("warn", &format!("热键解析失败：{e}"), verbose),
+    }
+
+    if cfg.dock.enabled {
+        match HotkeySpec::parse(&cfg.dock.toggle_hotkey) {
+            Ok(spec) => match hotkey::register(hwnd as isize, HOTKEY_DOCK_ID, &spec) {
+                Ok(()) => {
+                    if let Some(mut st) = state_lock() {
+                        st.dock_hotkey_registered = true;
+                    }
+                }
+                Err(e) => log(
+                    "warn",
+                    &format!("Dock 热键 {spec} 注册失败（被占用）：{e}"),
+                    verbose,
+                ),
+            },
+            Err(e) => log("warn", &format!("Dock 热键解析失败：{e}"), verbose),
         }
-        Err(e) => log(
-            "warn",
-            &format!("热键 {spec} 注册失败（被占用）：{e}"),
-            verbose,
-        ),
+    }
+}
+
+/// 注销两条全局热键。
+fn unregister_hotkeys(st: &mut KernelState) {
+    if st.hotkey_registered {
+        hotkey::unregister(st.hwnd, HOTKEY_ID);
+        st.hotkey_registered = false;
+    }
+    if st.dock_hotkey_registered {
+        hotkey::unregister(st.hwnd, HOTKEY_DOCK_ID);
+        st.dock_hotkey_registered = false;
     }
 }
 
@@ -845,13 +911,13 @@ fn on_reload(hwnd: HWND) {
         st.scheduler
             .set_debounce_ms(loaded.config.schedule.debounce_ms);
         st.scheduler.set_paused(loaded.config.schedule.paused);
-        if st.hotkey_registered {
-            hotkey::unregister(st.hwnd, HOTKEY_ID);
-            st.hotkey_registered = false;
-        }
+        unregister_hotkeys(&mut st);
+        let theme = st.scheduler.applied();
+        drop(st);
+        crate::dock::apply(&loaded.config, theme);
     }
 
-    register_hotkey(hwnd, &loaded.config);
+    register_hotkeys(hwnd, &loaded.config);
     sync_autostart(&loaded.config, true);
     on_tick();
     log("info", "配置已重新加载", true);

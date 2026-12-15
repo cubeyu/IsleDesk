@@ -7,7 +7,7 @@
   IsleDesk-v<Version>-windows-x64.zip。缺失的文档 / 示例配置只告警，不阻断打包。
 
 .PARAMETER Version
-  发布版本号（取自根 Cargo.toml 的 [workspace.package] version），默认 0.0.1。
+  发布版本号（取自根 Cargo.toml 的 [workspace.package] version），默认 0.0.2。
 
 .PARAMETER ExePath
   编译产物 isled.exe 路径，默认 target/release/isled.exe。
@@ -19,12 +19,12 @@
   仓库根目录（用于查找 README.md / RUNBOOK.md / LICENSE），默认脚本上级目录。
 
 .EXAMPLE
-  pwsh tools/package.ps1 -Version 0.0.1 -ExePath target/release/isled.exe
+  pwsh tools/package.ps1 -Version 0.0.2 -ExePath target/release/isled.exe
 #>
 
 [CmdletBinding()]
 param(
-    [string]$Version = '0.0.1',
+    [string]$Version = '0.0.2',
     [string]$ExePath = 'target/release/isled.exe',
     [string]$OutDir = 'dist',
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)

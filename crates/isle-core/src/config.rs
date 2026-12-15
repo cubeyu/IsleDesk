@@ -11,6 +11,8 @@ use thiserror::Error;
 
 use isle_appearance::{MinOfDay, Theme};
 
+use crate::dock::{DockEdge, DockMaterial};
+
 /// 当前代码支持的配置结构版本。
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -75,6 +77,8 @@ pub struct Config {
     pub wallpaper: WallpaperConfig,
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub dock: DockConfig,
     #[serde(default)]
     pub advanced: AdvancedConfig,
 }
@@ -254,6 +258,90 @@ fn default_toggle_hotkey() -> String {
     "Ctrl+Alt+L".to_string()
 }
 
+/// Dock 表面配置（对应设计稿 `design/dock.html` 与开发文档 §6.1）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockConfig {
+    /// 是否显示 Dock
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 停靠边：v0.0.2 只实现 `bottom`，`left`/`right` 会被回退
+    #[serde(default)]
+    pub position: DockEdge,
+    /// 底板材质：liquid-glass（默认）/ acrylic / neumorph / pixel
+    #[serde(default)]
+    pub material: DockMaterial,
+    /// 整体缩放 0.6–1.6
+    #[serde(default = "default_dock_scale")]
+    pub scale: f64,
+    /// 自动隐藏（指针离开后收成贴边窄条）
+    #[serde(default)]
+    pub auto_hide: bool,
+    /// 悬停鱼眼放大
+    #[serde(default = "default_true")]
+    pub magnify: bool,
+    /// 图标下方运行指示点
+    #[serde(default = "default_true")]
+    pub show_indicators: bool,
+    /// 图标目标：可执行文件路径，留空表示使用内置默认集合
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// 显示 / 隐藏 Dock 的全局热键
+    #[serde(default = "default_dock_hotkey")]
+    pub toggle_hotkey: String,
+}
+
+/// Dock 图标数量上限（超出的条目在修复时截断）。
+pub const DOCK_MAX_ITEMS: usize = 16;
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: DockEdge::Bottom,
+            material: DockMaterial::LiquidGlass,
+            scale: default_dock_scale(),
+            auto_hide: false,
+            magnify: true,
+            show_indicators: true,
+            items: Vec::new(),
+            toggle_hotkey: default_dock_hotkey(),
+        }
+    }
+}
+
+fn default_dock_scale() -> f64 {
+    1.0
+}
+
+fn default_dock_hotkey() -> String {
+    "Ctrl+Alt+D".to_string()
+}
+
+impl DockConfig {
+    /// 校验并返回修复后的副本（非法值回填默认）。
+    pub fn repaired(&self) -> Self {
+        let d = DockConfig::default();
+        let mut cfg = self.clone();
+        if !cfg.scale.is_finite() || !(0.6..=1.6).contains(&cfg.scale) {
+            cfg.scale = d.scale;
+        }
+        if cfg.position != DockEdge::Bottom {
+            cfg.position = DockEdge::Bottom;
+        }
+        cfg.items = cfg
+            .items
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .take(DOCK_MAX_ITEMS)
+            .collect();
+        if crate::hotkey::HotkeySpec::parse(&cfg.toggle_hotkey).is_err() {
+            cfg.toggle_hotkey = d.toggle_hotkey;
+        }
+        cfg
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdvancedConfig {
     /// 写入 `HKCU\...\CurrentVersion\Run`
@@ -285,6 +373,7 @@ impl Default for Config {
             theme: ThemeConfig::default(),
             wallpaper: WallpaperConfig::default(),
             hotkeys: HotkeyConfig::default(),
+            dock: DockConfig::default(),
             advanced: AdvancedConfig::default(),
         }
     }
@@ -400,6 +489,10 @@ impl Config {
         if self.advanced.log_retention_count == 0 {
             self.advanced.log_retention_count = d.advanced.log_retention_count;
         }
+        let dock = self.dock.repaired();
+        if dock != self.dock {
+            self.dock = dock;
+        }
         self.schema_version = SCHEMA_VERSION;
     }
 
@@ -511,6 +604,47 @@ impl Config {
             out.push(ConfigIssue {
                 code: "E_CONFIG_CONFLICT",
                 key: "hotkeys.toggle_appearance".into(),
+                message: e.to_string(),
+            });
+        }
+        if !self.dock.scale.is_finite() || !(0.6..=1.6).contains(&self.dock.scale) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "dock.scale".into(),
+                message: format!("Dock 缩放必须在 [0.6, 1.6]，实际 {}", self.dock.scale),
+            });
+        }
+        if self.dock.position != DockEdge::Bottom {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_UNSUPPORTED",
+                key: "dock.position".into(),
+                message: format!(
+                    "v0.0.2 只支持 bottom，{} 将按 bottom 渲染",
+                    self.dock.position.as_str()
+                ),
+            });
+        }
+        if self.dock.items.len() > DOCK_MAX_ITEMS {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_RANGE",
+                key: "dock.items".into(),
+                message: format!(
+                    "Dock 图标最多 {DOCK_MAX_ITEMS} 个，实际 {}",
+                    self.dock.items.len()
+                ),
+            });
+        }
+        if self.dock.items.iter().any(|s| s.trim().is_empty()) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_FORMAT",
+                key: "dock.items".into(),
+                message: "Dock 图标目标不能为空字符串".into(),
+            });
+        }
+        if let Err(e) = crate::hotkey::HotkeySpec::parse(&self.dock.toggle_hotkey) {
+            out.push(ConfigIssue {
+                code: "E_CONFIG_CONFLICT",
+                key: "dock.toggle_hotkey".into(),
                 message: e.to_string(),
             });
         }
@@ -948,5 +1082,73 @@ lon = 114.0
         let text = "[wallpaper]\nenabled = true\nlight_path = \"a.png\"\n";
         let (_, issues) = Config::parse(text).unwrap();
         assert!(issues.iter().any(|i| i.code == "E_CONFIG_DEPENDENCY"));
+    }
+
+    #[test]
+    fn dock_section_roundtrips_with_defaults() {
+        let cfg = Config::default();
+        let text = cfg.to_toml().unwrap();
+        assert!(text.contains("[dock]"), "默认配置应写出 dock 段：{text}");
+        let (back, issues) = Config::parse(&text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(back.dock, DockConfig::default());
+        assert!(back.dock.enabled);
+        assert_eq!(back.dock.material, DockMaterial::LiquidGlass);
+        assert_eq!(back.dock.toggle_hotkey, "Ctrl+Alt+D");
+    }
+
+    #[test]
+    fn dock_partial_section_uses_defaults() {
+        let (cfg, issues) = Config::parse("[dock]\nauto_hide = true\n").unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(cfg.dock.auto_hide);
+        assert_eq!(cfg.dock.scale, 1.0);
+        assert!(cfg.dock.items.is_empty());
+    }
+
+    #[test]
+    fn dock_side_position_is_flagged_and_repaired() {
+        let (cfg, issues) = Config::parse("[dock]\nposition = \"left\"\n").unwrap();
+        assert!(
+            issues.iter().any(|i| i.key == "dock.position"),
+            "{issues:?}"
+        );
+        let (fixed, _) = cfg.sanitized();
+        assert_eq!(fixed.dock.position, DockEdge::Bottom);
+    }
+
+    #[test]
+    fn dock_scale_out_of_range_is_repaired() {
+        let (cfg, issues) = Config::parse("[dock]\nscale = 3.0\n").unwrap();
+        assert!(issues.iter().any(|i| i.key == "dock.scale"), "{issues:?}");
+        let (fixed, _) = cfg.sanitized();
+        assert_eq!(fixed.dock.scale, 1.0);
+    }
+
+    #[test]
+    fn dock_items_are_trimmed_and_capped() {
+        let cfg = DockConfig {
+            items: vec![
+                "   ".to_string(),
+                "  C:\\Windows\\notepad.exe  ".to_string(),
+            ],
+            ..Default::default()
+        };
+        let fixed = cfg.repaired();
+        assert_eq!(fixed.items, vec!["C:\\Windows\\notepad.exe".to_string()]);
+
+        let many = DockConfig {
+            items: (0..40).map(|i| format!("app{i}.exe")).collect(),
+            ..Default::default()
+        };
+        assert_eq!(many.repaired().items.len(), DOCK_MAX_ITEMS);
+    }
+
+    #[test]
+    fn dock_hotkey_must_parse() {
+        let (cfg, issues) = Config::parse("[dock]\ntoggle_hotkey = \"不是热键\"\n").unwrap();
+        assert!(issues.iter().any(|i| i.key == "dock.toggle_hotkey"));
+        let (fixed, _) = cfg.sanitized();
+        assert_eq!(fixed.dock.toggle_hotkey, "Ctrl+Alt+D");
     }
 }

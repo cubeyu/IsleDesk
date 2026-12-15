@@ -9,12 +9,14 @@
 
 #![cfg(windows)]
 
+pub mod apps;
 pub mod autostart;
 pub mod clock;
 pub mod error;
 pub mod hotkey;
 pub mod instance;
 pub mod registry;
+pub mod surface;
 pub mod wallpaper;
 
 pub use error::WinError;

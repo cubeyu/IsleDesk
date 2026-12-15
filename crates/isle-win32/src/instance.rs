@@ -4,7 +4,7 @@
 //! `--quit` 通过 `FindWindowW` 找到内核窗口，投递 `WM_ISLEDESK_QUIT`。
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, WPARAM,
+    CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, WPARAM,
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
@@ -43,6 +43,10 @@ pub struct AlreadyRunning;
 /// 尝试获取单实例锁。
 pub fn acquire() -> Result<InstanceGuard, AlreadyRunning> {
     let name = wide(MUTEX_NAME);
+    // 必须先清零 last error：`CreateMutexW` 只在"已存在"时写 183，成功新建时不写，
+    // 于是同一个线程里更早的某个 API 留下的 183 会被这里读到，误判成"已有实例在跑"
+    // ——实测表现是：前一个实例刚退、下一个实例自己退出，Dock 根本没起来。
+    unsafe { SetLastError(0) };
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if handle.is_null() {
         // 拿不到互斥体不是"已有实例"，按失败处理但让调用方继续（宁可多开也不崩）
@@ -96,5 +100,21 @@ pub fn request_reload() -> Result<(), WinError> {
         Err(WinError::last("PostMessageW(WM_ISLEDESK_RELOAD)"))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_acquire_in_same_process_is_already_running() {
+        let first = acquire();
+        assert!(first.is_ok(), "第一次应拿到锁");
+        assert!(
+            matches!(acquire(), Err(AlreadyRunning)),
+            "同进程第二次应当报告已有实例在跑"
+        );
+        drop(first);
     }
 }

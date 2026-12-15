@@ -203,7 +203,7 @@ jobs:
         run: |
           $toml = Get-Content -LiteralPath 'Cargo.toml' -Raw
           $inSection = $false
-          $resolved = '0.0.1'
+          $resolved = '0.0.2'
           foreach ($line in ($toml -split "`n")) {
             if ($line -match '^\s*\[(.+)\]\s*$') {
               $inSection = ($Matches[1] -eq 'workspace.package')
@@ -252,15 +252,53 @@ jobs:
           draft: false
           prerelease: true
           body: |
-            v${{ env.VERSION }} alpha — 首晚可用版本。
+            ## IsleDesk v${{ env.VERSION }} — first build with a working Dock
 
-            **怎么用**：下载 `IsleDesk-v${{ env.VERSION }}-windows-x64.zip` → 解压 → 双击 `isled.exe`。
-            托盘区出现绿色图标即成功（不会弹窗，这是托盘程序）。右键图标有菜单，退出选「退出」。
+            Download `IsleDesk-v${{ env.VERSION }}-windows-x64.zip`, unzip it, run `isled.exe`.
+            A green tray icon means it is running (no main window — it is a tray app).
+            The Dock appears as a floating glass bar at the bottom centre of the primary display.
 
-            **先读 `RUNBOOK.md`**：里面有一键还原脚本、注册表改动清单、排查顺序。
+            **What works in this build**
 
-            **自检**：`isled.exe --selftest --verbose`、`isled.exe --diagnose`。
-            本版本只做托盘 + 主题调度，Dock / 顶栏 / 岛 / 设置台尚未实现。
+            - Tray icon with right-click menu (theme switch / pause / quit).
+            - **Dock surface**: bottom-centred floating bar, live taskbar icons, fish-eye magnification
+              (1.5x, neighbours carried at 15% weight), click to launch / activate, right-click menu per item,
+              activity indicator dots, auto-hide (edge trigger + delay), global hotkey to toggle.
+            - Automatic dark / light theme routing driven by the registry setting.
+            - Single-instance guard; `--quit` shuts down cleanly with no residual window or process.
+
+            **Not in this build**: top bar, dynamic island, settings console, left/right dock placement
+            (a `left`/`right` value in config falls back to `bottom` and logs `E_CONFIG_UNSUPPORTED`).
+
+            **Verify it yourself**: `isled.exe --selftest --verbose`, `isled.exe --diagnose`.
+            Read `RUNBOOK.md` first — it holds the one-click restore script, the registry-change list and the
+            troubleshooting order.
+
+            Known limit: this alpha is signed with nothing, so SmartScreen may warn on first launch.
+
+            ---
+
+            ## IsleDesk v${{ env.VERSION }} — 第一个 Dock 能真正跑起来的版本
+
+            下载 `IsleDesk-v${{ env.VERSION }}-windows-x64.zip` → 解压 → 双击 `isled.exe`。
+            托盘区出现绿色图标即代表已在运行（不弹主窗口，这是托盘程序）。
+            Dock 是主屏底部居中的一条悬浮玻璃条。
+
+            **本版本能用的东西**
+
+            - 托盘图标 + 右键菜单（切换主题 / 暂停 / 退出）。
+            - **Dock 表面**：底部居中悬浮条、读任务栏已固定图标、鱼眼放大（1.5 倍，左右邻格按 15% 权重被带动）、
+              点击启动或切前台、单图标右键菜单、活动指示点、自动隐藏（贴边触发 + 延时收起）、全局热键唤出。
+            - 跟随系统深浅色自动切换主题。
+            - 单实例保护；`--quit` 干净退出，不留窗口与进程。
+
+            **本版本没有**：顶栏、动态岛、设置台；Dock 只支持底部停靠（配置写 `left`/`right` 会回退成 `bottom`
+            并记 `E_CONFIG_UNSUPPORTED`）。
+
+            **自己验一遍**：`isled.exe --selftest --verbose`、`isled.exe --diagnose`。
+            先读 `RUNBOOK.md`——一键还原脚本、注册表改动清单、排查顺序都在里面。
+
+            已知限制：alpha 版本未做代码签名，首次运行可能被 SmartScreen 拦一下。
 
   # 无人值守反馈通道：任一 job 失败时，把失败步骤的日志尾部提交回仓库 .ci/last-error.log，
   # 便于在没有 Actions 日志读取权限的环境里定位问题。成功后不提交任何东西。

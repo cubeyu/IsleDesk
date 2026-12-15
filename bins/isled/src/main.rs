@@ -14,6 +14,8 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod dock;
 
 use std::path::PathBuf;
 

@@ -18,20 +18,20 @@
   <a href="README.zh-CN.md">中文</a>
 </p>
 
-<p align="center"><sub>Alpha v0.0.1 · Windows 10 / 11 · x64 · Rust + Win32 · no Electron, no WebView in the kernel · MIT</sub></p>
+<p align="center"><sub>Alpha v0.0.2 · Windows 10 / 11 · x64 · Rust + Win32 · no Electron, no WebView in the kernel · MIT</sub></p>
 
 ## What this is
 
-IsleDesk is being built as four layers. Only the first one ships today; the other three have designs, gates and a repository, but no code you can run yet. The table is the honest version.
+IsleDesk is being built as four layers. The first two have something you can run; the other two have designs, gates and a repository, but no code that talks to each other yet. The table is the honest version.
 
 | Layer | What it is | Where it is |
 | --- | --- | --- |
 | Kernel | `isled.exe`, Rust + Win32: solar elevation → luminance → a scheduling state machine → the two Windows theme values | **Works.** Schedules, debounces, survives restart, self-tests |
-| Material system | Liquid glass / acrylic / soft-neumorphic / pixel-block, as one parameterised pipeline rather than four hand-drawn skins | Designed in `design/`, not implemented in the kernel |
-| Surfaces | Dock, top bar, desktop island, Stage Manager — native layered windows, no web views | Designed in `design/`, not implemented |
+| Surfaces | Dock, top bar, desktop island, Stage Manager — native layered windows, no web views | **Dock works** (v0.0.2). Top bar, island and Stage Manager are still design only |
+| Material system | Liquid glass / acrylic / soft-neumorphic / pixel-block, as one parameterised pipeline rather than four hand-drawn skins | Designed in `design/`; the Dock ships a first self-drawn glass pass, not the full pipeline |
 | Settings | Tauri v2 app sharing the same four material presets | Mock backend in `apps/settings/`, not wired to the kernel |
 
-In one sentence: **the brain that decides how everything should look is running; the things it is supposed to make look good do not exist yet.**
+In one sentence: **the brain that decides how everything should look is running, and one of the things it draws — the Dock — now exists and moves.**
 
 ## Why it exists
 
@@ -51,20 +51,27 @@ That is the whole bet: **appearance is a continuous quantity, not a theme flag.*
 
 ## What works today
 
-v0.0.1 is a tray application with a scheduler in it. Everything below was run on Windows 11 before release.
+v0.0.2 is a tray application with a scheduler in it, plus a Dock you can actually use. Everything below was run on Windows 11 before release.
 
 | Thing | How it behaves |
 | --- | --- |
-| Tray icon and menu | Green rounded icon. Right-click: light / dark / follow schedule / pause scheduling / open config / reload config / quit |
+| **Dock surface** | A self-drawn layered window, 334×107 DIP, bottom-centred on the primary work area. No web view, no acrylic cheat: the panel, shadow and indicators are rasterised per frame into a 32-bit DIB |
+| Dock magnification | Hover an icon and it grows to 1.5× over ~180 ms on an ease-out curve; neighbours are carried along at 15% weight, so the bar breathes instead of snapping. Every icon keeps a fixed slot centre, so nothing shifts sideways and the last icon is never clipped |
+| Dock items | Real taskbar-pinned apps, icon and label read from the shell (falling back to a built-in set when nothing is pinned). Left click launches or brings the app forward |
+| Dock right-click | One menu on the bar: show / hide the Dock, launch any item by name, open the config folder, reload the config, quit |
+| Dock indicators | A dot under the icon of every app that has a window open, tinted with the current theme accent |
+| Dock hide / show | Optional auto-hide: the bar collapses to a thin sliver at the screen edge after a delay and springs back when the pointer touches that edge. `Ctrl+Alt+D` (or either menu) toggles the whole Dock |
+| Dock materials | Four presets behind one rasteriser: liquid glass (default), acrylic, soft neumorph, pixel block — `[dock] material` |
+| Tray icon and menu | Green rounded icon. Right-click: light / dark / follow schedule / pause scheduling / open config / reload config / toggle Dock / quit |
 | Scheduled switching | Two modes. **Fixed times** (e.g. 07:00 light, 19:00 dark) or **solar** — elevation for your latitude and longitude, mapped through a curve to luminance 0..1 |
 | Crossing the line | Luminance is continuous; the theme flips only when it crosses 0.5, with an 8-second debounce so a cloudy sunrise does not flap your desktop |
 | Global hotkey | `Ctrl+Alt+L` toggles immediately and pins the state until the next scheduled boundary |
 | Launch at login | One `HKCU\...\Run` value. Off unless you ask for it |
 | Wallpaper | Basic switching included; `IDesktopWallpaper` per-monitor control is not |
-| Configuration | `%APPDATA%\IsleDesk\config.toml`, sample shipped in the zip |
+| Configuration | `%APPDATA%\IsleDesk\config.toml`, sample shipped in the zip. A `[dock]` section holds `enabled`, `position`, `material`, `scale`, `auto_hide`, `magnify`, `show_indicators`, `items`, `toggle_hotkey` |
 | Self-test | `isled.exe --selftest --verbose` — config round-trip, hotkey parsing, solar curve, debounce state machine, registry backup/restore. 5 checks, exit code 0 when green |
 | Diagnostics | `isled.exe --diagnose` — config path, active mode, current theme values, next switch time, whether the kernel is already running |
-| Build gate | CI on `windows-latest`: fmt, clippy `-D warnings`, tests, release build, a headless self-test that must exit 0, and a real smoke test that starts the process, holds it 8 seconds and shuts it down cleanly |
+| Build gate | CI on `windows-latest`: fmt, clippy `-D warnings`, 110 unit tests, release build, a headless self-test that must exit 0, and a real smoke test that starts the process, holds it 8 seconds and shuts it down cleanly. A separate 16-check Dock smoke script (`tools/qa/dock-smoke.ps1`) measures the magnified icon widths pixel by pixel from dumped frames |
 
 What it writes to your system, in full: `AppsUseLightTheme` and `SystemUsesLightTheme` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, and the Run entry if you enable autostart. Nothing else. Rollback is in [RUNBOOK.md](RUNBOOK.md).
 
@@ -72,10 +79,11 @@ What it writes to your system, in full: `AppsUseLightTheme` and `SystemUsesLight
 
 This is where the project actually is, written down instead of hidden.
 
-- **No Dock.** No magnification, no running indicators, no window parking. Nothing dock-shaped exists in the shipped binary.
 - **No top bar.** Not the 36 DIP bar, not the menus, not the status items.
 - **No desktop island.** Not the 128×48 idle pill, not the expanded 320/360 states, not the 220 ms transition.
 - **No Stage Manager.** Groups, the side strip, the parked-window thumbnails — none of it.
+- **The Dock is bottom-only, primary-display-only.** `position = "left"` or `"right"` falls back to `bottom` and logs `E_CONFIG_UNSUPPORTED`. Multi-monitor Docks, window parking and drag-to-reorder are not implemented.
+- **No real glass.** The Dock composites its own semi-transparent panel with a soft shadow; it does not sample the desktop behind it. Wallpaper-aware refraction is the material pipeline's job (next milestone), not this build's.
 - **No material system in code.** The liquid-glass stack (eight layers, ink at 42% on dark ground) exists as design tokens and HTML, not as a compositor pipeline.
 - **No title-bar fusion.** The three-tier plan (A: `DwmSetWindowAttribute` tinting, B: self-drawn, C: overlay proxy with `hit_rects` forwarding) is designed and documented; none of the tiers is implemented.
 - **No settings app.** There is an eleven-page clickable prototype with a mock backend; it does not talk to the kernel.
@@ -85,15 +93,15 @@ This is where the project actually is, written down instead of hidden.
 
 ## Install
 
-Download `IsleDesk-v0.0.1-windows-x64.zip` from [Releases](https://github.com/cubeyu/IsleDesk/releases), unzip anywhere, double-click `isled.exe`.
+Download `IsleDesk-v0.0.2-windows-x64.zip` from [Releases](https://github.com/cubeyu/IsleDesk/releases), unzip anywhere, double-click `isled.exe`.
 
 ```
-https://github.com/cubeyu/IsleDesk/releases/download/v0.0.1/IsleDesk-v0.0.1-windows-x64.zip
+https://github.com/cubeyu/IsleDesk/releases/download/v0.0.2/IsleDesk-v0.0.2-windows-x64.zip
 ```
 
 If `github.com` is unreachable on your network, prefix the same URL with a mirror such as `https://gh-proxy.com/`.
 
-A green tray icon means it started. No window opens — it is a tray application. To stop it: tray → quit, or `isled.exe --quit`.
+A green tray icon means it started, and the Dock appears at the bottom of your primary screen. No window opens — it is a tray application. To stop it: tray → quit, or `isled.exe --quit`.
 
 Check it before trusting it:
 
@@ -114,7 +122,7 @@ The development document fixes the milestone order; the week counts assume one p
 | --- | --- | --- |
 | P0 | Kernel, tray, scheduling, CI (shipped as v0.0.1) | done |
 | P1 | Appearance bus + material pipeline as a library | 3 |
-| P2 | Dock: magnification, running indicators, window parking | 4 |
+| P2 | Dock: magnification, running indicators, window parking (magnification + indicators shipped as v0.0.2; parking and drag-to-reorder remain) | 4 |
 | P3 | Top bar: menus, status items, calendar surface | 3 |
 | P4a / P4b | Stage Manager: grouping and ledger / rendering and thumbnails | 3 + 3 |
 | P5 | Desktop island: idle pill, expansion, multi-task state | 3 |
@@ -131,7 +139,15 @@ cargo check --target x86_64-pc-windows-msvc   # Windows target compile check
 
 Linking needs the MSVC toolchain **and the Windows SDK**; having Visual Studio alone is not enough (`LNK1181: cannot open kernel32.lib` is the symptom).
 
+Without the Windows SDK, build on the GNU host instead — a portable mingw-w64 enables a full release build on a machine that has no Visual Studio at all:
+
+```bash
+cargo +stable-x86_64-pc-windows-gnu build --release --bin isled
+```
+
 `.github/workflows/ci.yml` runs three jobs: `linux-tests` (fmt, clippy, tests on the pure-logic crates), `windows-build` (fmt, clippy, tests, release build, headless self-test must exit 0, 8-second smoke test, artifact upload) and `release` (packages `IsleDesk-v<version>-windows-x64.zip` and publishes a GitHub Release on a `v*` tag).
+
+For the Dock there is a separate on-machine gate: `pwsh -NoProfile -File tools/qa/dock-smoke.ps1` starts a real instance, dumps composited frames to BMP, measures each icon's visible width pixel by pixel and asserts the magnification is local — 16 checks, no manual clicking. It needs pwsh 7 (Windows PowerShell 5.1 misparses UTF-8 scripts without a BOM).
 
 ## Repository layout
 
@@ -139,13 +155,13 @@ Linking needs the MSVC toolchain **and the Windows SDK**; having Visual Studio a
 | --- | --- |
 | `crates/isle-core` | Pure logic: config model, version migration, validation, path derivation, hotkey parsing |
 | `crates/isle-appearance` | Pure logic: solar elevation → luminance → scheduling state machine, no Win32 |
-| `crates/isle-win32` | Thin Win32 wrappers: theme registry, autostart, global hotkey, wallpaper, single-instance mutex |
+| `crates/isle-win32` | Thin Win32 wrappers: theme registry, autostart, global hotkey, wallpaper, single-instance mutex, DIB surface presentation, shell icons / window enumeration |
 | `crates/isle-selftest` | `--selftest` and `--diagnose` |
-| `bins/isled` | Kernel entry point: CLI dispatch and desktop wiring |
+| `bins/isled` | Kernel entry point: CLI dispatch and desktop wiring, plus `dock.rs` (the Dock window) |
 | `design/` | HTML prototypes and tokens for Dock, bar, island, materials, settings |
 | `apps/settings/` | Settings app prototype on a mock backend |
 | `docs/` | Development document (18 chapters), QA plans, index |
-| `tools/` | Packaging, solar ephemeris fixture generation, QA scripts |
+| `tools/` | Packaging, solar ephemeris fixture generation, QA scripts (`tools/qa/dock-smoke.ps1`) |
 | `tests/` | Acceptance plan mapping and fixtures |
 
 The development document is the reason this repository is unusually honest about itself: 18 chapters, 74 machine-checkable criteria across milestones M0–M7, and every assumption marked as verified or not.

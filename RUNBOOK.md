@@ -1,12 +1,12 @@
-# IsleDesk 运行手册（v0.0.1 alpha）
+# IsleDesk 运行手册（v0.0.2 alpha）
 
 ## 1. 这是什么
 
-IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻或太阳高度角）自动切换系统亮/暗主题，附带全局热键手动切换、开机自启和基础壁纸切换。当前为 **v0.0.1 alpha**，只做托盘 + 主题调度，不包含 Dock、顶栏、桌面岛、台前调度和图形设置台（见第 7 节）。
+IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻或太阳高度角）自动切换系统亮/暗主题，附带全局热键手动切换、开机自启和基础壁纸切换。当前为 **v0.0.2 alpha**：托盘 + 主题调度 + 一条主屏贴底的 Dock。不包含顶栏、桌面岛、台前调度和图形设置台（见第 7 节）。
 
 ## 2. 怎么跑
 
-1. 解压 Release 包里的 `IsleDesk-v0.0.1-windows-x64.zip`。
+1. 解压 Release 包里的 `IsleDesk-v0.0.2-windows-x64.zip`。
 2. 双击 `isled.exe`。
 3. 托盘区出现绿色图标即成功。**没有窗口弹出是正常的**——这是托盘常驻程序，不像普通桌面程序那样开一个主窗口。
 
@@ -47,8 +47,26 @@ IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻�
 | 跟随日程 | 恢复自动调度，按配置里的 `schedule.mode`（fixed / solar）切换 |
 | 暂停调度 | 勾选后停止自动切换，保持当前选择；再点一次取消暂停 |
 | 打开配置 | 用系统默认编辑器打开 `config.toml` |
-| 重新加载配置 | 不重启进程，重新读取 `config.toml` 并应用 |
-| 退出 | 请求内核退出，释放单实例互斥体 |
+| 重新加载配置 | 不重启进程，重新读取 `config.toml` 并应用（Dock 的材质、缩放、自动隐藏随之生效） |
+| 开关 Dock | 显示 / 隐藏 Dock（与 `Ctrl+Alt+D` 等价） |
+| 退出 | 请求内核退出，释放单实例互斥体，Dock 窗口一并销毁 |
+
+### Dock
+
+Dock 是主屏工作区底部居中的一条悬浮窗口，独立于托盘存在。
+
+| 操作 | 行为 |
+| --- | --- |
+| 悬停图标 | 该格放大到 1.5 倍（约 180 ms 缓出），左右邻格按 15% 权重被带动；每格中心固定，整行不横移 |
+| 左键图标 | 启动该应用；已在运行时切到前台 |
+| 右键 Dock 任意位置 | 弹出整条菜单：显示/隐藏 Dock、按名字启动任一项、打开配置目录、重新加载配置、退出 |
+| `Ctrl+Alt+D` | 整体显示 / 隐藏 Dock（可在 `config.toml` 的 `dock.toggle_hotkey` 改） |
+| 图标列表 | 默认读任务栏已固定的应用（上限 16 个）；`dock.items` 填可执行文件路径可覆盖 |
+| 自动隐藏 | `dock.auto_hide = true` 后，指针离开即收成贴边窄条，指针碰边弹回 |
+| 材质 | `dock.material`：`liquid-glass`（默认）/ `acrylic` / `neumorph` / `pixel` |
+| 缩放 | `dock.scale`：0.6–1.6，默认 1.0；改完用「重新加载配置」 |
+
+改 Dock 配置后不需要重启进程，托盘「重新加载配置」会重建图标列表并按新参数重排；`dock.items` 里指向不存在路径的条目不会让程序出错，只是那一格画不出图标（空白格），从列表里删掉即可。
 
 ### 托盘图标双击
 
@@ -100,7 +118,7 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run
 %APPDATA%\IsleDesk\isled.log
 ```
 
-> 路径偏差说明：v1.0 开发文档 §7.3 写的是 `%LOCALAPPDATA%\IsleDesk\config\`；v0.0.1 alpha 实现已简化为上面的 `%APPDATA%\IsleDesk\config.toml`，以本手册和代码为准。
+> 路径偏差说明：v1.0 开发文档 §7.3 写的是 `%LOCALAPPDATA%\IsleDesk\config\`；v0.0.1 起的实现已简化为上面的 `%APPDATA%\IsleDesk\config.toml`，以本手册和代码为准。
 
 ### 4.4 单实例
 
@@ -111,7 +129,7 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run
 下面这段 PowerShell 脚本可以直接整段粘贴执行：请求运行中的实例退出 → 删除自启值 → 还原主题 → 可选删除应用数据目录。每一步都会打印做了什么，每步都有存在性判断。
 
 ```powershell
-# IsleDesk 一键还原脚本（v0.0.1 alpha）
+# IsleDesk 一键还原脚本（v0.0.2 alpha）
 $ErrorActionPreference = 'Stop'
 
 # 1. 定位 isled.exe：优先脚本同目录，其次 PATH。
@@ -240,13 +258,29 @@ isled.exe --selftest --verbose
 | 退出后进程还在 | 退出消息未投递成功，或被强退 | 执行 `isled.exe --quit`；仍残留就在任务管理器结束 `isled.exe` |
 | 启动即退出，退出码 3 | 已有实例在跑（互斥体 `Local\IsleDesk.Kernel`） | 先 `isled.exe --quit` 退出旧实例，再重新启动 |
 
+### 6.5 Dock 专项
+
+Dock 是自绘窗口，出问题的表现和托盘完全不同，先按这张表定位，再决定要不要改配置。
+
+| 症状 | 可能原因 | 处理 |
+| --- | --- | --- |
+| 托盘起来了，屏幕底部没有 Dock | `dock.enabled = false`；或曾经按过 `Ctrl+Alt+D` 隐藏；或主屏工作区被别的全屏窗口占住 | 托盘菜单「开关 Dock」；改 `dock.enabled = true` 后「重新加载配置」；退出全屏应用再看 |
+| Dock 在，但一个图标都没有 | 任务栏一个应用都没固定，且 `dock.items` 为空 | 固定几个应用到任务栏，或往 `dock.items` 填 exe 路径，然后「重新加载配置」 |
+| 图标点了没反应 | 目标 exe 已被卸载 / 路径失效 | 看 ShellExecute 的失败日志；把它从 `dock.items` 移除，或重新固定到任务栏 |
+| 悬停不放大 | `dock.magnify = false` | 改 `true` 后「重新加载配置」 |
+| 图标被底板边缘切掉 | 缩放 `dock.scale` 太大，超出工作区可见范围 | 把 `scale` 调回 1.0；这是布局参数问题，不是渲染 bug |
+| Dock 位置偏了 / 一半在屏幕外 | 显示器分辨率或 DPI 变了，Dock 没跟随 | 退出（`--quit`）后重启；`--diagnose` 里能看到当前 DPI 与工作区矩形 |
+| 自动隐藏后唤不回来 | 指针没有真正贴到屏幕边缘（多屏时容易贴错屏） | 用 `Ctrl+Alt+D` 先显式唤出，再确认 `auto_hide` 是否真的需要 |
+| 想确认放大到底有没有生效 | — | 关掉其他实例后跑 `pwsh -NoProfile -File tools/qa/dock-smoke.ps1`（需在仓库根目录、装有 pwsh 7）；它会把帧落成 BMP 放在 `target\qa-dock\` 并逐像素量宽度 |
+
 ## 7. 已知限制
 
-以下是 v0.0.1 alpha 的实际状态，不做美化：
+以下是 v0.0.2 alpha 的实际状态，不做美化：
 
 - 壁纸只做基础版：走 `SystemParametersInfoW(SPI_SETDESKWALLPAPER)`，不是 `IDesktopWallpaper`，不支持多屏逐显示器分别设置。
 - Windows 定位 API 未接：`location_mode = "auto"` 当前等同手动，必须手填经纬度才能用 solar 模式。
-- Dock、顶栏、桌面岛、台前调度、设置台、材质系统均未实现。
+- Dock 只实现「主屏 + 贴底」：`position` 写 `left`/`right` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED`；多屏各一条 Dock、窗口停放、拖动排序未实现。`Dock` 的玻璃是自绘半透明底板，不采样背后桌面。
+- 顶栏、桌面岛、台前调度、设置台、完整材质管线仍未实现。
 - 程序未签名，首次运行 SmartScreen 会提示拦截，需要手动选择「仍要运行」。
 - alpha 版配置 schema 后续可能调整；升级时以 `config.toml` 头部注释和本手册为准。
 - 托盘菜单没有国际化，仅中文。
@@ -285,3 +319,17 @@ isled.exe --selftest --verbose
 | `hotkeys.toggle_appearance` | `"Ctrl+Alt+L"` | 热键串 | 手动切换主题的全局热键 |
 | `advanced.autostart` | `true` | bool | 是否写入开机自启（Run 键） |
 | `advanced.log_retention_count` | `5` | u32（非 0） | 日志保留份数；填 0 会回填默认值 |
+
+Dock 段（`[dock]`）：
+
+| 键 | 默认值 | 取值 / 范围 | 说明 |
+| --- | --- | --- | --- |
+| `dock.enabled` | `true` | bool | 是否显示 Dock |
+| `dock.position` | `"bottom"` | `bottom` / `left` / `right` | v0.0.2 只实现 `bottom`；写 `left`/`right` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED` |
+| `dock.material` | `"liquid-glass"` | `liquid-glass` / `acrylic` / `neumorph` / `pixel` | 底板材质预设 |
+| `dock.scale` | `1.0` | 0.6–1.6 | 整体缩放，越界回填默认值 |
+| `dock.auto_hide` | `false` | bool | 指针离开后收成贴边窄条 |
+| `dock.magnify` | `true` | bool | 悬停鱼眼放大（1.5 倍） |
+| `dock.show_indicators` | `true` | bool | 图标下方运行指示点 |
+| `dock.items` | `[]` | 可执行文件路径数组（≤16） | 留空表示读任务栏已固定应用；超出 16 条会被截断 |
+| `dock.toggle_hotkey` | `"Ctrl+Alt+D"` | 热键串 | 显示 / 隐藏 Dock 的全局热键；格式非法会回填默认值 |
