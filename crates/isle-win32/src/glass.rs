@@ -229,6 +229,187 @@ pub fn blank_sample(w: i32, h: i32, now_ms: u64) -> Sample {
     Sample::new(w, h, vec![0xFF00_0000u32; len], now_ms)
 }
 
+// ---------------------------------------------------------------------------
+// DComp 宿主背景刷：由 DWM 实时合成的玻璃（修 P0-B"启动死快照"）
+// ---------------------------------------------------------------------------
+//
+// 上面那套是 **ULW 抓屏**路径：自己截桌面、自己模糊，截完那一刻就固化了，
+// 实测"白窗铺到后面"亮度 44.48 → 44.48（Δ=0.00），即启动死快照。
+//
+// 这里这套交给 DWM：`CreateHostBackdropBrush()` 的采样由合成器逐帧完成，
+// 玻璃永远跟着底下的真实内容走（实测同一场景 57.00 → 255.00，Δ=+198.00）。
+//
+// **接线顺序不能改**（改了就退化成黑玻璃或起不来）：
+//   1. `DwmSetWindowAttribute(DWMWA_USE_HOSTBACKDROPBRUSH, TRUE)` —— 必须在建 compositor 之前，
+//      它是对 HWND 的 opt-in，晚于合成目标创建会没有可显示的宿主背景层；
+//   2. `CreateDispatcherQueueController(DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE)` —— 合成器要求本线程有
+//      dispatcher queue；拿不到 `0x80070005` 的根因通常是第 1 步顺序不对，而不是 apartment；
+//   3. `Compositor::new()`；
+//   4. `ICompositorDesktopInterop::CreateDesktopWindowTarget(hwnd, true)` —— 第二参 `is_topmost`
+//      必须为 `true`，传 `false` 时玻璃不会跟随；
+//   5. 视觉树：容器 + `SetRelativeSizeAdjustment(1,1)` 的 sprite，刷子用 `CreateHostBackdropBrush()`，
+//      圆角靠 `GeometricClip`。
+//
+// **窗口侧硬约束**：挂上之后窗口的 `WM_PAINT` 必须原样交回 `DefWindowProcW`。
+// 自己 `BeginPaint/EndPaint` 会让窗口进入每秒数千次的 `WM_PAINT` 风暴（实测 7 s / 47,327 次），
+// CPU 打满到 53–72%，并且 `WM_QUIT` 永远排在这堆消息后面、进程关不掉。
+//
+// 两个上游坑（照抄参考实现的注释，别再踩）：
+// - Energy Saver 会关掉 host backdrop brush，玻璃变纯黑，需要重新申请 DWM 属性；
+// - Win10 在"活着的合成 HWND"上重复调 `SetWindowCompositionAttribute` 会在 `dwmcore.dll` 里 AV 崩，
+//   所以 Win10 只重建刷子、不重设属性。
+
+use std::ffi::c_void;
+
+use windows::core::{Interface, BOOL};
+use windows::Win32::Foundation::HWND as WinHwnd;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
+};
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{Compositor, ContainerVisual};
+use windows_numerics::Vector2;
+
+/// 一块由 DWM 实时合成的玻璃底板。
+///
+/// RAII：`Drop` 时关掉 `DesktopWindowTarget`（一个窗口只能有一个合成目标，不关掉下次
+/// `attach` 会失败），并放掉 compositor / dispatcher queue。
+pub struct Glass {
+    /// 本线程的 dispatcher queue；合成器活多久它就得活多久。
+    _queue: Option<windows::System::DispatcherQueueController>,
+    target: DesktopWindowTarget,
+    root: ContainerVisual,
+    /// 让合成器在 `Glass` 存活期间不被回收。
+    _compositor: Compositor,
+}
+
+/// 玻璃后端开关：`ISLEDESK_GLASS=dcomp|ulw`，缺省 `dcomp`。
+///
+/// `ulw` 只作为 Win10 / 节能模式的回退（抓屏快照，会重新引入死快照缺陷）。
+pub fn enabled() -> bool {
+    match std::env::var("ISLEDESK_GLASS") {
+        Ok(v) => !v.eq_ignore_ascii_case("ulw"),
+        Err(_) => true,
+    }
+}
+
+/// 给 `hwnd` 挂上 DComp 宿主背景刷玻璃，圆角 `radius_px`（物理像素）。
+///
+/// 必须在窗口所属线程上调用（合成器绑定该线程的 dispatcher queue）。
+/// 窗口尺寸变化后需要重新 `attach`（圆角裁剪几何按当前的客户区尺寸算）。
+/// 失败返回 `None`，调用方应回退到 ULW 路径而不是画黑块。
+pub fn attach(hwnd: *mut c_void, radius_px: u32) -> Option<Glass> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let hwnd = WinHwnd(hwnd);
+
+    // 1. DWM opt-in —— 必须早于 compositor / target。
+    let opted_in = BOOL::from(true);
+    // SAFETY: `hwnd` 由调用方保证有效；`opted_in` 在调用期间一直活着。
+    let opt_in_ok = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&raw const opted_in).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    }
+    .is_ok();
+
+    // 2. 本线程的 dispatcher queue（已经存在时这里会失败，可以忽略）。
+    // SAFETY: 只是给当前线程装队列，参数都是值类型。
+    let queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_NONE,
+        })
+    }
+    .ok();
+
+    // 3. compositor
+    let compositor = Compositor::new().ok()?;
+
+    // 4. 合成目标（is_topmost 必须 true）
+    // SAFETY: `hwnd` 的生命周期由调用方保证长于 `Glass`。
+    let interop: ICompositorDesktopInterop = compositor.cast().ok()?;
+    let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true) }.ok()?;
+
+    // 5. 视觉树：容器（圆角裁剪）+ 相对尺寸铺满的宿主背景刷 sprite
+    let root = compositor.CreateContainerVisual().ok()?;
+    let backdrop = compositor.CreateSpriteVisual().ok()?;
+    backdrop
+        .SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })
+        .ok()?;
+    backdrop
+        .SetBrush(&compositor.CreateHostBackdropBrush().ok()?)
+        .ok()?;
+    root.Children().ok()?.InsertAtTop(&backdrop).ok()?;
+
+    // 圆角裁剪：按当前客户区尺寸建几何。
+    let (w, h) = client_size(hwnd);
+    if w > 0 && h > 0 {
+        let size = Vector2 {
+            X: w as f32,
+            Y: h as f32,
+        };
+        root.SetSize(size).ok()?;
+        let geometry = compositor.CreateRoundedRectangleGeometry().ok()?;
+        geometry.SetSize(size).ok()?;
+        geometry
+            .SetCornerRadius(Vector2 {
+                X: radius_px as f32,
+                Y: radius_px as f32,
+            })
+            .ok()?;
+        root.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry).ok()?)
+            .ok()?;
+    }
+
+    target.SetRoot(&root).ok()?;
+
+    // opt-in 失败也把玻璃挂上：能显示就显示，显示不了由调用方看像素结果决定是否回退。
+    let _ = opt_in_ok;
+
+    Some(Glass {
+        _queue: queue,
+        target,
+        root,
+        _compositor: compositor,
+    })
+}
+
+/// 客户区尺寸（物理像素）。
+fn client_size(hwnd: WinHwnd) -> (i32, i32) {
+    let mut rc = windows_sys::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: 只读查询，`rc` 是可写出参。
+    let ok = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd.0, &mut rc) };
+    if ok == 0 {
+        return (0, 0);
+    }
+    (rc.right - rc.left, rc.bottom - rc.top)
+}
+
+impl Drop for Glass {
+    fn drop(&mut self) {
+        // 一个窗口只能挂一个合成目标，不关掉会影响下次 attach。
+        if let Ok(closable) = self.target.cast::<windows::Foundation::IClosable>() {
+            let _ = closable.Close();
+        }
+        let _ = self
+            .root
+            .SetClip(None::<&windows::UI::Composition::CompositionClip>);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

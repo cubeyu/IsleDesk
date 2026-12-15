@@ -71,6 +71,7 @@ dependencies = [
  "isle-appearance",
  "isle-core",
  "windows",
+ "windows-numerics",
  "windows-sys",
 ]
 
