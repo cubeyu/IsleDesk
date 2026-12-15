@@ -1,0 +1,148 @@
+{
+  "tool": "tools/qa/glass-ab.ps1",
+  "timestampUtc": "2026-12-15T07:46:15.1006038Z",
+  "screen": {
+    "h": 1440,
+    "w": 2560
+  },
+  "variants": [
+    "frosted",
+    "refract",
+    "bloom"
+  ],
+  "exe": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk\\tools\\qa\\glass-bench\\target\\release\\glass-bench.exe",
+  "shots": [
+    {
+      "file": "glass-frosted-color.png",
+      "status": "PASS",
+      "variant": "frosted",
+      "background": "color",
+      "panel": {
+        "y": 708,
+        "w": 1470,
+        "x": 545,
+        "h": 96
+      },
+      "capture": {
+        "y": 680,
+        "w": 1526,
+        "x": 517,
+        "h": 152
+      },
+      "renderMs": 58.8,
+      "meanLuma": 153.36,
+      "lumaVariance": 2126.0,
+      "nonBlackRatio": 1.0
+    },
+    {
+      "file": "glass-frosted-dark.png",
+      "status": "PASS",
+      "variant": "frosted",
+      "background": "dark",
+      "panel": {
+        "y": 708,
+        "w": 1470,
+        "x": 545,
+        "h": 96
+      },
+      "capture": {
+        "y": 680,
+        "w": 1526,
+        "x": 517,
+        "h": 152
+      },
+      "renderMs": 56.6,
+      "meanLuma": 54.84,
+      "lumaVariance": 3034.0,
+      "nonBlackRatio": 1.0
+    },
+    {
+      "file": "glass-refract-color.png",
+      "status": "PASS",
+      "variant": "refract",
+      "background": "color",
+      "panel": {
+        "y": 708,
+        "w": 1470,
+        "x": 545,
+        "h": 96
+      },
+      "capture": {
+        "y": 680,
+        "w": 1526,
+        "x": 517,
+        "h": 152
+      },
+      "renderMs": 52.7,
+      "meanLuma": 152.99,
+      "lumaVariance": 2691.0,
+      "nonBlackRatio": 1.0
+    },
+    {
+      "file": "glass-refract-dark.png",
+      "status": "PASS",
+      "variant": "refract",
+      "background": "dark",
+      "panel": {
+        "y": 708,
+        "w": 1470,
+        "x": 545,
+        "h": 96
+      },
+      "capture": {
+        "y": 680,
+        "w": 1526,
+        "x": 517,
+        "h": 152
+      },
+      "renderMs": 58.7,
+      "meanLuma": 57.76,
+      "lumaVariance": 3316.0,
+      "nonBlackRatio": 1.0
+    },
+    {
+      "file": "glass-bloom-color.png",
+      "status": "PASS",
+      "variant": "bloom",
+      "background": "color",
+      "panel": {
+        "y": 708,
+        "w": 1470,
+        "x": 545,
+        "h": 96
+      },
+      "capture": {
+        "y": 680,
+        "w": 1526,
+        "x": 517,
+        "h": 152
+      },
+      "renderMs": 56.2,
+      "meanLuma": 154.64,
+      "lumaVariance": 2431.0,
+      "nonBlackRatio": 1.0
+    },
+    {
+      "file": "glass-bloom-dark.png",
+      "status": "PASS",
+      "variant": "bloom",
+      "background": "dark",
+      "panel": {
+        "y": 708,
+        "w": 1470,
+        "x": 545,
+        "h": 96
+      },
+      "capture": {
+        "y": 680,
+        "w": 1526,
+        "x": 517,
+        "h": 152
+      },
+      "renderMs": 60.8,
+      "meanLuma": 60.92,
+      "lumaVariance": 3284.0,
+      "nonBlackRatio": 1.0
+    }
+  ]
+}
