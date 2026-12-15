@@ -640,7 +640,12 @@ fn check_dock_live_window() -> Check {
     let log_path = isle_core::paths::log_path();
     let baseline = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
 
-    let mut child = match std::process::Command::new(&exe).arg("--no-tray").spawn() {
+    // 子进程也不允许接管任务栏：CI 虚拟显示上动 runner 任务栏既不可测也有副作用。
+    let mut child = match std::process::Command::new(&exe)
+        .arg("--no-tray")
+        .env("ISLEDESK_NO_TAKEOVER", "1")
+        .spawn()
+    {
         Ok(c) => c,
         Err(e) => {
             return Check::fail(NAME, format!("拉起子进程失败：{e}（疑似无交互桌面）"));

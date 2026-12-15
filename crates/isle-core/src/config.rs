@@ -80,6 +80,8 @@ pub struct Config {
     #[serde(default)]
     pub dock: DockConfig,
     #[serde(default)]
+    pub shell: ShellConfig,
+    #[serde(default)]
     pub advanced: AdvancedConfig,
 }
 
@@ -435,6 +437,23 @@ impl DockConfig {
     }
 }
 
+/// Shell 接管配置（ADR-012）：是否接管并替代系统任务栏。
+///
+/// 缺键 = 默认 `true`（旧配置文件向后兼容）；`ISLEDESK_NO_TAKEOVER=1` 环境变量
+/// 在运行期再叠加一层关闭开关（见 bins/isled 的接线）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellConfig {
+    /// 接管原生任务栏（移位 + AppBar 让位 + 守护兜底）。默认开启。
+    #[serde(default = "default_true")]
+    pub takeover: bool,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self { takeover: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdvancedConfig {
     /// 写入 `HKCU\...\CurrentVersion\Run`
@@ -467,6 +486,7 @@ impl Default for Config {
             wallpaper: WallpaperConfig::default(),
             hotkeys: HotkeyConfig::default(),
             dock: DockConfig::default(),
+            shell: ShellConfig::default(),
             advanced: AdvancedConfig::default(),
         }
     }
@@ -1198,6 +1218,22 @@ lon = 114.0
         assert!(cfg.dock.auto_hide);
         assert_eq!(cfg.dock.scale, 1.0);
         assert!(cfg.dock.items.is_empty());
+    }
+
+    #[test]
+    fn shell_section_defaults_to_takeover() {
+        // 旧配置没有 [shell] 段：缺键必须回填默认 true（向后兼容）。
+        let (cfg, issues) = Config::parse("").unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(cfg.shell.takeover);
+
+        let (cfg, issues) = Config::parse("[shell]\ntakeover = false\n").unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(!cfg.shell.takeover);
+
+        let text = cfg.to_toml().unwrap();
+        let (back, _) = Config::parse(&text).unwrap();
+        assert_eq!(back.shell, cfg.shell);
     }
 
     #[test]

@@ -120,6 +120,8 @@ struct Dock {
     icon_cache: HashMap<(isize, i32), (Vec<u32>, i32)>,
     win_x: i32,
     win_y: i32,
+    win_w: i32,
+    win_h: i32,
     /// 自动隐藏收起态
     collapsed: bool,
     /// 用户手动隐藏（热键 / 菜单）
@@ -250,6 +252,8 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         icon_cache: HashMap::new(),
         win_x: 0,
         win_y: 0,
+        win_w: 0,
+        win_h: 0,
         collapsed: false,
         user_hidden: false,
         autohide: AutoHide::new(false, now),
@@ -394,6 +398,26 @@ pub fn is_visible() -> bool {
     dock_lock()
         .and_then(|g| g.as_ref().map(|d| !d.user_hidden))
         .unwrap_or(false)
+}
+
+/// 最近一帧已落屏次数（首帧自检用：> 0 才说明分层窗口真的 presenting）。
+pub fn present_count() -> u64 {
+    dock_lock()
+        .and_then(|g| g.as_ref().map(|d| d.present_count))
+        .unwrap_or(0)
+}
+
+/// Dock 当前窗口矩形 `(x, y, w, h)`；未创建 / 尚未落屏返回 `None`。
+pub fn window_rect() -> Option<(i32, i32, i32, i32)> {
+    dock_lock().and_then(|g| {
+        g.as_ref().and_then(|d| {
+            if d.win_w > 0 && d.win_h > 0 {
+                Some((d.win_x, d.win_y, d.win_w, d.win_h))
+            } else {
+                None
+            }
+        })
+    })
 }
 
 /// 销毁 Dock（进程退出时调用）。逐条打点，便于 `--quit` 之后核对有没有残留。
@@ -1229,6 +1253,8 @@ fn repaint(d: &mut Dock) {
             Ok(()) => {
                 d.win_x = x;
                 d.win_y = y;
+                d.win_w = win_w;
+                d.win_h = sliver;
                 log_present(d, true, x, y, win_w, sliver, None);
             }
             Err(e) => log_present(d, false, x, y, win_w, sliver, Some(&format!("{e:?}"))),
@@ -1267,6 +1293,8 @@ fn repaint(d: &mut Dock) {
         Ok(()) => {
             d.win_x = x;
             d.win_y = y;
+            d.win_w = win_w;
+            d.win_h = win_h;
             log_present(d, true, x, y, win_w, win_h, None);
         }
         Err(e) => log_present(d, false, x, y, win_w, win_h, Some(&format!("{e:?}"))),

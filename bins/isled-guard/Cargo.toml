@@ -1,0 +1,21 @@
+[package]
+name = "isled-guard"
+description = "IsleDesk 崩溃守护进程：心跳监控主进程，异常时按账本还原原生任务栏"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "isled-guard"
+path = "src/main.rs"
+
+[dependencies]
+isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+] }

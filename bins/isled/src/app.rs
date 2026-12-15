@@ -94,6 +94,7 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
 
     if args.diagnose {
         print!("{}", isle_selftest::diagnose(config_path));
+        print!("{}", crate::takeover::diagnose_lines());
         return Ok(crate::exit_code::OK);
     }
 
@@ -271,6 +272,9 @@ fn run_kernel(
     } else {
         log("info", "配置里 dock.enabled = false，不创建 Dock", verbose);
     }
+
+    // 5.8 任务栏接管（ADR-012）：开关关闭 / 无头环境 / 注册失败都会回退旧形态，不硬顶。
+    crate::takeover::maybe_start(hwnd as isize, &loaded.config);
 
     // 6. 开机自启。
     sync_autostart(&loaded.config, verbose);
@@ -463,6 +467,10 @@ unsafe extern "system" fn kernel_wndproc(
             }
             0
         }
+        m if m != 0 && m == crate::takeover::created_message() => {
+            crate::takeover::on_taskbar_created();
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -473,6 +481,8 @@ unsafe extern "system" fn kernel_wndproc(
 /// 只能靠这串日志判断卡在哪一步。`tools/qa/dock-smoke.ps1` 会逐条校验这些行。
 fn teardown(hwnd: HWND) {
     log("info", "[quit] 0/5 开始退出清理", false);
+    // 接管清理先行：停心跳 → AppBar 注销 → 还原任务栏 → 清账本。
+    crate::takeover::shutdown();
     crate::dock::destroy();
     let (tray_active, hicon, owned) = match state_lock() {
         Some(mut st) => {

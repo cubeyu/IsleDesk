@@ -19,6 +19,8 @@ mod dock;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
+mod takeover;
+#[cfg(windows)]
 mod tray;
 
 use std::path::PathBuf;
