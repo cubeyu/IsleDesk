@@ -45,10 +45,25 @@ function Test-InteractiveDesktop {
     }
 }
 
-if (-not (Test-InteractiveDesktop)) {
+# 补充：GitHub Actions 的 windows runner 有时能拿到壁纸（CopyFromScreen 不是纯色），
+# 但那是虚拟显示器，没有真实合成器节拍，ULW 表面也不会真的上屏——
+# 于是"看得见/差分>30%"这类判据必然红，红的是 runner 而不是程序。
+# 规则：CI 环境下显示器 ≤1280×800 视为虚拟桌面，直接 SKIP（理由写清楚）。
+function Test-VirtualCiDesktop {
+    if (-not $env:CI) { return $false }
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        return ($b.Width -le 1280 -and $b.Height -le 800)
+    } catch {
+        return $true
+    }
+}
+
+if (-not (Test-InteractiveDesktop) -or (Test-VirtualCiDesktop)) {
     Write-Host '================ Dock 冒烟汇总 ================'
-    Write-Host '[SKIP] 当前会话没有可采集的交互桌面（Session 0 / 无桌面 runner）'
-    Write-Host '       CopyFromScreen 只能拿到纯色，像素判据在这里没有意义。'
+    Write-Host '[SKIP] 当前会话没有可采集的交互桌面（Session 0 / 虚拟 CI 桌面）'
+    Write-Host '       CopyFromScreen 拿不到真实像素，或显示器是 CI 虚拟屏，像素判据在这里没有意义。'
     Write-Host '       真机验收请在交互桌面上执行：pwsh -NoProfile -File tools\qa\dock-smoke.ps1'
     Write-Host '=============================================='
     exit 0
