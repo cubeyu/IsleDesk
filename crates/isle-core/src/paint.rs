@@ -342,14 +342,23 @@ impl<'a> Canvas<'a> {
                     .clamp(0.0, src_h as f32 - 1.0) as i32;
                 let idx = (sy * src_w + sx) as usize;
                 let Some(p) = src.get(idx) else { continue };
-                let a = ((p >> 24) & 0xFF) as f32 / 255.0 * cov;
+                // 源精灵是预乘 BGRA：先解回直通色，再交给 blend 做一次预乘，
+                // 否则边缘会被二次压暗（字形周围一圈黑边）。
+                let pa = ((p >> 24) & 0xFF) as f32 / 255.0;
+                let a = pa * cov;
+                if a <= 0.003 {
+                    continue;
+                }
+                let dr = ((p >> 16) & 0xFF) as f32 / pa;
+                let dg = ((p >> 8) & 0xFF) as f32 / pa;
+                let db = (p & 0xFF) as f32 / pa;
                 self.blend(
                     x,
                     y,
                     Rgba {
-                        r: ((p >> 16) & 0xFF) as f32,
-                        g: ((p >> 8) & 0xFF) as f32,
-                        b: (p & 0xFF) as f32,
+                        r: dr,
+                        g: dg,
+                        b: db,
                         a,
                     },
                 );
@@ -482,9 +491,9 @@ impl<'a> Canvas<'a> {
                 let mr = br * (1.0 - pa) + pr * pa;
                 let mg = bg * (1.0 - pa) + pg * pa;
                 let mb = bb * (1.0 - pa) + pb * pa;
-                // 顶部 sheen：白 0.30 → 0（SVG `#sheen`）。
+                // 顶部 sheen：白 0.06 → 0（SVG `#sheen`，压低避免亮成第二层）。
                 let band = (y - rect.y).min(sheen_band) as f32 / sheen_band as f32;
-                let hl = 0.30 * (1.0 - band);
+                let hl = 0.06 * (1.0 - band);
                 let mr = mr + (255.0 - mr) * hl;
                 let mg = mg + (255.0 - mg) * hl;
                 let mb = mb + (255.0 - mb) * hl;
@@ -581,6 +590,95 @@ pub fn box_blur(src: &[u32], w: usize, h: usize, radius: usize, passes: u32) -> 
     }
     buf
 }
+
+/// Catmull-Rom（b=0.5, c=0.5）双三次权重。
+fn cr_weight(t: f32) -> f32 {
+    let t = t.abs();
+    if t < 1.0 {
+        1.5 * t.powi(3) - 2.5 * t.powi(2) + 1.0
+    } else if t < 2.0 {
+        -0.5 * t.powi(3) + 2.5 * t.powi(2) - 4.0 * t + 2.0
+    } else {
+        0.0
+    }
+}
+
+/// 双三次（Catmull-Rom）上采样 / 下采样 BGRA 位图。
+///
+/// 壁纸路线：先在 1/16 低分辨率上画底色渐变与柔光斑，再用本函数上采样到
+/// 物理像素——雾面边缘靠"小图 + 上采样"自然出来，不需要卷积模糊核。
+pub fn resize_bicubic(src: &[u32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u32> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return Vec::new();
+    }
+    let mut tmp = vec![0u32; dw * sh];
+
+    let sample = |p: u32, w: f32, c: &mut f32, g: &mut f32, b: &mut f32, a: &mut f32| {
+        *c += ((p >> 16) & 0xFF) as f32 * w;
+        *g += ((p >> 8) & 0xFF) as f32 * w;
+        *b += (p & 0xFF) as f32 * w;
+        *a += ((p >> 24) & 0xFF) as f32 * w;
+    };
+
+    // 水平方向：src(sw×sh) → tmp(dw×sh)。
+    for y in 0..sh {
+        for x in 0..dw {
+            let sx = ((x as f32 + 0.5) * sw as f32 / dw as f32 - 0.5).clamp(-0.5, sw as f32 - 0.5);
+            let base = sx.floor();
+            let frac = sx - base;
+            let mut weights = [0.0f32; 4];
+            let mut wsum = 0.0;
+            for k in -1..=2 {
+                let xi = (base as i32 + k).clamp(0, sw as i32 - 1) as usize;
+                let d = (k as f32 - frac).abs();
+                weights[(k + 1) as usize] = cr_weight(d);
+                wsum += weights[(k + 1) as usize];
+                let _ = xi;
+            }
+            let mut r = 0.0;
+            let mut g = 0.0;
+            let mut b = 0.0;
+            let mut a = 0.0;
+            for k in -1..=2 {
+                let xi = (base as i32 + k).clamp(0, sw as i32 - 1) as usize;
+                let w = weights[(k + 1) as usize] / wsum;
+                sample(src[y * sw + xi], w, &mut r, &mut g, &mut b, &mut a);
+            }
+            tmp[y * dw + x] = to_u8(a) << 24 | to_u8(r) << 16 | to_u8(g) << 8 | to_u8(b);
+        }
+    }
+
+    // 垂直方向：tmp(dw×sh) → out(dw×dh)。
+    let mut out = vec![0u32; dw * dh];
+    for x in 0..dw {
+        for y in 0..dh {
+            let sy = ((y as f32 + 0.5) * sh as f32 / dh as f32 - 0.5).clamp(-0.5, sh as f32 - 0.5);
+            let base = sy.floor();
+            let frac = sy - base;
+            let mut weights = [0.0f32; 4];
+            let mut wsum = 0.0;
+            for k in -1..=2 {
+                let yi = (base as i32 + k).clamp(0, sh as i32 - 1) as usize;
+                let d = (k as f32 - frac).abs();
+                weights[(k + 1) as usize] = cr_weight(d);
+                wsum += weights[(k + 1) as usize];
+                let _ = yi;
+            }
+            let mut r = 0.0;
+            let mut g = 0.0;
+            let mut b = 0.0;
+            let mut a = 0.0;
+            for k in -1..=2 {
+                let yi = (base as i32 + k).clamp(0, sh as i32 - 1) as usize;
+                let w = weights[(k + 1) as usize] / wsum;
+                sample(tmp[yi * dw + x], w, &mut r, &mut g, &mut b, &mut a);
+            }
+            out[y * dw + x] = to_u8(a) << 24 | to_u8(r) << 16 | to_u8(g) << 8 | to_u8(b);
+        }
+    }
+    out
+}
+
 
 // ---------------------------------------------------------------------------
 // PNG 手写编码（zlib stored block + CRC32，不引外部 crate）

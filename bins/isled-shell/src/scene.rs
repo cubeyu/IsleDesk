@@ -7,7 +7,7 @@
 //! 画布即 SVG 物理像素（2560×1440）；布局常量在 [`layout`]，坐标 / 尺寸 / 圆角 / 色值与 SVG 一致。
 
 use isle_core::dock::Rect;
-use isle_core::paint::{Canvas, Rgba, box_blur, encode_png};
+use isle_core::paint::{Canvas, Rgba, box_blur, encode_png, resize_bicubic};
 use crate::layout;
 
 /// 一张渲染好的帧：预乘 BGRA，行优先。
@@ -147,50 +147,125 @@ pub fn encode(frame: &Frame) -> Option<Vec<u8>> {
 // ① 壁纸：浅色蓝渐变 + 两条蓝色飘带（SVG `#wall` / `#rib1` / `#rib2`）
 // ---------------------------------------------------------------------------
 
-fn draw_wallpaper(px: &mut [u32], w: i32, h: i32) {
+/// 低分辨率雾面底图尺寸（1/16 物理像素）。
+const LOW_W: i32 = 160;
+const LOW_H: i32 = 90;
+
+fn wall_grad(t: f32) -> (f32, f32, f32) {
     let (tr, tg, tb) = layout::wall::TOP;
     let (mr, mg, mb) = layout::wall::MID;
     let (br, bg, bb) = layout::wall::BOT;
-    for y in 0..h {
-        for x in 0..w {
-            // SVG 对角渐变：t = (x + y) / (W + H)。
-            let t = ((x + y) as f32 / (w + h) as f32).clamp(0.0, 1.0);
-            let (r, g, b) = if t < 0.45 {
-                let u = t / 0.45;
-                (
-                    tr as f32 + (mr as f32 - tr as f32) * u,
-                    tg as f32 + (mg as f32 - tg as f32) * u,
-                    tb as f32 + (mb as f32 - tb as f32) * u,
-                )
-            } else {
-                let u = (t - 0.45) / 0.55;
-                (
-                    mr as f32 + (br as f32 - mr as f32) * u,
-                    mg as f32 + (bg as f32 - mg as f32) * u,
-                    mb as f32 + (bb as f32 - mb as f32) * u,
-                )
-            };
-            px[(y * w + x) as usize] = pack(Rgba { r, g, b, a: 1.0 });
+    if t < 0.45 {
+        let u = t / 0.45;
+        (
+            tr as f32 + (mr as f32 - tr as f32) * u,
+            tg as f32 + (mg as f32 - tg as f32) * u,
+            tb as f32 + (mb as f32 - tb as f32) * u,
+        )
+    } else {
+        let u = (t - 0.45) / 0.55;
+        (
+            mr as f32 + (br as f32 - mr as f32) * u,
+            mg as f32 + (bg as f32 - mg as f32) * u,
+            mb as f32 + (bb as f32 - mb as f32) * u,
+        )
+    }
+}
+
+/// 旋转椭圆软覆盖率（0..1）；低分辨率上采样后边缘自然成雾面。
+fn ellipse(x: i32, y: i32, cx: f32, cy: f32, rx: f32, ry: f32, rot: f32) -> f32 {
+    let dx = x as f32 - cx;
+    let dy = y as f32 - cy;
+    let cos = rot.cos();
+    let sin = rot.sin();
+    let qx = (dx * cos + dy * sin) / rx;
+    let qy = (-dx * sin + dy * cos) / ry;
+    let d = (qx * qx + qy * qy).sqrt();
+    let cov = (1.0 - d).clamp(0.0, 1.0);
+    cov * cov
+}
+
+/// 确定性 ±2/255 噪点（按像素索引，不依赖随机数）。
+fn noise_add(i: usize) -> f32 {
+    let mut v = (i as u32).wrapping_mul(2654435761);
+    v ^= v >> 13;
+    v = v.wrapping_mul(2246822519);
+    v ^= v >> 16;
+    (v % 3) as f32 - 1.0
+}
+
+fn draw_wallpaper(px: &mut [u32], w: i32, h: i32) {
+    // ① 1/16 低分辨率底图：对角渐变 + 3 个径向光斑 + 2 条旋转椭圆飘带。
+    let mut low = vec![0u32; (LOW_W * LOW_H) as usize];
+    for y in 0..LOW_H {
+        for x in 0..LOW_W {
+            let t = ((x + y) as f32 / (LOW_W + LOW_H) as f32).clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = wall_grad(t);
+
+            // 白色柔光团（SVG `#whiteGlow`：x620..1120 y240..700，÷16）。
+            let glow = ellipse(x, y, 54.0, 29.0, 20.0, 15.0, 0.0);
+            r += (255.0 - r) * glow * 0.45;
+            g += (255.0 - g) * glow * 0.45;
+            b += (255.0 - b) * glow * 0.45;
+            // 左下浅蓝雾团。
+            let haze = ellipse(x, y, 28.0, 64.0, 26.0, 24.0, 0.0);
+            r += (255.0 - r) * haze * 0.12;
+            g += (255.0 - g) * haze * 0.12;
+            b += (255.0 - b) * haze * 0.12;
+
+            // 深色带（SVG `#0a2e7d` 0.55，x1760..2560，贴右缘）。
+            let dark = ellipse(x, y, 138.0, 45.0, 30.0, 90.0, 0.0);
+            let kd = dark * 0.90;
+            r += (0x0a as f32 - r) * kd;
+            g += (0x2e as f32 - g) * kd;
+            b += (0x7d as f32 - b) * kd;
+
+            // 飘带一（`#rib1`：x980..1740，#3d8bff → #0b3fbe，纵向渐变）。
+            let rib1 = ellipse(x, y, 85.0, 45.0, 38.0, 90.0, 0.08);
+            let (a1r, a1g, a1b) = layout::wall::RIB1_A;
+            let (b1r, b1g, b1b) = layout::wall::RIB1_B;
+            let ut = y as f32 / LOW_H as f32;
+            let c1r = a1r as f32 + (b1r as f32 - a1r as f32) * ut;
+            let c1g = a1g as f32 + (b1g as f32 - a1g as f32) * ut;
+            let c1b = a1b as f32 + (b1b as f32 - a1b as f32) * ut;
+            let k1 = rib1 * 0.95;
+            r += (c1r - r) * k1;
+            g += (c1g - g) * k1;
+            b += (c1b - b) * k1;
+
+            // 飘带二（`#rib2`：x1240..2080，#1f6fff → #062a86，opacity 0.9）。
+            let rib2 = ellipse(x, y, 108.0, 45.0, 30.0, 90.0, -0.06);
+            let (a2r, a2g, a2b) = layout::wall::RIB2_A;
+            let (b2r, b2g, b2b) = layout::wall::RIB2_B;
+            let c2r = a2r as f32 + (b2r as f32 - a2r as f32) * ut;
+            let c2g = a2g as f32 + (b2g as f32 - a2g as f32) * ut;
+            let c2b = a2b as f32 + (b2b as f32 - a2b as f32) * ut;
+            let k2 = rib2 * 0.90;
+            r += (c2r - r) * k2;
+            g += (c2g - g) * k2;
+            b += (c2b - b) * k2;
+
+            low[(y * LOW_W + x) as usize] = pack(Rgba { r, g, b, a: 1.0 });
         }
     }
-    // 飘带：两条宽的竖向圆角带 + 一块白色柔光，整体随壁纸三遍盒模糊变软。
-    let mut canvas = Canvas { px, w, h };
-    let rib1 = Rect::new(900, -120, 560, 1680);
-    canvas.round_rect_band(
-        rib1,
-        280,
-        rgba(layout::wall::RIB1_A, 0.50),
-        rgba(layout::wall::RIB1_B, 0.50),
-    );
-    let rib2 = Rect::new(1460, -120, 520, 1680);
-    canvas.round_rect_band(
-        rib2,
-        260,
-        rgba(layout::wall::RIB2_A, 0.45),
-        rgba(layout::wall::RIB2_B, 0.45),
-    );
-    let glow = Rect::new(560, 200, 520, 420);
-    canvas.round_rect_band(glow, 210, Rgba::white(0.30), Rgba::white(0.30));
+
+    // ② 双三次上采样到物理像素；雾面边缘由小图 + 上采样自然产生。
+    let up = resize_bicubic(&low, LOW_W as usize, LOW_H as usize, w as usize, h as usize);
+
+    // ③ 全屏 ±1/255 确定性噪点。
+    for (i, dst) in px.iter_mut().enumerate() {
+        let p = up[i];
+        let n = noise_add(i);
+        let r = ((p >> 16) & 0xFF) as f32 + n;
+        let g = ((p >> 8) & 0xFF) as f32 + n;
+        let b = (p & 0xFF) as f32 + n;
+        *dst = pack(Rgba {
+            r: r.clamp(0.0, 255.0),
+            g: g.clamp(0.0, 255.0),
+            b: b.clamp(0.0, 255.0),
+            a: 1.0,
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +338,8 @@ fn draw_bar(canvas: &mut Canvas, blurred: &[u32]) {
     // 托盘段。
     let tray = layout::bar::TRAY;
     dark_capsule(canvas, blurred, Rect::new(tray.0, y, tray.1, h), rx);
-    // 简化托盘图标：蓝牙三角 / 电池 / 电量文案。
+    // 简化托盘图标：Wi-Fi 点 / 蓝牙三角 / 电池 / 电量文案。
+    canvas.circle(2153.0, 44.0, 2.6, Rgba::white(0.9));
     canvas.triangle((2196.0, 34.0), (2208.0, 34.0), (2202.0, 46.0), Rgba::white(0.9));
     canvas.stroke_round_rect(Rect::new(2232, 31, 16, 14), 3, 2.0, Rgba::white(0.9));
     canvas.round_rect(Rect::new(2250, 35, 3, 6), 1, Rgba::white(0.9));
@@ -348,9 +424,8 @@ fn draw_island(canvas: &mut Canvas, _blurred: &[u32], pose: Pose) {
 // ---------------------------------------------------------------------------
 
 fn draw_stage(canvas: &mut Canvas, _blurred: &[u32]) {
-    let white = (255, 255, 255);
-    // 组标题（卡片上方，居中于 x=230）。
-    draw_text(canvas, layout::stage::TITLE, 230 - text_width(layout::stage::TITLE, 14, false) / 2, layout::stage::TITLE_Y, 14, false, white, 0.72);
+    // 组标题（卡片上方，居中于 x=230；浅壁纸上用深色 #1b2430 60%）。
+    draw_text(canvas, layout::stage::TITLE, 230 - text_width(layout::stage::TITLE, 14, false) / 2, layout::stage::TITLE_Y, 14, false, (0x1b, 0x24, 0x30), 0.60);
 
     let x = layout::stage::X;
     let w = layout::stage::W;
@@ -554,10 +629,10 @@ fn draw_dock_glyph(canvas: &mut Canvas, slot: usize, rect: Rect) {
     let white = Rgba::white(0.92);
     match slot {
         0 => canvas.triangle((cxf - 10.0, cyf - 12.0), (cxf + 14.0, cyf), (cxf - 10.0, cyf + 12.0), white),
-        1 => canvas.stroke_round_rect(Rect::new(cx - 16, cy - 13, 32, 26), 6, 3.0, white),
+        1 => canvas.stroke_round_rect(Rect::new(cx - 16, cy - 13, 32, 26), 6, 2.0, white),
         2 => {
             canvas.circle(cxf, cyf, 18.0, Rgba::white(0.0));
-            canvas.circle_stroke(cxf, cyf, 18.0, 3.0, white);
+            canvas.circle_stroke(cxf, cyf, 18.0, 2.0, white);
             canvas.circle(cxf, cyf, 8.0, Rgba::white(0.85));
         }
         3 => {
@@ -571,12 +646,13 @@ fn draw_dock_glyph(canvas: &mut Canvas, slot: usize, rect: Rect) {
             canvas.circle(cxf + 6.0, cyf - 2.0, 7.0, white);
             canvas.triangle((cxf - 11.0, cyf), (cxf + 11.0, cyf), (cxf, cyf + 14.0), white);
         }
-        5 => canvas.stroke_round_rect(Rect::new(cx - 15, cy - 13, 30, 26), 4, 3.0, white),
-        6 => canvas.stroke_round_rect(Rect::new(cx - 14, cy - 14, 28, 28), 6, 3.0, white),
+        5 => canvas.stroke_round_rect(Rect::new(cx - 15, cy - 13, 30, 26), 4, 2.0, white),
+        6 => canvas.stroke_round_rect(Rect::new(cx - 14, cy - 14, 28, 28), 6, 2.0, white),
         7 => {
-            canvas.circle(cxf, cyf - 6.0, 13.0, Rgba::white(0.0));
-            canvas.circle_stroke(cxf, cyf - 6.0, 13.0, 3.0, white);
-            canvas.triangle((cxf - 18.0, cyf + 18.0), (cxf + 18.0, cyf + 18.0), (cxf, cyf + 2.0), white);
+            // SVG `iconH`：灰头 + 灰肩（#4a5668），不用白描边。
+            let gray = Rgba::rgba(0x4a, 0x56, 0x68, 1.0);
+            canvas.circle(cxf, cyf - 6.0, 14.0, gray);
+            canvas.triangle((cxf - 18.0, cyf + 18.0), (cxf + 18.0, cyf + 18.0), (cxf, cyf + 2.0), gray);
         }
         _ => {}
     }
