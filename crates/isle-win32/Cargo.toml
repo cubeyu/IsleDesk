@@ -25,5 +25,6 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows = { workspace = true }
 isle-appearance = { workspace = true }
 isle-core = { workspace = true }

@@ -264,9 +264,13 @@ pub struct DockConfig {
     /// 是否显示 Dock
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// 停靠边：v0.0.2 只实现 `bottom`，`left`/`right` 会被回退
+    /// 停靠边：v0.0.3 只实现 `bottom`，`top`/`left`/`right` 会被显式拒绝并回退
     #[serde(default)]
     pub position: DockEdge,
+    /// 被拒绝的停靠边（运行期字段，不写回配置文件）：让日志与 `--diagnose` 能说清
+    /// "配了 left 但实际按 bottom 跑"这件事
+    #[serde(skip)]
+    pub rejected_position: Option<DockEdge>,
     /// 底板材质：liquid-glass（默认）/ acrylic / neumorph / pixel
     #[serde(default)]
     pub material: DockMaterial,
@@ -298,6 +302,7 @@ impl Default for DockConfig {
         Self {
             enabled: true,
             position: DockEdge::Bottom,
+            rejected_position: None,
             material: DockMaterial::LiquidGlass,
             scale: default_dock_scale(),
             auto_hide: false,
@@ -325,8 +330,14 @@ impl DockConfig {
         if !cfg.scale.is_finite() || !(0.6..=1.6).contains(&cfg.scale) {
             cfg.scale = d.scale;
         }
+        // 停靠边：v0.0.3 只支持 bottom。top/left/right 显式拒绝并回退，同时记下被拒的
+        // 原值（`rejected_position`），让 `--diagnose` 与启动日志能把"你配了但没生效"讲清楚，
+        // 而不是静默当成 bottom。
         if cfg.position != DockEdge::Bottom {
+            cfg.rejected_position = Some(cfg.position);
             cfg.position = DockEdge::Bottom;
+        } else {
+            cfg.rejected_position = None;
         }
         cfg.items = cfg
             .items
@@ -619,8 +630,9 @@ impl Config {
                 code: "E_CONFIG_UNSUPPORTED",
                 key: "dock.position".into(),
                 message: format!(
-                    "v0.0.2 只支持 bottom，{} 将按 bottom 渲染",
-                    self.dock.position.as_str()
+                    "v0.0.3 只支持 {supported}，配置值 {actual} 已拒绝，Dock 仍按 bottom 渲染（显式报错，不静默降级）",
+                    supported = DockEdge::SUPPORTED_LIST,
+                    actual = self.dock.position.as_str()
                 ),
             });
         }

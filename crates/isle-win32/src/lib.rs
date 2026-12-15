@@ -17,6 +17,7 @@ pub mod hotkey;
 pub mod instance;
 pub mod registry;
 pub mod surface;
+pub mod vblank;
 pub mod wallpaper;
 
 pub use error::WinError;

@@ -186,6 +186,12 @@ fn log(level: &str, msg: &str, verbose: bool) {
 // 内核入口
 // ---------------------------------------------------------------------------
 
+/// 给 `dock` 模块用的日志入口：**必须写进 `isled.log`**，不能只进 stderr。
+/// 面向最终用户的产品里，stderr 是黑洞——用户看不到 `[dock] ...`，出问题只能靠猜。
+pub(crate) fn log_event(level: &str, msg: &str) {
+    log(level, msg, false);
+}
+
 /// 托盘常驻模式：建单实例锁 → 加载配置 → 隐藏窗口 → 托盘 / 热键 / 自启 / 定时器 → 消息泵。
 fn run_kernel(
     config_path: &Path,
@@ -437,16 +443,22 @@ unsafe extern "system" fn kernel_wndproc(
 }
 
 /// 退出清理：销毁 Dock → 注销热键 → 删托盘 → 销毁窗口。
+///
+/// 每一步都 `eprintln!` 打点：`--quit` 是异步的（另一条消息诱发），真出问题时
+/// 只能靠这串日志判断卡在哪一步。`tools/qa/dock-smoke.ps1` 会逐条校验这些行。
 fn teardown(hwnd: HWND) {
+    log("info", "[quit] 0/5 开始退出清理", false);
     crate::dock::destroy();
     if let Some(mut st) = state_lock() {
         if st.hotkey_registered {
             hotkey::unregister(st.hwnd, HOTKEY_ID);
             st.hotkey_registered = false;
+            log("info", "[quit] 5/5 外观热键已注销", false);
         }
         if st.dock_hotkey_registered {
             hotkey::unregister(st.hwnd, HOTKEY_DOCK_ID);
             st.dock_hotkey_registered = false;
+            log("info", "[quit] 5/5 Dock 热键已注销", false);
         }
         if st.tray_active {
             let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -459,11 +471,13 @@ fn teardown(hwnd: HWND) {
                 let _ = unsafe { DestroyIcon(st.hicon as HICON) };
                 st.hicon = 0;
             }
+            log("info", "[quit] 5/5 托盘图标已删除", false);
         }
     }
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
+    log("info", "[quit] 内核窗口已销毁，退出", false);
 }
 
 // ---------------------------------------------------------------------------

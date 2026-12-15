@@ -23,17 +23,20 @@ use isle_core::dock::{AutoHide, DockMaterial, Hover, Layout, Metrics, Rect};
 use isle_win32::apps;
 use isle_win32::clock;
 use isle_win32::surface::{present, Dib};
+use isle_win32::vblank as vb;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DrawIconEx, GetCursorPos, PostMessageW, RegisterClassW, SetForegroundWindow, ShowWindow,
-    TrackPopupMenu, UnregisterClassW, DI_NORMAL, HICON, HTCLIENT, HTTRANSPARENT, MF_SEPARATOR,
-    MF_STRING, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
-    WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DrawIconEx, GetCursorPos, PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, TrackPopupMenu, UnregisterClassW, DI_NORMAL, HICON, HTCLIENT, HTTRANSPARENT,
+    HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 /// 窗口类名。
@@ -51,8 +54,18 @@ const FRAME_MS_FALLBACK: u64 = 16;
 static FRAME_PERIOD_MS: AtomicU32 = AtomicU32::new(FRAME_MS_FALLBACK as u32);
 /// 帧驱动线程是否继续运行。
 static FRAME_RUNNING: AtomicBool = AtomicBool::new(false);
+/// 帧驱动线程句柄：退出时要 join，日志里要证明"线程真的没了"，不能只置个标志就走。
+static FRAME_HANDLE: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 /// 是否已有一条帧消息在途（保证最多一条，避免排队雪崩）。
 static FRAME_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// 动画推进的固定步长：1/240 s。高刷屏（240/360 Hz）上也是这个粒度，
+/// 低刷屏上由 `accum_ms` 攒够再走，曲线形状与帧率解耦（§10.4）。
+const STEP_MS: f32 = 1000.0 / 240.0;
+/// 单帧最多追补的步数：卡顿后不补一大串（避免弹簧一步冲过目标）
+const MAX_STEPS: u32 = 8;
+/// 全屏避让的采样间隔（帧数）：4 ms 一帧时约 0.5 s 查一次前台窗口
+const FULLSCREEN_CHECK_FRAMES: u64 = 120;
 
 // 菜单项 ID
 const MENU_ITEM_BASE: usize = 9200;
@@ -102,6 +115,18 @@ struct Dock {
     /// 真机冒烟脚本要靠它断言放大效果——物理鼠标随时会被用户挪走，
     /// 用真实指针做断言既不稳也没法在无人值守时跑。
     force_hover: Option<usize>,
+    /// 固定步长累加器（毫秒）：攒够了才推进弹簧
+    accum_ms: f32,
+    /// 全屏避让的采样计数
+    fs_tick: u64,
+    /// 是否因前台全屏而临时隐藏（与 `user_hidden` 分开，全屏结束要自动恢复）
+    fs_hidden: bool,
+    /// 「放大到位」只打一次日志
+    settled_logged: bool,
+    /// `present` 累计帧数（日志节流 + 自证用）
+    present_count: u64,
+    /// 身后的桌面（已模糊），用于"真玻璃"。必须在 Dock 不可见时采。
+    backdrop: Option<Vec<u32>>,
     verbose: bool,
 }
 
@@ -198,6 +223,12 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|i| *i < item_count),
+        accum_ms: 0.0,
+        fs_tick: 0,
+        fs_hidden: false,
+        settled_logged: false,
+        present_count: 0,
+        backdrop: None,
         verbose,
     };
     DOCK.get_or_init(|| Mutex::new(None));
@@ -210,10 +241,7 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
 
     if let Some(mut guard) = dock_lock() {
         if let Some(d) = guard.as_mut() {
-            repaint(d);
-            unsafe {
-                ShowWindow(d.hwnd as HWND, SW_SHOWNOACTIVATE);
-            }
+            show_and_present(d);
         }
     }
 
@@ -254,11 +282,7 @@ pub fn apply(cfg: &Config, theme: Theme) {
 
     if d.cfg.enabled {
         d.user_hidden = false;
-        d.collapsed = false;
-        unsafe {
-            ShowWindow(d.hwnd as HWND, SW_SHOWNOACTIVATE);
-        }
-        repaint(d);
+        show_and_present(d);
     } else {
         hide(d);
     }
@@ -281,11 +305,7 @@ pub fn toggle() {
     let Some(d) = guard.as_mut() else { return };
     if d.user_hidden {
         d.user_hidden = false;
-        d.collapsed = false;
-        unsafe {
-            ShowWindow(d.hwnd as HWND, SW_SHOWNOACTIVATE);
-        }
-        repaint(d);
+        show_and_present(d);
     } else {
         d.user_hidden = true;
         hide(d);
@@ -299,25 +319,44 @@ pub fn is_visible() -> bool {
         .unwrap_or(false)
 }
 
-/// 销毁 Dock（进程退出时调用）。
+/// 销毁 Dock（进程退出时调用）。逐条打点，便于 `--quit` 之后核对有没有残留。
 pub fn destroy() {
-    let Some(mut guard) = dock_lock() else { return };
-    let Some(mut d) = guard.take() else { return };
-    FRAME_RUNNING.store(false, Ordering::Release);
+    let Some(mut guard) = dock_lock() else {
+        log("[quit] Dock 未创建，跳过", false);
+        return;
+    };
+    let Some(mut d) = guard.take() else {
+        log("[quit] Dock 状态为空，跳过", false);
+        return;
+    };
+    let joined = stop_frame_thread();
+    log(
+        &format!(
+            "[quit] 1/4 帧线程：{}",
+            if joined {
+                "已 join 退出"
+            } else {
+                "join 失败"
+            }
+        ),
+        false,
+    );
     unsafe {
         let _ = DestroyWindow(d.hwnd as HWND);
     }
+    log("[quit] 2/4 Dock 窗口已销毁", false);
     for item in &d.items {
         apps::destroy_icon(item.icon);
     }
     d.surface = None;
     d.icon_cache.clear();
-    log("Dock 已销毁", d.verbose);
+    log("[quit] 3/4 Dock 图标与离屏位图已释放", false);
     let class = wide(DOCK_CLASS);
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null_mut()) };
     if !hinstance.is_null() {
         let _ = unsafe { UnregisterClassW(class.as_ptr(), hinstance) };
     }
+    log(&format!("[quit] 4/4 窗口类已注销（{DOCK_CLASS}）"), false);
 }
 
 /// 启动帧驱动线程：按 `FRAME_MS` 的节奏向 Dock 窗口自投递一条 `WM_DOCK_FRAME`，
@@ -329,42 +368,147 @@ pub fn destroy() {
 fn start_frame_clock(hwnd: isize) {
     FRAME_RUNNING.store(true, Ordering::Release);
     FRAME_IN_FLIGHT.store(false, Ordering::Release);
-    // 按所在屏刷新率定节拍：144 Hz → 6 ms，120 Hz → 8 ms，60 Hz → 16 ms。取不到就退 60 Hz。
-    let hz = apps::refresh_hz().clamp(50, 240);
-    let period = ((1000.0 / hz as f64).round() as u64).clamp(4, 20);
+    // 按所在屏刷新率定节拍：240 Hz → 4 ms，144 Hz → 6 ms，60 Hz → 16 ms。取不到就退 60 Hz。
+    let hz = apps::refresh_hz().clamp(50, 360);
+    let period = ((1000.0 / hz as f64).round() as u64).clamp(2, 20);
     FRAME_PERIOD_MS.store(period as u32, Ordering::Release);
-    log(
-        &format!("帧节拍：{hz} Hz → 每帧 {period} ms（最多一条在途）"),
-        true,
-    );
+
+    // 优先等真实 vblank（§10.4）。拿不到就退回"按刷新率推导周期"，原因写进日志。
+    let wr = work_rect_for(hwnd);
+    let waiter = match vb::VblankWaiter::open_for((wr.x, wr.y, wr.w, wr.h)) {
+        Ok(w) => {
+            log(
+                &format!(
+                    "vblank 等待：已绑定 {}（{hz} Hz，每帧 {period} ms）",
+                    w.label()
+                ),
+                true,
+            );
+            Some(w)
+        }
+        Err(e) => {
+            log(
+                &format!("vblank 等待不可用，降级为按刷新率推导周期（{hz} Hz → {period} ms）：{e}"),
+                true,
+            );
+            None
+        }
+    };
+
     let spawned = std::thread::Builder::new()
         .name("isled-dock-frame".to_string())
-        .spawn(move || {
-            // 按截止时间推进，而不是"醒一次投一次"：既保证每屏节拍是 period，又不会
-            // 因为唤醒太灵把帧率刷到刷新率的几倍（240 Hz 屏上曾出现 500 次/秒的空投）。
-            let period = Duration::from_millis(period);
-            let mut deadline = Instant::now();
-            while FRAME_RUNNING.load(Ordering::Acquire) {
-                if !FRAME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-                    let posted = unsafe { PostMessageW(hwnd as HWND, WM_DOCK_FRAME, 0, 0) };
-                    if posted == 0 {
-                        // 窗口没了就别再空转
-                        FRAME_IN_FLIGHT.store(false, Ordering::Release);
-                        break;
-                    }
-                }
-                deadline += period;
-                let now = Instant::now();
-                if deadline > now {
-                    std::thread::sleep(deadline - now);
-                } else {
-                    // 落后了就把基准拉回当下，避免补帧雪崩
-                    deadline = now;
-                }
-            }
+        .spawn(move || match waiter {
+            Some(w) => frame_loop_vblank(hwnd, w, period),
+            None => frame_loop_deadline(hwnd, period),
         });
-    if spawned.is_err() {
-        log("帧驱动线程启动失败，Dock 不会动", true);
+    match spawned {
+        Ok(handle) => {
+            if let Ok(mut slot) = FRAME_HANDLE.lock() {
+                *slot = Some(handle);
+            }
+        }
+        Err(_) => log("帧驱动线程启动失败，Dock 不会动", true),
+    }
+}
+
+/// 停止帧线程并 join（退出清理的第 3 步）。返回是否真的等到线程结束。
+fn stop_frame_thread() -> bool {
+    FRAME_RUNNING.store(false, Ordering::Release);
+    FRAME_IN_FLIGHT.store(false, Ordering::Release);
+    let handle = FRAME_HANDLE.lock().ok().and_then(|mut slot| slot.take());
+    match handle {
+        Some(h) => h.join().is_ok(),
+        None => true,
+    }
+}
+
+/// 真 vblank 驱动：每次阻塞到 vblank 再投一帧，最多一条在途。
+///
+/// 采样前 60 次等待的间隔写日志（均值 / 标准差），抖动超过周期 20% 说明等到的
+/// 不是真 vblank（虚拟机、远端桌面、驱动不做），只记警告、不擅自改口径。
+fn frame_loop_vblank(hwnd: isize, waiter: vb::VblankWaiter, period: u64) {
+    let mut stamps: Vec<Instant> = Vec::with_capacity(60);
+    let mut sampled = false;
+    while FRAME_RUNNING.load(Ordering::Acquire) {
+        if FRAME_IN_FLIGHT.load(Ordering::Acquire) {
+            // 上一帧还没处理完：别占着 vblank 空转，等一会儿再看
+            std::thread::sleep(Duration::from_millis(period / 2 + 1));
+            continue;
+        }
+        if let Err(e) = waiter.wait() {
+            log(
+                &format!("vblank 等待中途失败（{e}），降级为按刷新率推导周期"),
+                true,
+            );
+            frame_loop_deadline(hwnd, period);
+            return;
+        }
+        if stamps.len() < 60 {
+            stamps.push(Instant::now());
+        } else if !sampled {
+            sampled = true;
+            log_vblank_stats(&stamps, period);
+        }
+        if !FRAME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+            let posted = unsafe { PostMessageW(hwnd as HWND, WM_DOCK_FRAME, 0, 0) };
+            if posted == 0 {
+                FRAME_IN_FLIGHT.store(false, Ordering::Release);
+                break;
+            }
+        }
+    }
+    if !sampled && stamps.len() >= 8 {
+        log_vblank_stats(&stamps, period);
+    }
+}
+
+fn log_vblank_stats(stamps: &[Instant], period: u64) {
+    let deltas: Vec<f64> = stamps
+        .windows(2)
+        .map(|w| w[1].duration_since(w[0]).as_secs_f64() * 1000.0)
+        .collect();
+    if deltas.len() < 2 {
+        return;
+    }
+    let n = deltas.len() as f64;
+    let mean = deltas.iter().sum::<f64>() / n;
+    let var = deltas.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n;
+    let sd = var.sqrt();
+    let pct = sd / mean * 100.0;
+    let first: Vec<String> = deltas.iter().take(8).map(|d| format!("{d:.2}")).collect();
+    log(
+        &format!(
+            "vblank 实测：周期 {mean:.2} ms（名义 {period} ms），σ {sd:.2} ms = {pct:.1}%，n={}，前 8 个间隔 [{}]{}",
+            deltas.len(),
+            first.join(", "),
+            if pct < 20.0 { "" } else { "（抖动 >20%，疑似不是真 vblank）" }
+        ),
+        true,
+    );
+}
+
+/// 降级路径：按截止时间推进，而不是"醒一次投一次"——既保证节拍是 period，又不会
+/// 因为唤醒太灵把帧率刷到刷新率的几倍（240 Hz 屏上曾出现 500 次/秒的空投）。
+fn frame_loop_deadline(hwnd: isize, period: u64) {
+    let period = Duration::from_millis(period);
+    let mut deadline = Instant::now();
+    while FRAME_RUNNING.load(Ordering::Acquire) {
+        if !FRAME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+            let posted = unsafe { PostMessageW(hwnd as HWND, WM_DOCK_FRAME, 0, 0) };
+            if posted == 0 {
+                // 窗口没了就别再空转
+                FRAME_IN_FLIGHT.store(false, Ordering::Release);
+                break;
+            }
+        }
+        deadline += period;
+        let now = Instant::now();
+        if deadline > now {
+            std::thread::sleep(deadline - now);
+        } else {
+            // 落后了就把基准拉回当下，避免补帧雪崩
+            deadline = now;
+        }
     }
 }
 
@@ -382,11 +526,14 @@ fn default_targets() -> Vec<String> {
     let win = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     let pf86 = std::env::var("ProgramFiles(x86)")
         .unwrap_or_else(|_| "C:\\Program Files (x86)".to_string());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    // 默认集合刻意**不含 cmd.exe**：Win11 的 cmd 图标本身就是一块"黑色控制台窗口"，
+    // 缩到 60 px 摆在浅色玻璃上会被看成"渲染失败的黑方块"（用户 2 倍截图里的判断）。
+    // 想放命令行的用户可以在设置里自己加 `wt.exe` / `powershell.exe`。
     let candidates = [
         format!("{win}\\explorer.exe"),
         format!("{win}\\System32\\notepad.exe"),
-        format!("{win}\\System32\\mspaint.exe"),
-        format!("{win}\\System32\\cmd.exe"),
+        format!("{local}\\Microsoft\\WindowsApps\\wt.exe"),
         format!("{win}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
         format!("{pf86}\\Microsoft\\Edge\\Application\\msedge.exe"),
         format!("{win}\\ImmersiveControlPanel\\SystemSettings.exe"),
@@ -502,6 +649,40 @@ impl<'a> Canvas<'a> {
     /// 圆角矩形填充（抗锯齿边缘）。
     fn round_rect(&mut self, rect: Rect, radius: i32, c: Rgba) {
         self.round_rect_band(rect, radius, 0, rect.h, c, c);
+    }
+
+    /// 把一张与画布同尺寸的图（预乘 BGRA，例如已模糊的桌面）裁进圆角矩形里。
+    /// 边缘按圆角 SDF 做 1 px 抗锯齿，避免出现"毛边玻璃"。
+    fn blit_panel(&mut self, rect: Rect, radius: i32, src: &[u32], src_w: i32, src_h: i32) {
+        let y0 = rect.y.max(0);
+        let y1 = rect.bottom().min(self.h);
+        let x0 = rect.x.max(0);
+        let x1 = rect.right().min(self.w);
+        let r = radius as f32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, rect, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let sx = x.min(src_w - 1).max(0);
+                let sy = y.min(src_h - 1).max(0);
+                let idx = (sy * src_w + sx) as usize;
+                let Some(p) = src.get(idx) else { continue };
+                let a = ((p >> 24) & 0xFF) as f32 / 255.0 * cov;
+                self.blend(
+                    x,
+                    y,
+                    Rgba {
+                        r: ((p >> 16) & 0xFF) as f32,
+                        g: ((p >> 8) & 0xFF) as f32,
+                        b: (p & 0xFF) as f32,
+                        a,
+                    },
+                );
+            }
+        }
     }
 
     /// 圆角矩形，按行从 `top` 渐变到 `bottom`；`band` 用于只画某一段（相对 rect）。
@@ -755,15 +936,48 @@ fn palette(material: DockMaterial, theme: Theme) -> Palette {
     }
 }
 
-fn work_rect() -> Rect {
-    apps::work_area()
-        .map(|(x, y, w, h)| Rect::new(x, y, w, h))
-        .unwrap_or_else(|| Rect::new(0, 0, 1920, 1080))
+/// Dock 可用的工作区：**已经扣掉任务栏**（含自动隐藏的任务栏预留带）。
+///
+/// v0.0.2 的教训：直接拿 `SPI_GETWORKAREA` 当底边，在"任务栏自动隐藏"的机器上
+/// 返回的是整屏（任务栏不占位），Dock 贴底就正好压在任务栏带上——用户屏幕上
+/// 看着就是"什么都没有"。所以底边一律取 `min(工作区底边, 屏幕底边 - 任务栏预留)`。
+fn work_rect_for(hwnd: isize) -> Rect {
+    let si = apps::screen_info(hwnd);
+    let (x, y, w, _h) = si.work;
+    let bottom = si.bottom_limit();
+    Rect::new(x, y, w, (bottom - y).max(1))
 }
 
+/// Dock 的日志：**一律写进 `isled.log`**（stderr 用户永远看不到）。
+/// `verbose` 只影响是否额外镜像到控制台，落盘是无条件的。
 fn log(msg: &str, verbose: bool) {
+    crate::app::log_event("dock", msg);
     if verbose {
         eprintln!("[dock] {msg}");
+    }
+}
+
+/// present 结果打点（每 120 帧一条，避免 240 Hz 把日志刷爆）。
+fn log_present(d: &mut Dock, ok: bool, x: i32, y: i32, w: i32, h: i32, err: Option<&str>) {
+    d.present_count = d.present_count.wrapping_add(1);
+    let first = d.present_count <= 3;
+    if ok {
+        if first || d.present_count % 120 == 0 {
+            log(
+                &format!("present ok {x},{y} {w}x{h}（第 {} 帧）", d.present_count),
+                false,
+            );
+        }
+    } else {
+        // 失败一条都不能漏：这是"屏幕一片空白"的直接证据
+        log(
+            &format!(
+                "present 失败 {x},{y} {w}x{h}（第 {} 帧）：{}",
+                d.present_count,
+                err.unwrap_or("未知错误")
+            ),
+            true,
+        );
     }
 }
 
@@ -824,22 +1038,59 @@ fn icon_bitmap(d: &mut Dock, icon: isize, size: i32) -> Option<(Vec<u32>, i32)> 
     if let Some(hit) = d.icon_cache.get(&key) {
         return Some(hit.clone());
     }
-    let mut dib = Dib::new(size, size)?;
-    unsafe {
-        let _ = DrawIconEx(
-            dib.hdc() as HDC,
-            0,
-            0,
-            icon as HICON,
-            size,
-            size,
-            0,
-            std::ptr::null_mut(),
-            DI_NORMAL,
-        );
+
+    // **双底采样求 alpha**：`DrawIconEx` 只对自带 alpha 通道的 32bpp 图标写 alpha，
+    // 老式图标（图标 + AND 掩码）画进 32bpp DIB 时 alpha 全是 0，直接提交就是
+    // 一片"看不见"或者（被上层当成不透明时）纯黑方块——用户 2 倍截图里第 3 枚
+    // 图标正是纯黑方块。
+    //
+    // 解法：同一枚图标分别画在纯白底与纯黑底上，设原色 c、alpha a：
+    //   白底结果 = c·a + 255·(1−a)      黑底结果 = c·a
+    // 于是 a = 255 − (白 − 黑)（逐通道取最大估计），预乘色 = 黑底结果。
+    // 纯 GDI、无额外依赖，对半透明边缘和纯黑字形都成立。
+    let mut white = Dib::new(size, size)?;
+    let mut black = Dib::new(size, size)?;
+    for px in white.pixels() {
+        *px = 0xFFFF_FFFF;
     }
-    let px = dib.pixels().to_vec();
-    let entry = (px, size);
+    for px in black.pixels() {
+        *px = 0xFF00_0000;
+    }
+    unsafe {
+        for dib in [&white, &black] {
+            let _ = DrawIconEx(
+                dib.hdc() as HDC,
+                0,
+                0,
+                icon as HICON,
+                size,
+                size,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+        }
+    }
+
+    let wpx = white.pixels().to_vec();
+    let bpx = black.pixels().to_vec();
+    let mut out = Vec::with_capacity(bpx.len());
+    for (w, b) in wpx.iter().zip(bpx.iter()) {
+        let (wr, wg, wb) = ((w >> 16) & 0xFF, (w >> 8) & 0xFF, w & 0xFF);
+        let (br, bg, bb) = ((b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF);
+        let a = (255 - wr.saturating_sub(br))
+            .max(255 - wg.saturating_sub(bg))
+            .max(255 - wb.saturating_sub(bb))
+            .min(255);
+        // 预乘色直接取黑底结果（正好是 c·a）；alpha 为 0 时整像素清零
+        out.push(if a == 0 {
+            0
+        } else {
+            (a << 24) | (br << 16) | (bg << 8) | bb
+        });
+    }
+
+    let entry = (out, size);
     d.icon_cache.insert(key, entry.clone());
     Some(entry)
 }
@@ -852,6 +1103,19 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
     let blur = (pal.shadow_blur_dip * m.dpi as f32 / 96.0).round() as i32;
 
     canvas.soft_shadow(panel, m.radius, blur.max(2), pal.shadow);
+
+    // ① 玻璃底：把身后那块已模糊的桌面画进面板圆角内（真透光、真模糊，
+    //    不是"半透明白漆"）。采不到就跳过，退回纯半透明底板。
+    if matches!(
+        d.cfg.material,
+        DockMaterial::LiquidGlass | DockMaterial::Acrylic
+    ) {
+        if let Some(back) = d.backdrop.as_ref() {
+            canvas.blit_panel(panel, m.radius, back, canvas.w, canvas.h);
+        }
+    }
+
+    // ② 渐变罩层：压低 alpha 让底色透出来，再叠顶部高光与描边做出玻璃边缘
     canvas.round_rect_band(panel, m.radius, 0, panel.h, pal.fill_top, pal.fill_bottom);
 
     if let Some(sheen) = pal.sheen {
@@ -901,7 +1165,7 @@ fn paint_collapsed(canvas: &mut Canvas, d: &Dock, sliver: i32) {
 
 /// 重新合成并提交整张位图，同时把窗口摆到位。
 fn repaint(d: &mut Dock) {
-    let work = work_rect();
+    let work = work_rect_for(d.hwnd);
     let m = d.metrics;
     let win_w = d.layout.panel.w + 2 * m.shadow;
 
@@ -923,11 +1187,13 @@ fn repaint(d: &mut Dock) {
         }
         let x = work.x + (work.w - win_w) / 2;
         let y = work.bottom() - sliver;
-        if let Err(e) = present(d.hwnd, &surf, x, y) {
-            eprintln!("[dock] UpdateLayeredWindow 失败：{e:?}");
-        } else {
-            d.win_x = x;
-            d.win_y = y;
+        match present(d.hwnd, &surf, x, y) {
+            Ok(()) => {
+                d.win_x = x;
+                d.win_y = y;
+                log_present(d, true, x, y, win_w, sliver, None);
+            }
+            Err(e) => log_present(d, false, x, y, win_w, sliver, Some(&format!("{e:?}"))),
         }
         d.surface = Some(surf);
         return;
@@ -941,6 +1207,11 @@ fn repaint(d: &mut Dock) {
     let Some(mut surf) = d.surface.take() else {
         return;
     };
+    // 先把窗口位置算出来：采桌面做玻璃要按这块矩形去采
+    let (x, y) = geom::place(work, win_w, win_h, &m, geom::DockEdge::Bottom);
+    if d.backdrop.is_none() {
+        refresh_backdrop(d, x, y, win_w, win_h);
+    }
     surf.clear();
     {
         let (w, h) = (surf.width(), surf.height());
@@ -951,31 +1222,170 @@ fn repaint(d: &mut Dock) {
         };
         paint(&mut canvas, d);
     }
-    let (x, y) = geom::place(work, win_w, win_h, &m, geom::DockEdge::Bottom);
     if let Some(path) = std::env::var_os("ISLEDESK_DOCK_DUMP") {
         dump_bmp(Path::new(&path), &mut surf);
     }
-    if let Err(e) = present(d.hwnd, &surf, x, y) {
-        eprintln!("[dock] UpdateLayeredWindow 失败：{e:?}");
-    } else {
-        d.win_x = x;
-        d.win_y = y;
+    match present(d.hwnd, &surf, x, y) {
+        Ok(()) => {
+            d.win_x = x;
+            d.win_y = y;
+            log_present(d, true, x, y, win_w, win_h, None);
+        }
+        Err(e) => log_present(d, false, x, y, win_w, win_h, Some(&format!("{e:?}"))),
     }
     d.surface = Some(surf);
 }
 
-/// 每帧推进：指针检测、放大动画、自动隐藏。
+/// 采身前的桌面并模糊，作为"真玻璃"的底色。
+///
+/// 分层窗口（ULW）**拿不到** DWM 的亚克力/blur——那是两套东西。想要液态玻璃，
+/// 只能自己把身后那块桌面采下来、自己模糊、再叠半透明渐变（ADR-009 §6.8.7 的思路，
+/// 这里用 GDI 实现，不引 WinRT）。采集必须在窗口不可见时做，否则采到自己。
+fn refresh_backdrop(d: &mut Dock, x: i32, y: i32, w: i32, h: i32) {
+    let was_visible = d.win_x != 0 || d.win_y != 0;
+    if was_visible {
+        unsafe {
+            ShowWindow(d.hwnd as HWND, SW_HIDE);
+        }
+        // 让 DWM 完成一次合成，别采到"正在消失"的帧
+        std::thread::sleep(std::time::Duration::from_millis(24));
+    }
+    let captured = apps::capture_screen(x, y, w, h);
+    d.backdrop = match captured {
+        Some(mut px) => {
+            let radius = ((d.metrics.dpi as f32) * 14.0 / 96.0).round().max(4.0) as i32;
+            blur_rgba(&mut px, w, h, radius);
+            log(
+                &format!("玻璃底色：已采集身后桌面 {w}x{h} 并模糊半径 {radius} px"),
+                false,
+            );
+            Some(px)
+        }
+        None => {
+            log("玻璃底色采集失败，退回纯色半透明底板", true);
+            None
+        }
+    };
+    if was_visible {
+        unsafe {
+            ShowWindow(d.hwnd as HWND, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+/// 两遍可分离盒式模糊 ≈ 高斯（半径越大越接近）。只处理颜色，alpha 一律置满。
+fn blur_rgba(px: &mut [u32], w: i32, h: i32, radius: i32) {
+    if radius <= 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let len = wu * hu;
+    if px.len() < len {
+        return;
+    }
+    let mut tmp = vec![0u32; len];
+    for _ in 0..2 {
+        // 横向
+        for y in 0..hu {
+            for x in 0..wu {
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                let x0 = (x as i32 - radius).max(0) as usize;
+                let x1 = (x as i32 + radius).min(wu as i32 - 1) as usize;
+                for sx in x0..=x1 {
+                    let p = px[y * wu + sx];
+                    r += (p >> 16) & 0xFF;
+                    g += (p >> 8) & 0xFF;
+                    b += p & 0xFF;
+                    n += 1;
+                }
+                let n = n.max(1);
+                tmp[y * wu + x] = 0xFF00_0000 | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+            }
+        }
+        // 纵向
+        for x in 0..wu {
+            for y in 0..hu {
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                let y0 = (y as i32 - radius).max(0) as usize;
+                let y1 = (y as i32 + radius).min(hu as i32 - 1) as usize;
+                for sy in y0..=y1 {
+                    let p = tmp[sy * wu + x];
+                    r += (p >> 16) & 0xFF;
+                    g += (p >> 8) & 0xFF;
+                    b += p & 0xFF;
+                    n += 1;
+                }
+                let n = n.max(1);
+                px[y * wu + x] = 0xFF00_0000 | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+            }
+        }
+    }
+}
+
+/// 显示 + 重新合成 + 重申 TOPMOST。
+/// `SW_SHOWNOACTIVATE` 出来时 DWM 那份表面可能已经失效——实机抓到过
+/// 「隐藏→再显示」后整窗变空（截图 4,944 B ≈ 空桌面）的样本。
+/// 所以每次显示都必须**显示之后再 present 一次**，并重申 TOPMOST（任务栏会抢 Z 序）。
+fn show_and_present(d: &mut Dock) {
+    unsafe {
+        ShowWindow(d.hwnd as HWND, SW_SHOWNOACTIVATE);
+        SetWindowPos(
+            d.hwnd as HWND,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+    d.collapsed = false;
+    d.autohide = AutoHide::new(false, d.started.elapsed().as_millis() as i64);
+    repaint(d);
+}
+
+/// 每帧推进：指针检测、放大动画、自动隐藏、全屏避让。
 fn advance(d: &mut Dock) {
     if d.user_hidden {
         return;
     }
     let now = d.started.elapsed().as_millis() as i64;
-    let dt = d.last_frame.elapsed().as_secs_f32() * 1000.0;
+    let period = FRAME_PERIOD_MS.load(Ordering::Acquire) as f32;
+    let raw = (d.last_frame.elapsed().as_secs_f32() * 1000.0).clamp(0.0, 3.0 * period);
     d.last_frame = Instant::now();
-    let dt = dt.clamp(0.0, 3.0 * FRAME_PERIOD_MS.load(Ordering::Acquire) as f32);
+
+    // 固定步长推进（§10.4）：把"这一帧过了多久"折算成整数个 STEP_MS 再喂弹簧，
+    // 高刷屏上 vblank 间隔忽长忽短不会让弹簧一步大一步小地抖。
+    d.accum_ms = (d.accum_ms + raw).min(4.0 * period);
+    let mut steps = (d.accum_ms / STEP_MS).floor() as u32;
+    if steps > MAX_STEPS {
+        steps = MAX_STEPS;
+        d.accum_ms = 0.0;
+    } else {
+        d.accum_ms -= steps as f32 * STEP_MS;
+    }
+
+    // 全屏 / 独占应用避让：每 ~0.5 s 查一次前台窗口，别每帧都问系统
+    d.fs_tick += 1;
+    if d.fs_tick % FULLSCREEN_CHECK_FRAMES == 0 {
+        let fullscreen = apps::foreground_is_fullscreen(std::process::id());
+        if fullscreen != d.fs_hidden {
+            d.fs_hidden = fullscreen;
+            if fullscreen {
+                hide(d);
+                log("前台全屏，Dock 暂时隐藏", d.verbose);
+            } else {
+                show_and_present(d);
+                log("退出全屏，Dock 恢复", d.verbose);
+            }
+        }
+    }
+    if d.fs_hidden {
+        return;
+    }
 
     let (cx, cy) = apps::cursor_pos().unwrap_or((-1, -1));
-    let work = work_rect();
+    let work = work_rect_for(d.hwnd);
 
     if d.collapsed {
         let sliver = geom::px(6.0, d.metrics.dpi).max(3);
@@ -1017,53 +1427,62 @@ fn advance(d: &mut Dock) {
 
     // 弹簧推进（§6.1.2）：换目标只改 target，位置与速度延续，不重置、不重新起。
     // 跨格时先让当前格收到 0 再切到新格，避免一个格子瞬间接管另一个格子的位移。
+    // 推进量按固定步长 STEP_MS 累加（见上），这里只跑 `steps` 次，每次都是同样的 dt。
     let reduced = d.reduced_motion;
-    match target {
-        Some(t) if d.hover_index == Some(t) => {
-            if reduced {
-                d.hover_spring.settle(1.0);
-            } else {
-                d.hover_spring.step(dt / 1000.0, 1.0);
-            }
-            dirty = true;
-            if d.verbose && d.hover_spring.at_rest(1.0, 0.01) {
-                log(&format!("放大到位：第 {t} 格"), d.verbose);
-            }
+    if reduced {
+        // 系统关了动画：直落目标，不插值
+        if let Some(t) = target {
+            d.hover_index = Some(t);
+            d.hover_spring.settle(1.0);
+        } else {
+            d.hover_index = None;
+            d.hover_spring.settle(0.0);
         }
-        Some(t) => {
-            if d.hover_index.is_some() {
-                // 先收回再切格
-                if reduced {
-                    d.hover_spring.settle(0.0);
-                } else {
-                    d.hover_spring.step(dt / 1000.0, 0.0);
+        dirty = true;
+    } else {
+        let step_s = STEP_MS / 1000.0;
+        for _ in 0..steps {
+            match target {
+                Some(t) if d.hover_index == Some(t) => {
+                    d.hover_spring.step(step_s, 1.0);
+                    dirty = true;
+                    if d.hover_spring.at_rest(1.0, 0.005) {
+                        d.hover_spring.settle(1.0);
+                        if !d.settled_logged {
+                            d.settled_logged = true;
+                            log(&format!("放大到位：第 {t} 格"), d.verbose);
+                        }
+                    }
                 }
-                if d.hover_spring.at_rest(0.0, 0.02) {
-                    d.hover_index = Some(t);
-                    d.hover_spring.settle(0.0);
+                Some(t) => {
+                    d.settled_logged = false;
+                    if d.hover_index.is_some() {
+                        // 先收回再切格
+                        d.hover_spring.step(step_s, 0.0);
+                        if d.hover_spring.at_rest(0.0, 0.02) {
+                            d.hover_index = Some(t);
+                            d.hover_spring.settle(0.0);
+                        }
+                    } else {
+                        d.hover_index = Some(t);
+                        d.hover_spring.settle(0.0);
+                        if d.verbose {
+                            log(&format!("开始放大第 {t} 格"), d.verbose);
+                        }
+                    }
+                    dirty = true;
                 }
-                dirty = true;
-            } else {
-                d.hover_index = Some(t);
-                d.hover_spring.settle(0.0);
-                dirty = true;
-                if d.verbose {
-                    log(&format!("开始放大第 {t} 格（dt={dt:.2}ms）"), d.verbose);
+                None => {
+                    d.settled_logged = false;
+                    if d.hover_index.is_some() {
+                        d.hover_spring.step(step_s, 0.0);
+                        if d.hover_spring.at_rest(0.0, 0.02) {
+                            d.hover_spring.settle(0.0);
+                            d.hover_index = None;
+                        }
+                        dirty = true;
+                    }
                 }
-            }
-        }
-        None => {
-            if d.hover_index.is_some() {
-                if reduced {
-                    d.hover_spring.settle(0.0);
-                } else {
-                    d.hover_spring.step(dt / 1000.0, 0.0);
-                }
-                if d.hover_spring.at_rest(0.0, 0.02) {
-                    d.hover_spring.settle(0.0);
-                    d.hover_index = None;
-                }
-                dirty = true;
             }
         }
     }
@@ -1126,7 +1545,7 @@ fn click() {
     };
     match apps::shell_open(&target) {
         Ok(()) => {}
-        Err(e) => eprintln!("[dock] 启动 {target} 失败：{e:?}"),
+        Err(e) => log(&format!("启动 {target} 失败：{e:?}"), true),
     }
 }
 
@@ -1139,7 +1558,7 @@ fn open_config_dir() {
         return;
     }
     if let Err(e) = apps::shell_open(&dir) {
-        eprintln!("[dock] 打开配置目录失败：{e:?}");
+        log(&format!("打开配置目录失败：{e:?}"), true);
     }
 }
 
@@ -1227,7 +1646,7 @@ fn show_menu() {
         c if c >= MENU_ITEM_BASE => {
             if let Some((_, target)) = entries.get(c - MENU_ITEM_BASE) {
                 if let Err(e) = apps::shell_open(target) {
-                    eprintln!("[dock] 启动 {target} 失败：{e:?}");
+                    log(&format!("启动 {target} 失败：{e:?}"), true);
                 }
             }
         }
@@ -1290,6 +1709,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     d.hover_spring.settle(0.0);
                     d.surface = None;
                     repaint(d);
+                }
+            }
+            0
+        }
+        // 换分辨率 / 换显示器 / 改主屏：工作区与 DPI 都可能变，必须重新算度量并重新摆位，
+        // 否则窗口还停在旧坐标上（第二个屏幕上会直接飘到屏幕外）。
+        WM_DISPLAYCHANGE => {
+            if let Some(mut guard) = dock_lock() {
+                if let Some(d) = guard.as_mut() {
+                    let dpi = apps::window_dpi(d.hwnd);
+                    d.metrics = Metrics::for_dpi(dpi, d.cfg.material, d.cfg.scale);
+                    d.layout = Layout::compute(d.items.len(), &d.metrics, None);
+                    d.hover_index = None;
+                    d.hover_target = None;
+                    d.hover_spring.settle(0.0);
+                    d.surface = None;
+                    repaint(d);
+                    let (w, h) = d.layout.window_size(&d.metrics);
+                    log(
+                        &format!(
+                            "显示器变化：DPI {dpi}，Dock 重新摆到 {}x{} @ {},{}",
+                            w, h, d.win_x, d.win_y
+                        ),
+                        true,
+                    );
                 }
             }
             0

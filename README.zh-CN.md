@@ -18,7 +18,7 @@
   <a href="README.md">English</a>
 </p>
 
-<p align="center"><sub>Alpha v0.0.2 · Windows 10 / 11 · x64 · Rust + Win32 · 内核里没有 Electron，没有 WebView · MIT</sub></p>
+<p align="center"><sub>Alpha v0.0.3 · Windows 10 / 11 · x64 · Rust + Win32 · 内核里没有 Electron，没有 WebView · MIT</sub></p>
 
 ## 这一版是什么
 
@@ -27,7 +27,7 @@ IsleDesk 按四层做。前两层里已经有能跑的东西，另外两层有�
 | 层 | 是什么 | 到哪一步了 |
 | --- | --- | --- |
 | 内核 | `isled.exe`，Rust + Win32：太阳高度角 → luminance → 调度状态机 → 两个系统主题键 | **能用。** 会排程、会去抖、重启不丢、能自检 |
-| 表面 | Dock、顶栏、桌面岛、台前调度，全是原生分层窗口，不套网页 | **Dock 能用**（v0.0.2）。顶栏、岛、台前调度还是只有设计 |
+| 表面 | Dock、顶栏、桌面岛、台前调度，全是原生分层窗口，不套网页 | **Dock 能用**（v0.0.3）。顶栏、岛、台前调度还是只有设计 |
 | 材质系统 | 液态玻璃 / 亚克力 / 轻拟物 / 像素方块，做成一条可参数化的管线，而不是四张手画的皮肤 | `design/` 里有稿；Dock 先自绘了一版玻璃底板，还不是完整管线 |
 | 设置台 | Tauri v2，复用同一套四风格 | `apps/settings/` 里有 mock 后端原型，没接内核 |
 
@@ -51,7 +51,7 @@ Windows 上不缺 Dock。MyDockFinder、几个 MacDock 的 fork、岛仔，都�
 
 ## 这一版能做什么
 
-v0.0.2 是一个托盘程序，里面装了一个调度器，外加一条真能用的 Dock。下面每一条，发版前都在 Windows 11 上跑过。
+v0.0.3 是一个托盘程序，里面装了一个调度器，外加一条**在真屏幕上确实画得出来**的 Dock：它采集并模糊自己身后的桌面，避开自动隐藏的任务栏，而且验收看的是像素差，不是它自己报的状态。下面每一条，发版前都在 Windows 11 上跑过。
 
 | 事情 | 现在怎么样 |
 | --- | --- |
@@ -69,9 +69,9 @@ v0.0.2 是一个托盘程序，里面装了一个调度器，外加一条真能�
 | 开机自启 | 写一条 `HKCU\...\Run`，不主动开 |
 | 壁纸 | 有基础切换；`IDesktopWallpaper` 的逐显示器控制还没有 |
 | 配置 | `%APPDATA%\IsleDesk\config.toml`，示例配置随 zip 一起发。`[dock]` 段有 `enabled`、`position`、`material`、`scale`、`auto_hide`、`magnify`、`show_indicators`、`items`、`toggle_hotkey` |
-| 自检 | `isled.exe --selftest --verbose`：配置往返、热键解析、太阳曲线、去抖状态机、注册表备份还原。5 项，全绿退出码 0 |
+| 自检 | `isled.exe --selftest --verbose`：配置往返、热键解析、太阳曲线、去抖状态机、注册表备份还原、弹簧收敛、96/120/144/192 四档 DPI 的命中换算、`[dock]` 配置往返、刷新率读取、真 `WaitForVBlank` 实测、真分层窗口 present 往返、托盘建窗。**12 项**，全绿退出码 0 |
 | 诊断 | `isled.exe --diagnose`：配置路径、当前模式、主题键值、下次切换时间、内核是否已在跑 |
-| 构建门禁 | CI 在 `windows-latest` 上跑 fmt、clippy `-D warnings`、110 条单测、release 构建；硬门禁是无界面自检必须退 0，以及真烟雾测试：起进程、存活 8 秒、优雅退出、无残留。Dock 另有一条 16 项的实机冒烟脚本（`tools/qa/dock-smoke.ps1`），把帧落盘后逐像素量放大后的图标宽度 |
+| 构建门禁 | CI 在 `windows-latest` 上跑 fmt、clippy `-D warnings`、115 条单测、release 构建；硬门禁是无界面自检必须退 0，以及真烟雾测试：起进程、存活 8 秒、优雅退出、无残留。本机另有 `tools/qa/dock-smoke.ps1`：**15 项**，跟启动前的基线做像素差、在落盘的 DIB 里数图标列、拿悬停态和静止态比哈希、还要求 `isled.log` 里 `[quit]` 打点齐全。没有交互桌面的 runner 上它打印 SKIP 并退 0，不伪装成通过 |
 
 它到底动了你系统里的什么，全在这里：`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 下的 `AppsUseLightTheme` 和 `SystemUsesLightTheme`，以及你主动开启自启时那一条 Run 值。别的不碰。还原方法写在 [RUNBOOK.md](RUNBOOK.md)。
 
@@ -83,20 +83,20 @@ v0.0.2 是一个托盘程序，里面装了一个调度器，外加一条真能�
 - **没有桌面岛。** 128×48 的胶囊态、展开的 320/360、220 ms 过渡，都没有。
 - **没有台前调度。** 分组、侧边栏、停靠窗口缩略图，一件都没有。
 - **Dock 只能贴底、只在主屏。** 配置写 `position = "left"` 或 `"right"` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED`。多屏各一条 Dock、窗口停放、拖动排序都还没做。
-- **玻璃还不是真玻璃。** Dock 合成的是自己的半透明底板加一层柔和阴影，不采样背后的桌面。跟着壁纸折射那件事属于材质管线（下一个里程碑），不在这一版。
+- **玻璃是近似，不是折射。** v0.0.3 用 GDI `BitBlt` 把 Dock 身后的屏幕区域抓下来，两遍可分离盒式模糊（150% DPI 下半径约 21 px），再按圆角覆盖率掩膜贴回去——面板里真的是模糊后的桌面。但它不跟着壁纸折射：窗口图形捕获（WGC）与真正的材质管线仍在计划里（§6.8.7）。
 - **材质系统不在代码里。** 液态玻璃那八层（深底上墨色 42%）目前只是设计 token 和 HTML，不是合成器管线。
 - **标题栏融合没做。** 三档方案（A：`DwmSetWindowAttribute` 染色；B：自绘；C：覆盖层代理转发 hit rects）已经设计并写进文档，一档都没实现。
 - **没有设置台。** 有一个十一页、能点能改的 mock 原型，但它不跟内核说话。
 - **没有自动定位。** 经纬度要你自己填，Windows 定位 API 没接。
-- **文档里有 112 处待验证。** 参考仓库是在另一台机器上读的，开发文档里留了 112 个 `TODO(待验证)`；里面的性能数字是设计值，不是实测值。
+- **文档里还有一批待验证项。** 参考仓库里有几个是在别的口径下读的，附录 C/D 里逐条标了「待复测」；开发文档里的性能数字，只有第 10 章列出的那几项是本机实测值（其余是设计值）。
 - **没有自动更新。** 新版本自己去 Releases 下。
 
 ## 装
 
-到 [Releases](https://github.com/cubeyu/IsleDesk/releases) 下 `IsleDesk-v0.0.2-windows-x64.zip`，解压到任意位置，双击 `isled.exe`。
+到 [Releases](https://github.com/cubeyu/IsleDesk/releases) 下 `IsleDesk-v0.0.3-windows-x64.zip`，解压到任意位置，双击 `isled.exe`。
 
 ```
-https://github.com/cubeyu/IsleDesk/releases/download/v0.0.2/IsleDesk-v0.0.2-windows-x64.zip
+https://github.com/cubeyu/IsleDesk/releases/download/v0.0.3/IsleDesk-v0.0.3-windows-x64.zip
 ```
 
 如果所在网络访问 `github.com` 不通，在同一个地址前加镜像前缀，例如 `https://gh-proxy.com/`。
@@ -147,7 +147,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release --bin isled
 
 `.github/workflows/ci.yml` 跑三个 job：`linux-tests`（fmt、clippy、纯逻辑 crate 的测试）、`windows-build`（fmt、clippy、测试、release 构建、无界面自检必须退 0、8 秒烟雾测试、上传产物）、`release`（打包 `IsleDesk-v<版本>-windows-x64.zip`，推 `v*` 标签时发 GitHub Release）。
 
-Dock 另有一条本机门禁：`pwsh -NoProfile -File tools/qa/dock-smoke.ps1`，起真实例、把合成后的帧落成 BMP、逐像素量每个图标的可见宽度，并断言放大是局部的——16 项，不用手点。要 pwsh 7（Windows PowerShell 5.1 读无 BOM 的 UTF-8 脚本会解析失败）。
+Dock 另有一条本机门禁：`pwsh -NoProfile -File tools/qa/dock-smoke.ps1`——**15 项**，起真实例、跟启动前的基线截图做像素差、在落盘的 DIB 里数图标列、拿悬停态和静止态比哈希、断言退出后进程消失且 `isled.log` 里 `[quit]` 打点齐全。没有交互桌面的 runner 上它打印 SKIP 并退 0，不伪装成通过。要 pwsh 7（Windows PowerShell 5.1 读无 BOM 的 UTF-8 脚本会解析失败）。
 
 ## 目录结构
 

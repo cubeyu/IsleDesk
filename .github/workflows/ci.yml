@@ -158,6 +158,16 @@ jobs:
 
           Write-Host "smoke test OK: started, stayed alive, exited cleanly"
 
+      # 像素门禁：真机上看 Dock 到底有没有画出来。runner 没有交互桌面，
+      # dock-smoke.ps1 会自检桌面并打印 SKIP 后退出 0（不伪装通过）。
+      - name: Dock pixel gate (skips without an interactive desktop)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\qa\dock-smoke.ps1
+          $code = $LASTEXITCODE
+          Write-Host "dock-smoke exit code: $code"
+          if ($code -ne 0) { throw "dock smoke failed: $code" }
+
       # 烟雾测试跑过之后，程序已在 %APPDATA%\IsleDesk 生成默认配置；导出为示例配置。
       - name: Export default config sample
         shell: pwsh
@@ -203,7 +213,7 @@ jobs:
         run: |
           $toml = Get-Content -LiteralPath 'Cargo.toml' -Raw
           $inSection = $false
-          $resolved = '0.0.2'
+          $resolved = '0.0.3'
           foreach ($line in ($toml -split "`n")) {
             if ($line -match '^\s*\[(.+)\]\s*$') {
               $inSection = ($Matches[1] -eq 'workspace.package')
@@ -250,7 +260,7 @@ jobs:
           files: dist/IsleDesk-*-windows-x64.zip
           generate_release_notes: true
           draft: false
-          prerelease: true
+          prerelease: false
           body: |
             ## IsleDesk v${{ env.VERSION }} — first build with a working Dock
 

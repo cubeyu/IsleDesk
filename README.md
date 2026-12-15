@@ -18,7 +18,7 @@
   <a href="README.zh-CN.md">中文</a>
 </p>
 
-<p align="center"><sub>Alpha v0.0.2 · Windows 10 / 11 · x64 · Rust + Win32 · no Electron, no WebView in the kernel · MIT</sub></p>
+<p align="center"><sub>Alpha v0.0.3 · Windows 10 / 11 · x64 · Rust + Win32 · no Electron, no WebView in the kernel · MIT</sub></p>
 
 ## What this is
 
@@ -27,7 +27,7 @@ IsleDesk is being built as four layers. The first two have something you can run
 | Layer | What it is | Where it is |
 | --- | --- | --- |
 | Kernel | `isled.exe`, Rust + Win32: solar elevation → luminance → a scheduling state machine → the two Windows theme values | **Works.** Schedules, debounces, survives restart, self-tests |
-| Surfaces | Dock, top bar, desktop island, Stage Manager — native layered windows, no web views | **Dock works** (v0.0.2). Top bar, island and Stage Manager are still design only |
+| Surfaces | Dock, top bar, desktop island, Stage Manager — native layered windows, no web views | **Dock works** (v0.0.3). Top bar, island and Stage Manager are still design only |
 | Material system | Liquid glass / acrylic / soft-neumorphic / pixel-block, as one parameterised pipeline rather than four hand-drawn skins | Designed in `design/`; the Dock ships a first self-drawn glass pass, not the full pipeline |
 | Settings | Tauri v2 app sharing the same four material presets | Mock backend in `apps/settings/`, not wired to the kernel |
 
@@ -51,7 +51,7 @@ That is the whole bet: **appearance is a continuous quantity, not a theme flag.*
 
 ## What works today
 
-v0.0.2 is a tray application with a scheduler in it, plus a Dock you can actually use. Everything below was run on Windows 11 before release.
+v0.0.3 is a tray application with a scheduler in it, plus a Dock that renders on a real screen: it samples and blurs the desktop behind itself, sits above an auto-hidden taskbar, and is verified by pixel diff instead of by its own status report. Everything below was run on Windows 11 before release.
 
 | Thing | How it behaves |
 | --- | --- |
@@ -69,9 +69,9 @@ v0.0.2 is a tray application with a scheduler in it, plus a Dock you can actuall
 | Launch at login | One `HKCU\...\Run` value. Off unless you ask for it |
 | Wallpaper | Basic switching included; `IDesktopWallpaper` per-monitor control is not |
 | Configuration | `%APPDATA%\IsleDesk\config.toml`, sample shipped in the zip. A `[dock]` section holds `enabled`, `position`, `material`, `scale`, `auto_hide`, `magnify`, `show_indicators`, `items`, `toggle_hotkey` |
-| Self-test | `isled.exe --selftest --verbose` — config round-trip, hotkey parsing, solar curve, debounce state machine, registry backup/restore. 5 checks, exit code 0 when green |
+| Self-test | `isled.exe --selftest --verbose` — config round-trip, hotkey parsing, solar curve, debounce state machine, registry backup/restore, spring convergence, hit-area maths at 96/120/144/192 DPI, `[dock]` config round-trip, refresh-rate query, a real `WaitForVBlank` measurement, a real layered-window present round-trip, and tray window creation. 12 checks, exit code 0 when green |
 | Diagnostics | `isled.exe --diagnose` — config path, active mode, current theme values, next switch time, whether the kernel is already running |
-| Build gate | CI on `windows-latest`: fmt, clippy `-D warnings`, 110 unit tests, release build, a headless self-test that must exit 0, and a real smoke test that starts the process, holds it 8 seconds and shuts it down cleanly. A separate 16-check Dock smoke script (`tools/qa/dock-smoke.ps1`) measures the magnified icon widths pixel by pixel from dumped frames |
+| Build gate | CI on `windows-latest`: fmt, clippy `-D warnings`, 115 unit tests, release build, a headless self-test that must exit 0, and a real smoke test that starts the process, holds it 8 seconds and shuts it down cleanly. Locally there is also `tools/qa/dock-smoke.ps1`: 15 checks that diff the screen against a pre-launch baseline, count icon columns in the dumped DIB, compare hover against idle by hash, and require the `[quit]` trail in `isled.log`. On a runner without an interactive desktop it prints SKIP and exits 0 rather than pretending to pass |
 
 What it writes to your system, in full: `AppsUseLightTheme` and `SystemUsesLightTheme` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, and the Run entry if you enable autostart. Nothing else. Rollback is in [RUNBOOK.md](RUNBOOK.md).
 
@@ -83,7 +83,7 @@ This is where the project actually is, written down instead of hidden.
 - **No desktop island.** Not the 128×48 idle pill, not the expanded 320/360 states, not the 220 ms transition.
 - **No Stage Manager.** Groups, the side strip, the parked-window thumbnails — none of it.
 - **The Dock is bottom-only, primary-display-only.** `position = "left"` or `"right"` falls back to `bottom` and logs `E_CONFIG_UNSUPPORTED`. Multi-monitor Docks, window parking and drag-to-reorder are not implemented.
-- **No real glass.** The Dock composites its own semi-transparent panel with a soft shadow; it does not sample the desktop behind it. Wallpaper-aware refraction is the material pipeline's job (next milestone), not this build's.
+- **Glass is approximated, not refracted.** v0.0.3 grabs the screen region behind the Dock with GDI `BitBlt`, blurs it with a two-pass separable box filter (radius ≈ 21 px at 150% DPI) and blits it through a rounded-rect coverage mask, so the panel really does show a blurred desktop. It is not wallpaper-aware refraction: Windows Graphics Capture and a real material pipeline remain the plan (§6.8.7).
 - **No material system in code.** The liquid-glass stack (eight layers, ink at 42% on dark ground) exists as design tokens and HTML, not as a compositor pipeline.
 - **No title-bar fusion.** The three-tier plan (A: `DwmSetWindowAttribute` tinting, B: self-drawn, C: overlay proxy with `hit_rects` forwarding) is designed and documented; none of the tiers is implemented.
 - **No settings app.** There is an eleven-page clickable prototype with a mock backend; it does not talk to the kernel.
@@ -93,10 +93,10 @@ This is where the project actually is, written down instead of hidden.
 
 ## Install
 
-Download `IsleDesk-v0.0.2-windows-x64.zip` from [Releases](https://github.com/cubeyu/IsleDesk/releases), unzip anywhere, double-click `isled.exe`.
+Download `IsleDesk-v0.0.3-windows-x64.zip` from [Releases](https://github.com/cubeyu/IsleDesk/releases), unzip anywhere, double-click `isled.exe`.
 
 ```
-https://github.com/cubeyu/IsleDesk/releases/download/v0.0.2/IsleDesk-v0.0.2-windows-x64.zip
+https://github.com/cubeyu/IsleDesk/releases/download/v0.0.3/IsleDesk-v0.0.3-windows-x64.zip
 ```
 
 If `github.com` is unreachable on your network, prefix the same URL with a mirror such as `https://gh-proxy.com/`.

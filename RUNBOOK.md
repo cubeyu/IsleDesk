@@ -1,12 +1,12 @@
-# IsleDesk 运行手册（v0.0.2 alpha）
+# IsleDesk 运行手册（v0.0.3 alpha）
 
 ## 1. 这是什么
 
-IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻或太阳高度角）自动切换系统亮/暗主题，附带全局热键手动切换、开机自启和基础壁纸切换。当前为 **v0.0.2 alpha**：托盘 + 主题调度 + 一条主屏贴底的 Dock。不包含顶栏、桌面岛、台前调度和图形设置台（见第 7 节）。
+IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻或太阳高度角）自动切换系统亮/暗主题，附带全局热键手动切换、开机自启和基础壁纸切换。当前为 **v0.0.3 alpha**：托盘 + 主题调度 + 一条主屏贴底的 Dock（真玻璃近似 + 任务栏避让 + 像素级验收）。不包含顶栏、桌面岛、台前调度和图形设置台（见第 7 节）。
 
 ## 2. 怎么跑
 
-1. 解压 Release 包里的 `IsleDesk-v0.0.2-windows-x64.zip`。
+1. 解压 Release 包里的 `IsleDesk-v0.0.3-windows-x64.zip`。
 2. 双击 `isled.exe`。
 3. 托盘区出现绿色图标即成功。**没有窗口弹出是正常的**——这是托盘常驻程序，不像普通桌面程序那样开一个主窗口。
 
@@ -23,7 +23,7 @@ IsleDesk 是一个 Windows 桌面外观调度内核：按日程（固定时刻�
 | --- | --- |
 | `isled.exe` | 托盘常驻（默认模式） |
 | `isled.exe --no-tray` | 不创建托盘图标，前台常驻，Ctrl+C 退出（无交互桌面 / CI 用） |
-| `isled.exe --selftest` | 无界面自检：配置往返、热键解析、太阳高度角与亮度曲线、调度状态机、注册表主题键备份还原 |
+| `isled.exe --selftest` | 无界面自检（12 项）：配置往返、热键解析、太阳高度角与亮度曲线、调度状态机、注册表主题键备份还原、弹簧收敛、DPI 命中换算、`[dock]` 配置往返、刷新率、真 vblank 实测、真分层窗口 present 往返、托盘建窗 |
 | `isled.exe --selftest --no-tray --verbose` | 跳过托盘相关检查并输出详细信息 |
 | `isled.exe --diagnose` | 打印版本、配置路径、模式、经纬度、主题键值、自启状态、内核是否在跑、当前亮度与下次切换时间 |
 | `isled.exe --quit` | 让正在运行的实例退出 |
@@ -129,7 +129,7 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run
 下面这段 PowerShell 脚本可以直接整段粘贴执行：请求运行中的实例退出 → 删除自启值 → 还原主题 → 可选删除应用数据目录。每一步都会打印做了什么，每步都有存在性判断。
 
 ```powershell
-# IsleDesk 一键还原脚本（v0.0.2 alpha）
+# IsleDesk 一键还原脚本（v0.0.3 alpha）
 $ErrorActionPreference = 'Stop'
 
 # 1. 定位 isled.exe：优先脚本同目录，其次 PATH。
@@ -269,21 +269,31 @@ Dock 是自绘窗口，出问题的表现和托盘完全不同，先按这张表
 | 图标点了没反应 | 目标 exe 已被卸载 / 路径失效 | 看 ShellExecute 的失败日志；把它从 `dock.items` 移除，或重新固定到任务栏 |
 | 悬停不放大 | `dock.magnify = false` | 改 `true` 后「重新加载配置」 |
 | 图标被底板边缘切掉 | 缩放 `dock.scale` 太大，超出工作区可见范围 | 把 `scale` 调回 1.0；这是布局参数问题，不是渲染 bug |
-| Dock 位置偏了 / 一半在屏幕外 | 显示器分辨率或 DPI 变了，Dock 没跟随 | 退出（`--quit`）后重启；`--diagnose` 里能看到当前 DPI 与工作区矩形 |
+| Dock 位置偏了 / 一半在屏幕外 | 显示器分辨率或 DPI 变了，Dock 没跟随 | 退出（`--quit`）后重启；`--diagnose` 会打印 monitor / work area / taskbar / dpi / dock rect / 与任务栏相交高度六项 |
 | 自动隐藏后唤不回来 | 指针没有真正贴到屏幕边缘（多屏时容易贴错屏） | 用 `Ctrl+Alt+D` 先显式唤出，再确认 `auto_hide` 是否真的需要 |
-| 想确认放大到底有没有生效 | — | 关掉其他实例后跑 `pwsh -NoProfile -File tools/qa/dock-smoke.ps1`（需在仓库根目录、装有 pwsh 7）；它会把帧落成 BMP 放在 `target\qa-dock\` 并逐像素量宽度 |
+| 想确认放大到底有没有生效 | — | 关掉其他实例后跑 `pwsh -NoProfile -File tools/qa/dock-smoke.ps1`（仓库根目录、pwsh 7）；15 项判据，证据落在 `target\qa-probe\`：`baseline.png`（Dock 未启动）、`final-full.png`、`dock-crop-2x.png`、`dock-surface.bmp` |
 
 ## 7. 已知限制
 
-以下是 v0.0.2 alpha 的实际状态，不做美化：
+以下是 v0.0.3 alpha 的实际状态，不做美化：
 
 - 壁纸只做基础版：走 `SystemParametersInfoW(SPI_SETDESKWALLPAPER)`，不是 `IDesktopWallpaper`，不支持多屏逐显示器分别设置。
 - Windows 定位 API 未接：`location_mode = "auto"` 当前等同手动，必须手填经纬度才能用 solar 模式。
-- Dock 只实现「主屏 + 贴底」：`position` 写 `left`/`right` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED`；多屏各一条 Dock、窗口停放、拖动排序未实现。`Dock` 的玻璃是自绘半透明底板，不采样背后桌面。
+- Dock 只实现「主屏 + 贴底」：`position` 写 `left`/`right` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED`；多屏各一条 Dock、窗口停放、拖动排序未实现。`Dock` 的玻璃是 GDI 采集 + 盒式模糊的近似（不是 WGC 折射）。
 - 顶栏、桌面岛、台前调度、设置台、完整材质管线仍未实现。
 - 程序未签名，首次运行 SmartScreen 会提示拦截，需要手动选择「仍要运行」。
 - alpha 版配置 schema 后续可能调整；升级时以 `config.toml` 头部注释和本手册为准。
 - 托盘菜单没有国际化，仅中文。
+
+## 7.1 屏幕上完全看不到 Dock 时按顺序查
+
+v0.0.3 之前，"看不到" 最常见的三个原因已经修掉（贴底压到自动隐藏的任务栏、DPI 取到假 96、SW_HIDE 后再显示丢内容），再遇到照这个顺序走：
+
+1. **进程在不在**：`isled.exe --diagnose` 看 `kernel running`；不在就先起。
+2. **窗口在不在、在哪**：`--diagnose` 的 `dock rect` 与 `monitor`、`work area`、`taskbar` 三段对比。窗口矩形必须**落在 monitor 内**且**底边高于 taskbar 顶边**（`bottom_limit` = min(工作区底边, 显示器底边 − 任务栏预留 48 DIP)）。
+3. **是不是被全屏避让藏了**：前台窗口若被判为全屏，Dock 会整体隐藏。v0.0.3 已把 `Progman` / `Shell_TrayWnd` / `XamlExplorerHostIslandWindow` 等 shell 窗口排除，也把**最大化的普通窗口**排除（`WS_MAXIMIZE`）——任务栏自动隐藏时工作区＝整屏，最大化窗口同样能占到 98%，不排掉就会"切个窗口 Dock 就没了"。
+4. **有没有真的画**：`%APPDATA%\IsleDesk\isled.log` 里搜 `present ok`。前 3 帧必打，之后每 120 帧一条；失败会逐条记 `present 失败`。一条都没有说明合成线程没起来。
+5. **像素级自证**：`pwsh -NoProfile -File tools\qa\dock-smoke.ps1`。它以"与启动前基线的像素差"为准（要求 >30%），不看程序自己报的状态。
 
 ## 8. 卸载
 
@@ -325,7 +335,7 @@ Dock 段（`[dock]`）：
 | 键 | 默认值 | 取值 / 范围 | 说明 |
 | --- | --- | --- | --- |
 | `dock.enabled` | `true` | bool | 是否显示 Dock |
-| `dock.position` | `"bottom"` | `bottom` / `left` / `right` | v0.0.2 只实现 `bottom`；写 `left`/`right` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED` |
+| `dock.position` | `"bottom"` | `bottom` / `left` / `right` | v0.0.3 只实现 `bottom`；写 `left`/`right` 会回退成 `bottom` 并记 `E_CONFIG_UNSUPPORTED` |
 | `dock.material` | `"liquid-glass"` | `liquid-glass` / `acrylic` / `neumorph` / `pixel` | 底板材质预设 |
 | `dock.scale` | `1.0` | 0.6–1.6 | 整体缩放，越界回填默认值 |
 | `dock.auto_hide` | `false` | bool | 指针离开后收成贴边窄条 |

@@ -11,3 +11,8 @@ repository.workspace = true
 isle-appearance = { workspace = true }
 isle-core = { workspace = true }
 isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }

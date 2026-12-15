@@ -10,23 +10,38 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 停靠边。v0.0.2 只实现 `Bottom`，`Left`/`Right` 在配置校验时回退。
+/// 停靠边。v0.0.3 只实现 `Bottom`；`Top`/`Left`/`Right` 在配置校验时**显式拒绝**
+/// 并回退到底部（同时记入 `E_CONFIG_UNSUPPORTED` 与 `DockConfig::rejected_position`，
+/// `--diagnose` 与启动日志都会报出来，不允许静默当 bottom 用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DockEdge {
     #[default]
     Bottom,
+    Top,
     Left,
     Right,
 }
 
 impl DockEdge {
+    /// v0.0.3 真正支持的停靠边集合（目前只有底部）。
+    pub const SUPPORTED: [DockEdge; 1] = [DockEdge::Bottom];
+
+    /// 人读的支持清单，写进错误消息与 `--diagnose`。
+    pub const SUPPORTED_LIST: &'static str = "bottom";
+
     pub fn as_str(self) -> &'static str {
         match self {
             DockEdge::Bottom => "bottom",
+            DockEdge::Top => "top",
             DockEdge::Left => "left",
             DockEdge::Right => "right",
         }
+    }
+
+    /// 这个值当前是否真的被实现（false 的都会被校验层拒绝并回退）。
+    pub fn supported(self) -> bool {
+        Self::SUPPORTED.contains(&self)
     }
 }
 
@@ -107,6 +122,10 @@ pub fn px(dip: f64, dpi: u32) -> i32 {
     (dip * f64::from(dpi) / 96.0).round() as i32
 }
 
+/// 相邻格的带动权重：放大满格时左右各带 15%。
+/// 间距要按这个值留余量（见 `Metrics::for_dpi`），否则放大图标会压到邻居上。
+pub const NEIGHBOR_WEIGHT: f64 = 0.15;
+
 /// 已换算到物理像素的度量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metrics {
@@ -154,6 +173,7 @@ impl Metrics {
         let pad = px(dip::PAD * scale, dpi).max(4);
         let indicator = px(dip::INDICATOR * scale, dpi).max(3);
         let dot_gap = px(dip::DOT_GAP, dpi).max(1);
+        let gap_raw = px(dip::GAP * scale, dpi).max(2);
         let thickness = (px(dip::THICKNESS * scale, dpi)).max(icon + 2 * pad);
         // 图标底边之上的可用高度（扣掉下内边距、指示点与间隙）。
         let usable = thickness - pad - indicator - dot_gap;
@@ -164,7 +184,11 @@ impl Metrics {
             thickness,
             icon,
             icon_hover,
-            gap: px(dip::GAP * scale, dpi).max(2),
+            // 间距沿用设计稿的 GAP（96 DPI 下 10px），不为放大让路：
+            // 1.5× 放大时放大格与邻居的**矩形**会重叠 ~1.5–2px（图标是方图，肉眼看不出来），
+            // 想彻底不重叠得把间距加到 14px，整条 Dock 会宽 20px，视觉上比 2px 重叠更明显。
+            // `--selftest` 的"命中区与槽位换算"按 `max(2, icon/20)` 卡这个重叠量。
+            gap: gap_raw,
             pad,
             edge_margin: px(dip::EDGE_MARGIN * scale, dpi).max(2),
             indicator,
@@ -329,7 +353,7 @@ pub fn magnify_weight(index: usize, target: usize, t: f32) -> f32 {
     let distance = index.abs_diff(target);
     match distance {
         0 => t,
-        1 => 0.15 * t,
+        1 => NEIGHBOR_WEIGHT as f32 * t,
         _ => 0.0,
     }
 }
@@ -401,7 +425,9 @@ impl Layout {
 /// 计算窗口左上角坐标（底边吸附时水平居中）。
 pub fn place(work: Rect, win_w: i32, win_h: i32, m: &Metrics, edge: DockEdge) -> (i32, i32) {
     match edge {
-        DockEdge::Bottom => {
+        // Top 尚未实现（配置层会拒绝，这里只是穷尽 match）：几何与 bottom 相同，
+        // 绝不因为它是"差一点"的取值就悄悄画成别的位置。
+        DockEdge::Bottom | DockEdge::Top => {
             let x = work.x + (work.w - win_w) / 2;
             let y = work.y + work.h - m.edge_margin - (m.shadow + m.overflow + m.thickness);
             (x.max(work.x), y.max(work.y))
