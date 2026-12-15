@@ -23,8 +23,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DrawIconEx, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetIconInfo, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    PrivateExtractIconsW, SetProcessDPIAware, SystemParametersInfoW, DI_NORMAL, GWL_STYLE, HICON,
-    ICONINFO, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, WS_MAXIMIZE,
+    IsWindowVisible, PrivateExtractIconsW, SetProcessDPIAware, SystemParametersInfoW, DI_NORMAL,
+    GWL_STYLE, HICON, ICONINFO, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL,
+    WS_MAXIMIZE,
 };
 
 use crate::error::WinError;
@@ -784,8 +785,15 @@ impl ScreenInfo {
     /// 规则：`工作区底边` 与 `显示器底边 - 任务栏预留` 取更靠上的那个。
     /// - 任务栏常显：工作区底边本来就是任务栏顶边 → 取它；
     /// - 任务栏自动隐藏：工作区＝整屏，但任务栏一唤出就会盖住底部 → 预留 48 DIP。
+    /// - 任务栏被接管并 `SW_HIDE` 掉：底部这块是**真空出来的真实空间**，
+    ///   不再留任何预留，直接给显示器底边（否则 Dock 会浮在半空，屏底一条空带）。
+    ///   判断用 `IsWindowVisible`：`SW_HIDE` 之后任务栏窗口还在、AppBar 预留也还在，
+    ///   所以 `work` 依旧是扣过的高度，不能拿它当底边。
     pub fn bottom_limit(&self) -> i32 {
         let mon_bottom = self.monitor.1 + self.monitor.3;
+        if self.taskbar.is_some() && !taskbar_visible() {
+            return mon_bottom;
+        }
         let reserve = if self.taskbar.is_some() {
             crate::apps::px_dip(TASKBAR_RESERVE_DIP, self.dpi)
         } else {
@@ -848,6 +856,16 @@ pub fn taskbar_rect() -> Option<(i32, i32, i32, i32)> {
             return None;
         }
         Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top))
+    }
+}
+
+/// 任务栏当前是否"看得见"。任务栏接管后用 `SW_HIDE` 让它消失，
+/// 此时屏幕底部是空闲的，`bottom_limit` 要据此把 Dock 放到真正的屏幕底边。
+pub fn taskbar_visible() -> bool {
+    unsafe {
+        let cls = wide("Shell_TrayWnd");
+        let hwnd = FindWindowW(cls.as_ptr(), std::ptr::null());
+        !hwnd.is_null() && IsWindowVisible(hwnd) != 0
     }
 }
 
