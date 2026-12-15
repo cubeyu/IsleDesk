@@ -32,4 +32,6 @@
 ## 其他文档
 
 - [`../README.md`](../README.md)：仓库首页，面向第一次接触本项目的读者。
+- [`../README.zh-CN.md`](../README.zh-CN.md)：首页中文版。
+- [`参考-Lume-Desktop-解剖.md`](参考-Lume-Desktop-解剖.md)：第七个参考仓库（`haloweem/lume-desktop`）的只读解剖——帧时钟、弹簧闭式解、WGC 玻璃、岛形遮罩，以及 AGPL-3.0 的许可红线。
 - [`../RUNBOOK.md`](../RUNBOOK.md)：v0.0.1 alpha 运行手册，覆盖安装、使用、还原、排查与配置速查。
