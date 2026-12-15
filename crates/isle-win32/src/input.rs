@@ -11,7 +11,7 @@
 //! [`InputEvent`]，并保证离开事件一定登记得起来（否则最后一次悬停会永远留着）。
 
 use isle_core::input::{HoverState, Slot};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
@@ -174,4 +174,43 @@ fn local_from_lparam(lparam: isize) -> (i32, i32) {
     let x = (lp & 0xFFFF) as i16 as i32;
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     (x, y)
+}
+
+/// 从客户区消息 `lparam` 解出客户区像素坐标。
+///
+/// 与 Win32 `GET_X_LPARAM` / `GET_Y_LPARAM` 同口径：低 16 位 x、高 16 位 y，
+/// 各先按 `i16` 符号扩展到 `i32`（负坐标 / 高 DPI 下不能按无符号取）。
+/// 坐标一定可解码，故恒为 `Some`；`Option` 保留给未来可能的失败语义。
+pub fn pointer_from_client_lparam(lparam: LPARAM) -> Option<(i32, i32)> {
+    let lp = lparam as u32;
+    let x = (lp & 0xFFFF) as i16 as i32;
+    let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+    Some((x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lparam解出正常坐标() {
+        // (120, 48)：低 16 位 120，高 16 位 48。
+        let lp: LPARAM = (48i32 << 16 | 120) as isize;
+        assert_eq!(pointer_from_client_lparam(lp), Some((120, 48)));
+    }
+
+    #[test]
+    fn lparam符号扩展负数坐标() {
+        // 低 16 位 0xFFFF = -1，高 16 位 0xFFFE = -2。
+        let lp: LPARAM = 0xFFFE_FFFFu32 as isize;
+        assert_eq!(pointer_from_client_lparam(lp), Some((-1, -2)));
+    }
+
+    #[test]
+    fn lparam边界65535解码为负一() {
+        let lp: LPARAM = u32::MAX as isize;
+        assert_eq!(pointer_from_client_lparam(lp), Some((-1, -1)));
+        let lp: LPARAM = 0x0000_0000isize;
+        assert_eq!(pointer_from_client_lparam(lp), Some((0, 0)));
+    }
 }

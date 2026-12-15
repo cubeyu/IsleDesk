@@ -40,7 +40,16 @@ param(
     # JSON 报告路径
     [string]$ReportPath = '',
     # 传入后 P5 改为"两帧应一致"（静态表面验收）
-    [switch]$Static
+    [switch]$Static,
+    # 注入命令：'pointer.move@(120,48)' / 'pointer.click@(120,48,left)' / 'surface.dump@(C:\x.png)'
+    # 走 \\.\pipe\isledesk.qa（协议见 docs/qa/inject-protocol-v1.md）；留空则不注入
+    [string]$Inject = '',
+    # 注入后再发一条 pointer.leave，验"离开态不粘住"（P8）
+    [switch]$InjectLeave,
+    # 注入后等待宿主重绘 + DWM 合成的毫秒数
+    [int]$InjectSettleMs = 300,
+    # P7/P8/P9 的峰值阈值（逐像素亮度差的最大值，0..255）
+    [double]$MinInjectPeak = 24
 )
 
 $ErrorActionPreference = 'Stop'
@@ -228,7 +237,7 @@ function Parse-ManualRegion {
 
 function Capture-RegionBitmap {
     param([int]$X, [int]$Y, [int]$W, [int]$H)
-    $bmp = New-Object System.Drawing.Bitmap $W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb
+    $bmp = [System.Drawing.Bitmap]::new($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     try {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $g.CopyFromScreen($X, $Y, 0, 0, $bmp.Size)
@@ -394,10 +403,101 @@ function Get-FrameDiff {
     return $acc / $n
 }
 
+function Get-PeakDiff {
+    <#
+    .SYNOPSIS
+        两帧之间**逐像素亮度差的最大值**（0..255）。注入验收用这个而不是平均值：
+        一个 18x18 的标记铺在 1470x96 的面板上，平均差只有 0.5 量级，峰值却是 200+，
+        峰值才能把"有一点变化"和"什么都没发生"分开。
+    #>
+    param($A, $B)
+    if ($A.W -ne $B.W -or $A.H -ne $B.H) { return $null }
+    $n = $A.W * $A.H
+    $peak = 0.0
+    for ($i = 0; $i -lt $n; $i++) {
+        $d = [Math]::Abs($A.Luma[$i] - $B.Luma[$i])
+        if ($d -gt $peak) { $peak = $d }
+    }
+    return $peak
+}
+
+function Invoke-QaPipe {
+    <#
+    .SYNOPSIS
+        往 \\.\pipe\isledesk.qa 发一行 JSON，读一行回来。每次开新连接（协议允许）。
+        失败不抛异常，返回 @{ ok=$false; err=... }，让上层走 SKIP 而不是 FAIL。
+    #>
+    param([string]$Line, [int]$TimeoutMs = 3000)
+    $pipe = $null
+    try {
+        $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', 'isledesk.qa', [System.IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect($TimeoutMs)
+        $enc = [Text.UTF8Encoding]::new($false)
+        $wr = [System.IO.StreamWriter]::new($pipe, $enc)
+        $wr.AutoFlush = $true
+        $rd = [System.IO.StreamReader]::new($pipe, $enc)
+        $wr.WriteLine($Line)
+        $resp = $rd.ReadLine()
+        if ($null -eq $resp) { return [PSCustomObject]@{ ok = $false; err = '管道对端没有回行（服务可能已退出）' } }
+        $obj = $null
+        try { $obj = $resp | ConvertFrom-Json } catch { }
+        return [PSCustomObject]@{ ok = $true; line = $Line; raw = $resp; json = $obj }
+    } catch {
+        return [PSCustomObject]@{ ok = $false; line = $Line; err = $_.Exception.Message }
+    } finally {
+        if ($pipe) { try { $pipe.Dispose() } catch { } }
+    }
+}
+
+function ConvertTo-InjectRequest {
+    <#
+    .SYNOPSIS
+        把 '-Inject' 的简写（cmd@(a,b,c)）翻成协议 JSON 一行。
+    #>
+    param([string]$Spec)
+    $m = [regex]::Match($Spec.Trim(), '^(?<cmd>[a-z][a-z0-9_.]*)\s*@\s*\((?<args>[^)]*)\)\s*$')
+    if (-not $m.Success) {
+        # 允许不带参数的形式：pointer.leave
+        if ($Spec.Trim() -match '^[a-z][a-z0-9_.]*$') {
+            return [PSCustomObject]@{ ok = $true; line = ('{{"cmd":"{0}"}}' -f $Spec.Trim()) }
+        }
+        return [PSCustomObject]@{ ok = $false; err = "注入语法非法：'$Spec'（应为 cmd@(a,b) 或 cmd）" }
+    }
+    $cmd = $m.Groups['cmd'].Value
+    $args = @($m.Groups['args'].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    switch ($cmd) {
+        'pointer.move' {
+            if ($args.Count -lt 2) { return [PSCustomObject]@{ ok = $false; err = 'pointer.move 需要 (x,y)' } }
+            $x = 0; $y = 0
+            if (-not [int]::TryParse($args[0], [ref]$x) -or -not [int]::TryParse($args[1], [ref]$y)) {
+                return [PSCustomObject]@{ ok = $false; err = 'pointer.move 的 x/y 必须是整数' }
+            }
+            return [PSCustomObject]@{ ok = $true; line = ('{{"cmd":"pointer.move","x":{0},"y":{1}}}' -f $x, $y) }
+        }
+        'pointer.click' {
+            if ($args.Count -lt 2) { return [PSCustomObject]@{ ok = $false; err = 'pointer.click 需要 (x,y[,button])' } }
+            $x = 0; $y = 0
+            if (-not [int]::TryParse($args[0], [ref]$x) -or -not [int]::TryParse($args[1], [ref]$y)) {
+                return [PSCustomObject]@{ ok = $false; err = 'pointer.click 的 x/y 必须是整数' }
+            }
+            $btn = if ($args.Count -ge 3) { $args[2] } else { 'left' }
+            if ($btn -ne 'left' -and $btn -ne 'right') { return [PSCustomObject]@{ ok = $false; err = "button 只能是 left/right，收到 '$btn'" } }
+            return [PSCustomObject]@{ ok = $true; line = ('{{"cmd":"pointer.click","x":{0},"y":{1},"button":"{2}"}}' -f $x, $y, $btn) }
+        }
+        'surface.dump' {
+            if ($args.Count -lt 1) { return [PSCustomObject]@{ ok = $false; err = 'surface.dump 需要 (path)' } }
+            $path = ($args -join ',').Replace('\', '\\').Replace('"', '\"')
+            return [PSCustomObject]@{ ok = $true; line = ('{{"cmd":"surface.dump","path":"{0}"}}' -f $path) }
+        }
+        'pointer.leave' { return [PSCustomObject]@{ ok = $true; line = '{"cmd":"pointer.leave"}' } }
+        default { return [PSCustomObject]@{ ok = $false; err = "未支持的注入命令 '$cmd'（pointer.move / pointer.click / pointer.leave / surface.dump）" } }
+    }
+}
+
 function Save-DiffPng {
     param($A, $B, $Path)
     $w = $A.W; $h = $A.H
-    $bmp = New-Object System.Drawing.Bitmap $w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb
+    $bmp = [System.Drawing.Bitmap]::new($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
     $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly,
         [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -438,10 +538,17 @@ function Add-Check {
     Write-Host ("{0} {1} {2} — 实测 {3} vs 阈值 {4}" -f $tag, $Id, $Name, $actualText, $Threshold)
 }
 
-$region = $null
+$regionRect = $null
 $regionSource = 'manual'
 $windowInfo = $null
 $fatalReason = $null
+$injectSkip = $null
+$injectPeakAfter = $null
+$injectPeakRepeat = $null
+$injectPeakLeave = $null
+$frameI1 = $null; $frameI2 = $null; $frameL = $null
+$mapI1 = $null; $mapI2 = $null; $mapL = $null
+$script:InjectLog = New-Object System.Collections.Generic.List[object]
 
 try {
     $screen = Get-ScreenMetrics
@@ -456,22 +563,22 @@ try {
             $fatalReason = '未取到窗口矩形'
         } else {
             $rc = $win.Rect
-            $region = [PSCustomObject]@{
+            $regionRect = [PSCustomObject]@{
                 X = $rc.Left; Y = $rc.Top
                 W = $rc.Right - $rc.Left; H = $rc.Bottom - $rc.Top
             }
         }
     } else {
-        $region = Parse-ManualRegion -Text $Region
-        if ($null -eq $region) { $fatalReason = "区域格式非法：'$Region'（应为 x,y,w,h）" }
+        $regionRect = Parse-ManualRegion -Text $Region
+        if ($null -eq $regionRect) { $fatalReason = "区域格式非法：'$Region'（应为 x,y,w,h）" }
     }
 
     # 区域必须落在虚拟屏幕范围内
     if ($null -eq $fatalReason -and $null -ne $screen) {
-        if ($region.X -lt $screen.X -or $region.Y -lt $screen.Y -or
-            ($region.X + $region.W) -gt ($screen.X + $screen.W) -or
-            ($region.Y + $region.H) -gt ($screen.Y + $screen.H)) {
-            $fatalReason = "区域 ($($region.X),$($region.Y),$($region.W),$($region.H)) 超出屏幕 ($($screen.X),$($screen.Y),$($screen.W),$($screen.H))"
+        if ($regionRect.X -lt $screen.X -or $regionRect.Y -lt $screen.Y -or
+            ($regionRect.X + $regionRect.W) -gt ($screen.X + $screen.W) -or
+            ($regionRect.Y + $regionRect.H) -gt ($screen.Y + $screen.H)) {
+            $fatalReason = "区域 ($($regionRect.X),$($regionRect.Y),$($regionRect.W),$($regionRect.H)) 超出屏幕 ($($screen.X),$($screen.Y),$($screen.W),$($screen.H))"
         }
     }
 
@@ -481,14 +588,14 @@ try {
 
     if ($null -eq $fatalReason) {
         # 第一帧
-        $frame1 = Capture-RegionBitmap -X $region.X -Y $region.Y -W $region.W -H $region.H
+        $frame1 = Capture-RegionBitmap -X $regionRect.X -Y $regionRect.Y -W $regionRect.W -H $regionRect.H
         $map1 = Get-LumaMap -Bmp $frame1
 
         # 桌面参考区：区域正上方 2 倍高度处、同样宽度；越界则 P6 走 SKIP
-        $refY = $region.Y - 2 * $region.H
+        $refY = $regionRect.Y - 2 * $regionRect.H
         if ($null -ne $screen -and $refY -ge $screen.Y -and
-            $region.X -ge $screen.X -and ($region.X + $region.W) -le ($screen.X + $screen.W)) {
-            $refBmp = Capture-RegionBitmap -X $region.X -Y $refY -W $region.W -H $region.H
+            $regionRect.X -ge $screen.X -and ($regionRect.X + $regionRect.W) -le ($screen.X + $screen.W)) {
+            $refBmp = Capture-RegionBitmap -X $regionRect.X -Y $refY -W $regionRect.W -H $regionRect.H
             $refMap = Get-LumaMap -Bmp $refBmp
         } else {
             Add-Error '桌面参考区越出屏幕，cloneOfDesktop 不参与判定'
@@ -496,7 +603,7 @@ try {
 
         # 第二帧（间隔 DiffMs）
         Start-Sleep -Milliseconds $DiffMs
-        $frame2 = Capture-RegionBitmap -X $region.X -Y $region.Y -W $region.W -H $region.H
+        $frame2 = Capture-RegionBitmap -X $regionRect.X -Y $regionRect.Y -W $regionRect.W -H $regionRect.H
         $map2 = Get-LumaMap -Bmp $frame2
 
         $metrics = Measure-SurfaceMetrics -Map $map1 -RefMap $refMap
@@ -513,6 +620,58 @@ try {
             Save-DiffPng -A $map1 -B $map2 -Path $pd
             $script:Artifacts.Add($p1); $script:Artifacts.Add($p2); $script:Artifacts.Add($pd)
         }
+
+        # --- 注入（可选）：走 \\.\pipe\isledesk.qa ------------------------------
+        # 验收里"会读像素"的那一半已经由 P1~P6 覆盖；这一段补"会造输入"的那一半：
+        # 不靠 SetCursorPos 撞运气，直接让宿主收到确定性的指针消息。
+        if ($Inject) {
+            $req = ConvertTo-InjectRequest -Spec $Inject
+            if (-not $req.ok) {
+                $injectSkip = $req.err
+                Add-Error $injectSkip
+            } else {
+                $ping = Invoke-QaPipe -Line '{"cmd":"ping"}'
+                if (-not $ping.ok -or $null -eq $ping.json -or -not $ping.json.ok) {
+                    $injectSkip = "QA 管道不可用（需 ISLEDESK_QA=1 且宿主已 start()）：$(if ($ping.err) { $ping.err } else { $ping.raw })"
+                    Add-Error $injectSkip
+                } else {
+                    $script:InjectLog.Add([PSCustomObject]@{ cmd = 'ping'; ok = $true; response = $ping.json })
+
+                    # 第 1 次注入
+                    $r1 = Invoke-QaPipe -Line $req.line
+                    $script:InjectLog.Add([PSCustomObject]@{ cmd = 'inject-1'; ok = $r1.ok; request = $req.line; response = $r1.json; err = $r1.err })
+                    Start-Sleep -Milliseconds $InjectSettleMs
+                    $frameI1 = Capture-RegionBitmap -X $regionRect.X -Y $regionRect.Y -W $regionRect.W -H $regionRect.H
+                    $mapI1 = Get-LumaMap -Bmp $frameI1
+                    $injectPeakAfter = Get-PeakDiff -A $map1 -B $mapI1
+
+                    # 第 2 次同一条注入（幂等）
+                    $r2 = Invoke-QaPipe -Line $req.line
+                    $script:InjectLog.Add([PSCustomObject]@{ cmd = 'inject-2'; ok = $r2.ok; request = $req.line; response = $r2.json; err = $r2.err })
+                    Start-Sleep -Milliseconds $InjectSettleMs
+                    $frameI2 = Capture-RegionBitmap -X $regionRect.X -Y $regionRect.Y -W $regionRect.W -H $regionRect.H
+                    $mapI2 = Get-LumaMap -Bmp $frameI2
+                    $injectPeakRepeat = Get-PeakDiff -A $mapI1 -B $mapI2
+
+                    # 离开：回落到基线
+                    if ($InjectLeave) {
+                        $r3 = Invoke-QaPipe -Line '{"cmd":"pointer.leave"}'
+                        $script:InjectLog.Add([PSCustomObject]@{ cmd = 'pointer.leave'; ok = $r3.ok; response = $r3.json; err = $r3.err })
+                        Start-Sleep -Milliseconds $InjectSettleMs
+                        $frameL = Capture-RegionBitmap -X $regionRect.X -Y $regionRect.Y -W $regionRect.W -H $regionRect.H
+                        $mapL = Get-LumaMap -Bmp $frameL
+                        $injectPeakLeave = Get-PeakDiff -A $map1 -B $mapL
+                    }
+
+                    if ($DumpPng) {
+                        $pi = Join-Path $DumpPng 'surface-injected.png'
+                        $pl = Join-Path $DumpPng 'surface-left.png'
+                        if ($frameI1) { $frameI1.Save($pi, [System.Drawing.Imaging.ImageFormat]::Png); $script:Artifacts.Add($pi) }
+                        if ($frameL) { $frameL.Save($pl, [System.Drawing.Imaging.ImageFormat]::Png); $script:Artifacts.Add($pl) }
+                    }
+                }
+            }
+        }
     }
 } catch {
     $fatalReason = "采集异常：$($_.Exception.Message)"
@@ -528,6 +687,9 @@ if ($null -ne $fatalReason) {
     Add-Check 'P4' '图标带峰值计数' 'SKIP' $fatalReason $null "期望 $ExpectIcons"
     Add-Check 'P5' '两帧差异（活着/在动）' 'SKIP' $fatalReason $null "≥ $MinFrameDiff"
     Add-Check 'P6' '不是桌面克隆（假绿）' 'SKIP' $fatalReason $null "< 0.995 或方差足够"
+    Add-Check 'P7' '注入后画面有变化' 'SKIP' $fatalReason $null "峰值 ≥ $MinInjectPeak"
+    Add-Check 'P8' '离开后回落静止' 'SKIP' $fatalReason $null "峰值 ≤ $MinInjectPeak"
+    Add-Check 'P9' '重复注入幂等' 'SKIP' $fatalReason $null "峰值 ≤ $MinInjectPeak"
 } else {
     # P1：可抓且非全黑
     $p1 = $metrics.nonBlackRatio -ge $MinNonBlackRatio
@@ -584,6 +746,36 @@ if ($null -ne $fatalReason) {
             ([PSCustomObject]@{ cloneOfDesktop = $metrics.cloneOfDesktop; variance = $metrics.luminanceVariance }) `
             "< 0.995 或 variance ≥ $MinVariance"
     }
+
+    # P7/P8/P9：注入（造输入）——不靠 SetCursorPos，走 \\.\pipe\isledesk.qa
+    if (-not $Inject) {
+        Add-Check 'P7' '注入后画面有变化' 'SKIP' '未传 -Inject，不造输入' $null "峰值 ≥ $MinInjectPeak"
+        Add-Check 'P8' '离开后回落静止' 'SKIP' '未传 -Inject，不造输入' $null "峰值 ≤ $MinInjectPeak"
+        Add-Check 'P9' '重复注入幂等' 'SKIP' '未传 -Inject，不造输入' $null "峰值 ≤ $MinInjectPeak"
+    } elseif ($null -ne $injectSkip) {
+        Add-Check 'P7' '注入后画面有变化' 'SKIP' $injectSkip $null "峰值 ≥ $MinInjectPeak"
+        Add-Check 'P8' '离开后回落静止' 'SKIP' $injectSkip $null "峰值 ≤ $MinInjectPeak"
+        Add-Check 'P9' '重复注入幂等' 'SKIP' $injectSkip $null "峰值 ≤ $MinInjectPeak"
+    } else {
+        $p7 = $null -ne $injectPeakAfter -and $injectPeakAfter -ge $MinInjectPeak
+        Add-Check 'P7' '注入后画面有变化' $(if ($p7) { 'PASS' } else { 'FAIL' }) `
+            $(if ($p7) { '注入确实让面板重绘了' } else { '注入后画面几乎没变：宿主没接消息坐标，或重绘没提交' }) `
+            $injectPeakAfter "峰值 ≥ $MinInjectPeak"
+
+        if (-not $InjectLeave) {
+            Add-Check 'P8' '离开后回落静止' 'SKIP' '未传 -InjectLeave' $null "峰值 ≤ $MinInjectPeak"
+        } else {
+            $p8 = $null -ne $injectPeakLeave -and $injectPeakLeave -le $MinInjectPeak
+            Add-Check 'P8' '离开后回落静止' $(if ($p8) { 'PASS' } else { 'FAIL' }) `
+                $(if ($p8) { 'pointer.leave 后画面回到注入前' } else { '离开后画面没回落，hover 状态粘住了' }) `
+                $injectPeakLeave "峰值 ≤ $MinInjectPeak"
+        }
+
+        $p9 = $null -ne $injectPeakRepeat -and $injectPeakRepeat -le $MinInjectPeak
+        Add-Check 'P9' '重复注入幂等' $(if ($p9) { 'PASS' } else { 'FAIL' }) `
+            $(if ($p9) { '同一条注入连发两次，第二帧与第一帧一致' } else { '重复注入后画面仍在变，不是确定性渲染' }) `
+            $injectPeakRepeat "峰值 ≤ $MinInjectPeak"
+    }
 }
 
 # --- 汇总判定：任一 FAIL → 1；全 PASS → 0；全部 SKIP → 2 --------------------
@@ -596,8 +788,8 @@ else { $verdict = 'SKIP' }
 
 # --- 写 JSON 报告（UTF-8 无 BOM） -------------------------------------------
 
-$regionOut = if ($null -ne $region) {
-    [PSCustomObject]@{ x = $region.X; y = $region.Y; w = $region.W; h = $region.H; source = $regionSource }
+$regionOut = if ($null -ne $regionRect) {
+    [PSCustomObject]@{ x = $regionRect.X; y = $regionRect.Y; w = $regionRect.W; h = $regionRect.H; source = $regionSource }
 } else {
     [PSCustomObject]@{ x = $null; y = $null; w = $null; h = $null; source = $regionSource }
 }
@@ -609,16 +801,29 @@ if ($null -ne $windowInfo) {
     })
 }
 
+# 注意：$checks 是 List[object]，在本机 PS 7.6.4 上 @($list) 会抛
+# "Argument types do not match"（@() 对该泛型列表的包装路径有坑），
+# 统一用 .ToArray() 取快照，别再改回 @()。
 $report = [ordered]@{
     tool         = 'surface-probe.ps1'
     timestampUtc = (Get-Date).ToUniversalTime().ToString('o')
     region       = $regionOut
     dpi          = $script:DpiX
-    metrics      = if ($null -ne $metrics) { $metrics } else { $null }
-    checks       = @($checks)
+    metrics      = $metrics
+    checks       = $checks.ToArray()
     verdict      = $verdict
-    errors       = @($script:Errors)
-    artifacts    = @($script:Artifacts)
+    injection    = [PSCustomObject]@{
+        request      = $Inject
+        leave        = [bool]$InjectLeave
+        settleMs     = $InjectSettleMs
+        peakAfter    = $injectPeakAfter
+        peakRepeat   = $injectPeakRepeat
+        peakLeave    = $injectPeakLeave
+        skipReason   = $injectSkip
+        log          = $script:InjectLog.ToArray()
+    }
+    errors       = $script:Errors.ToArray()
+    artifacts    = $script:Artifacts.ToArray()
 }
 
 $reportDir = Split-Path -Parent $ReportPath

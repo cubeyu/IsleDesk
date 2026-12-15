@@ -1,0 +1,86 @@
+{
+  "tool": "tools/qa/glass-real.ps1",
+  "timestampUtc": "2026-12-15T09:32:13.5882742Z",
+  "screen": {
+    "h": 1440,
+    "w": 2560
+  },
+  "backdrop": {
+    "host": "glass-real-viewer.ps1（独立进程 WinForms 全屏窗口）",
+    "image": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk\\target\\qa-glass-real\\backdrop-real.png",
+    "hwnd": "0x36039E",
+    "viewerPid": 48892
+  },
+  "control": {
+    "file": "glass-real-backdrop-control.png",
+    "capture": {
+      "y": 608,
+      "w": 1526,
+      "h": 152,
+      "x": 517
+    }
+  },
+  "exe": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk\\tools\\qa\\glass-bench\\target\\release\\glass-bench.exe",
+  "shots": [
+    {
+      "variant": "frosted",
+      "status": "PASS",
+      "file": "glass-frosted-real.png",
+      "path": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk\\target\\qa-glass-real\\glass-frosted-real.png",
+      "panel": {
+        "y": 636,
+        "w": 1470,
+        "h": 96,
+        "x": 545
+      },
+      "capture": {
+        "y": 608,
+        "w": 1526,
+        "h": 152,
+        "x": 517
+      },
+      "renderMs": 74.3,
+      "gridCorrelationToBackdrop": 0.5592
+    },
+    {
+      "variant": "refract",
+      "status": "PASS",
+      "file": "glass-refract-real.png",
+      "path": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk\\target\\qa-glass-real\\glass-refract-real.png",
+      "panel": {
+        "y": 636,
+        "w": 1470,
+        "h": 96,
+        "x": 545
+      },
+      "capture": {
+        "y": 608,
+        "w": 1526,
+        "h": 152,
+        "x": 517
+      },
+      "renderMs": 101.4,
+      "gridCorrelationToBackdrop": 0.7019
+    },
+    {
+      "variant": "bloom",
+      "status": "PASS",
+      "file": "glass-bloom-real.png",
+      "path": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk\\target\\qa-glass-real\\glass-bloom-real.png",
+      "panel": {
+        "y": 636,
+        "w": 1470,
+        "h": 96,
+        "x": 545
+      },
+      "capture": {
+        "y": 608,
+        "w": 1526,
+        "h": 152,
+        "x": 517
+      },
+      "renderMs": 79.2,
+      "gridCorrelationToBackdrop": 0.6367
+    }
+  ]
+}

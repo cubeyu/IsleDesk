@@ -12,6 +12,7 @@ pub mod hotkey;
 pub mod input;
 pub mod paths;
 pub mod preview;
+pub mod qa;
 pub mod surface;
 /// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。

@@ -38,6 +38,8 @@ mod imp {
     use isle_core::glass::{render_plate, PanelSpec, Params, Plate, Sample};
     use isle_core::tokens::{self, glass as gt, MaterialKind};
     use isle_win32::glass::{self as bd, Rect};
+    use isle_win32::input;
+    use isle_win32::qa_pipe::{self, DumpFn, QaServer};
     use isle_win32::surface::{present, Dib};
     use isle_win32::{apps, RawHandle};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -45,9 +47,10 @@ mod imp {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-        PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, MSG,
-        SW_SHOWNOACTIVATE, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, WM_DESTROY, WM_KEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+        HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_DESTROY,
+        WM_KEYDOWN, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     const CLASS: &str = "IsleDesk.GlassBench";
@@ -59,6 +62,8 @@ mod imp {
     const TIMER_MS: u32 = 80;
     const VK_ESCAPE: usize = 0x1B;
     const VK_Q: usize = 0x51;
+    /// `WM_MOUSELEAVE`（windows-sys 在 Controls 特性下，验台不引该特性，这里按契约常量补齐）。
+    const WM_MOUSELEAVE: u32 = 0x02A3;
     /// 采不到桌面时（非交互桌面 / 远程会话）用的兜底底色：只是不崩，**不能当验收**。
     const FALLBACK_BG: u32 = 0xFF20_2430;
 
@@ -80,6 +85,10 @@ mod imp {
         variants: [&'static str; 3],
         current: usize,
         frames: u64,
+        /// QA 注入的客户区悬停坐标（`None` = 无标记）。确定性绘制，不带时间戳。
+        hover: Option<(i32, i32)>,
+        /// QA 管道服务句柄：存活期间管道在线，析构即停服。
+        qa: Option<QaServer>,
     }
 
     /// 圆角矩形有向距离（正 = 在外侧），与 `isle_core::glass` 的遮罩同口径。
@@ -98,6 +107,7 @@ mod imp {
     ///
     /// 面板本体不带影子（窗口层负责），但验收照片少了影子就像贴纸。这里用 SDF +
     /// 指数衰减近似高斯，和真高斯在小模糊半径下肉眼无差，且不需要额外缓冲。
+    #[allow(clippy::too_many_arguments)]
     fn soft_shadow(
         dst: &mut [u32],
         dw: i32,
@@ -139,10 +149,8 @@ mod imp {
                     let or = sh.color.r as f32 * a + dr * (1.0 - a);
                     let oa = a + da * (1.0 - a);
                     let pack = |v: f32| v.round().clamp(0.0, 255.0) as u32;
-                    dst[i] = ((pack(oa * 255.0)) << 24)
-                        | (pack(or) << 16)
-                        | (pack(og) << 8)
-                        | pack(ob);
+                    dst[i] =
+                        ((pack(oa * 255.0)) << 24) | (pack(or) << 16) | (pack(og) << 8) | pack(ob);
                 }
             }
         }
@@ -150,7 +158,16 @@ mod imp {
 
     /// 预乘 src-over：把 `pw×ph` 的板贴到 `dst` 的 (ox,oy)。
     #[allow(clippy::too_many_arguments)]
-    fn composite_over(dst: &mut [u32], dw: i32, dh: i32, ox: i32, oy: i32, src: &[u32], pw: i32, ph: i32) {
+    fn composite_over(
+        dst: &mut [u32],
+        dw: i32,
+        dh: i32,
+        ox: i32,
+        oy: i32,
+        src: &[u32],
+        pw: i32,
+        ph: i32,
+    ) {
         for y in 0..ph {
             let dy = oy + y;
             if dy < 0 || dy >= dh {
@@ -373,9 +390,25 @@ mod imp {
             variants,
             current,
             frames: 0,
+            hover: None,
+            qa: None,
         };
         if let Ok(mut g) = slot().lock() {
             *g = Some(bench);
+        }
+
+        // QA 注入通道：仅 `ISLEDESK_QA=1` 时起服务（契约 §1 三重闸门）。
+        if qa_pipe::enabled() {
+            let dump: DumpFn = Box::new(move |path: &str| {
+                with_bench(|b| b.dump_png(path))
+                    .unwrap_or_else(|| Err("bench 状态不可用".to_string()))
+            });
+            let server = qa_pipe::start(hwnd, dump);
+            if let Ok(mut g) = slot().lock() {
+                if let Some(b) = g.as_mut() {
+                    b.qa = server;
+                }
+            }
         }
 
         println!(
@@ -495,7 +528,7 @@ mod imp {
 
     /// 多彩底图：三段渐变 + 色块 + 细竖条 + 深色横带（给折射一个可读的边缘）。
     /// 深色底图：接近 Win11 深色窗口底色，但留一条略亮的标题带 + 几根暗竖条，
-/// 让玻璃边缘的折射/内阴影在深底上也看得见（纯色底什么都看不出来）。
+    /// 让玻璃边缘的折射/内阴影在深底上也看得见（纯色底什么都看不出来）。
     fn paint_dark(px: &mut [u32], w: i32, h: i32, ph: i32) {
         let band_top = (h - ph.max(1)).max(0);
         for y in 0..h {
@@ -682,6 +715,7 @@ mod imp {
                 plate.w,
                 plate.h,
             );
+            self.paint_marker();
             present(self.hwnd, &self.dib, self.frame.x, self.frame.y).map_err(|e| format!("{e:?}"))
         }
 
@@ -690,6 +724,156 @@ mod imp {
             println!("[bench] 切到候选：{}", self.variants[self.current]);
             self.paint(true);
         }
+
+        /// 在悬停点画一个 18×18 不透明品红（#FF00FF）标记。
+        ///
+        /// 确定性：只依赖 `hover` 坐标，不带动画 / 时间戳；同一坐标重绘两次像素一致。
+        /// 标记盒夹紧在面板矩形内（面板在 DIB 中起点为 `shadow_margin`）。
+        fn paint_marker(&mut self) {
+            let Some((lx, ly)) = self.hover else {
+                return;
+            };
+            let dw = self.dib.width();
+            let px = self.dib.pixels();
+            let m = self.shadow_margin;
+            let pw = self.panel.w;
+            let ph = self.panel.h;
+            const HALF: i32 = 9;
+            /// 不透明品红：BGRA 预乘序 `0xFFFF00FF`（R=FF, G=00, B=FF）。
+            const MARKER: u32 = 0xFFFF_00FF;
+            let x0 = (lx - HALF).clamp(m, m + pw - 1);
+            let y0 = (ly - HALF).clamp(m, m + ph - 1);
+            let x1 = (lx + HALF).clamp(m, m + pw);
+            let y1 = (ly + HALF).clamp(m, m + ph);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    px[(y * dw + x) as usize] = MARKER;
+                }
+            }
+        }
+
+        /// 把当前合成的面板写 PNG 到请求路径；`path` 为空时落临时目录默认名。
+        /// 返回写盘字节数。复用现有 DIB 像素来源，不另起一套表面合成。
+        fn dump_png(&mut self, path: &str) -> Result<u64, String> {
+            let w = self.panel.w;
+            let h = self.panel.h;
+            if w <= 0 || h <= 0 {
+                return Err("面板尺寸为空".to_string());
+            }
+            let dw = self.dib.width();
+            let px = self.dib.pixels();
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((self.shadow_margin + y) * dw + (self.shadow_margin + x)) as usize;
+                    let p = px[i];
+                    let b = (p & 0xFF) as f32;
+                    let g = ((p >> 8) & 0xFF) as f32;
+                    let r = ((p >> 16) & 0xFF) as f32;
+                    let a = ((p >> 24) & 0xFF) as f32 / 255.0;
+                    // DIB 是预乘 alpha；导出 PNG 前还原成直 alpha。
+                    let (r, g, b) = if a > 0.001 {
+                        (r / a, g / a, b / a)
+                    } else {
+                        (0.0, 0.0, 0.0)
+                    };
+                    let pack = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+                    rgba.push(pack(r));
+                    rgba.push(pack(g));
+                    rgba.push(pack(b));
+                    rgba.push(pack(a * 255.0));
+                }
+            }
+            let png = encode_png(w, h, &rgba);
+            let out = if path.is_empty() {
+                std::env::temp_dir().join("isledesk-bench-dump.png")
+            } else {
+                std::path::PathBuf::from(path)
+            };
+            std::fs::write(&out, &png).map_err(|e| format!("{}: {e}", out.display()))?;
+            Ok(png.len() as u64)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 极简无压缩 PNG 编码（存储型 deflate 块，不引图像依赖）
+    // -----------------------------------------------------------------------
+
+    fn encode_png(w: i32, h: i32, rgba: &[u8]) -> Vec<u8> {
+        let mut raw: Vec<u8> = Vec::with_capacity((w * h * 4 + h) as usize);
+        for y in 0..h {
+            raw.push(0); // 过滤器：None
+            let row = &rgba[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+            raw.extend_from_slice(row);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.push(8); // 位深 8
+        ihdr.push(6); // 颜色类型 RGBA
+        ihdr.push(0);
+        ihdr.push(0);
+        ihdr.push(0);
+        png_chunk(&mut out, b"IHDR", &ihdr);
+        let idat = zlib_store(&raw);
+        png_chunk(&mut out, b"IDAT", &idat);
+        png_chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    fn png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(data);
+        let mut crc_input = Vec::with_capacity(4 + data.len());
+        crc_input.extend_from_slice(tag);
+        crc_input.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    }
+
+    fn zlib_store(raw: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(raw.len() + 16);
+        out.push(0x78);
+        out.push(0x01); // 无字典，压缩级别默认
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            let end = (pos + 65535).min(raw.len());
+            let chunk = &raw[pos..end];
+            let final_block = end >= raw.len();
+            out.push(if final_block { 1 } else { 0 });
+            let len = chunk.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+            pos = end;
+        }
+        out.extend_from_slice(&adler32(raw).to_be_bytes());
+        out
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        const MOD: u32 = 65521;
+        let mut a: u32 = 1;
+        let mut b: u32 = 0;
+        for &x in data {
+            a = (a + x as u32) % MOD;
+            b = (b + a) % MOD;
+        }
+        (b << 16) | a
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_EDB8 & mask);
+            }
+        }
+        !crc
     }
 
     unsafe extern "system" fn wndproc(
@@ -699,6 +883,21 @@ mod imp {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_MOUSEMOVE => {
+                let xy = input::pointer_from_client_lparam(lparam);
+                with_bench(|b| {
+                    b.hover = xy;
+                    b.paint(false);
+                });
+                0
+            }
+            WM_MOUSELEAVE => {
+                with_bench(|b| {
+                    b.hover = None;
+                    b.paint(false);
+                });
+                0
+            }
             WM_TIMER => {
                 with_bench(|b| b.paint(false));
                 0

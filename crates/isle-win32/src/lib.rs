@@ -17,6 +17,7 @@ pub mod glass;
 pub mod hotkey;
 pub mod input;
 pub mod instance;
+pub mod qa_pipe;
 pub mod registry;
 pub mod surface;
 pub mod vblank;
