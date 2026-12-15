@@ -23,8 +23,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DrawIconEx, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetIconInfo, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    PrivateExtractIconsW, SystemParametersInfoW, DI_NORMAL, GWL_STYLE, HICON, ICONINFO,
-    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, WS_MAXIMIZE,
+    PrivateExtractIconsW, SetProcessDPIAware, SystemParametersInfoW, DI_NORMAL, GWL_STYLE, HICON,
+    ICONINFO, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, WS_MAXIMIZE,
 };
 
 use crate::error::WinError;
@@ -42,10 +42,21 @@ const ICON_MAX_PX: i32 = 512;
 /// 不声明的话，在 125% / 150% 缩放下系统会把整张分层窗口位图拉伸，
 /// Dock 的图标和描边都会发虚；声明后我们按真实 DPI 自己画。
 /// 必须在创建任何窗口之前调用（失败只影响清晰度，不影响功能）。
-pub fn enable_dpi_awareness() {
+///
+/// 返回实际生效的那一档，方便调用方在日志里留痕：从**不感知 DPI 的父进程**
+/// （老 cmd、某些启动器）拉起时，子进程会继承父进程的感知级别，
+/// `PerMonitorV2` 这一档会直接失败，此时必须往下降级，否则整套坐标都停在 96。
+pub fn enable_dpi_awareness() -> &'static str {
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 {
+            return "per-monitor-v2";
+        }
+        // 已经被继承的感知级别钉住时，退回老接口再试一次（system aware 至少不糊）。
+        if SetProcessDPIAware() != 0 {
+            return "system";
+        }
     }
+    "unaware"
 }
 
 /// 抓一块屏幕区域（物理像素），返回预乘 BGRA 像素。

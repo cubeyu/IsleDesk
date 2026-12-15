@@ -81,7 +81,10 @@ pub(crate) fn state_lock() -> Option<MutexGuard<'static, KernelState>> {
 /// 命令行分发。返回进程退出码。
 pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::error::Error>> {
     // 先声明 DPI 感知，再创建任何窗口：否则 125%/150% 下整个 Dock 会被系统拉伸。
-    isle_win32::apps::enable_dpi_awareness();
+    let dpi_mode = isle_win32::apps::enable_dpi_awareness();
+    if args.verbose {
+        eprintln!("[dpi] 感知级别：{dpi_mode}");
+    }
     if args.selftest {
         let opts = isle_selftest::Options {
             no_tray: args.no_tray,
