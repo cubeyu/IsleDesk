@@ -19,11 +19,13 @@ use isle_core::config::LoadedConfig;
 use isle_core::{Config, HotkeySpec};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostQuitMessage,
-    RegisterClassW, SetTimer, TranslateMessage, CW_USEDEFAULT, MSG, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    RegisterClassW, SendMessageW, SetTimer, TranslateMessage, CW_USEDEFAULT, MSG, WM_COPYDATA,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 use isle_win32::autostart;
@@ -37,6 +39,10 @@ use isle_win32::wallpaper;
 const HOTKEY_ID: i32 = 1;
 /// 全局热键 ID（显示 / 隐藏 Dock）。
 const HOTKEY_DOCK_ID: i32 = 2;
+/// 全局热键 ID（灵动岛显示/隐藏）。
+const HOTKEY_ISLAND_ID: i32 = 3;
+/// `WM_COPYDATA` 的 `dwData` 标签：外部进程推一条岛通知。
+const COPYDATA_ISLAND_NOTE: usize = 0x4953_4C31; // "ISL1"
 /// 调度定时器 ID。
 const TIMER_ID: usize = 1;
 /// 调度采样周期（毫秒）。
@@ -57,6 +63,7 @@ pub(crate) struct KernelState {
     pub(crate) icon_owned: bool,
     pub(crate) hotkey_registered: bool,
     pub(crate) dock_hotkey_registered: bool,
+    pub(crate) island_hotkey_registered: bool,
     pub(crate) verbose: bool,
     pub(crate) config_path: PathBuf,
 }
@@ -123,12 +130,53 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
         };
     }
 
+    if let Some(text) = args.island_notify.as_deref() {
+        return match send_island_note(text) {
+            Ok(()) => {
+                println!("已推送岛通知：{text}");
+                Ok(crate::exit_code::OK)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                Ok(crate::exit_code::RUNTIME)
+            }
+        };
+    }
+
     run_kernel(config_path, args.no_tray, args.verbose)
 }
 
 // ---------------------------------------------------------------------------
 // 日志
 // ---------------------------------------------------------------------------
+
+/// 把一段文本作为岛通知投给运行中的实例（`--island-notify`）。
+///
+/// 走 `WM_COPYDATA`：跨进程只能这样递字符串，指针在消息处理期间有效。
+fn send_island_note(text: &str) -> Result<(), String> {
+    let target = instance::find_window().ok_or_else(|| {
+        "没有正在运行的 IsleDesk 实例（灵动岛跟着内核进程活，先启动 isled.exe）".to_string()
+    })?;
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let payload = COPYDATASTRUCT {
+        dwData: COPYDATA_ISLAND_NOTE,
+        cbData: (units.len() * std::mem::size_of::<u16>()) as u32,
+        lpData: units.as_mut_ptr() as *mut core::ffi::c_void,
+    };
+    let accepted = unsafe {
+        SendMessageW(
+            target as HWND,
+            WM_COPYDATA,
+            0,
+            &payload as *const COPYDATASTRUCT as LPARAM,
+        )
+    };
+    if accepted == 0 {
+        Err("内核实例拒收了这次岛通知（岛可能未启用）".to_string())
+    } else {
+        Ok(())
+    }
+}
 
 /// 写一行日志到 `%APPDATA%\IsleDesk\isled.log`；任何 IO 失败都静默。
 /// `verbose` 为真时同时打印到 stdout。
@@ -236,6 +284,7 @@ fn run_kernel(
         icon_owned: false,
         hotkey_registered: false,
         dock_hotkey_registered: false,
+        island_hotkey_registered: false,
         verbose,
         config_path: config_path.to_path_buf(),
     };
@@ -270,6 +319,20 @@ fn run_kernel(
         }
     } else {
         log("info", "配置里 dock.enabled = false，不创建 Dock", verbose);
+    }
+
+    // 5.6 灵动岛表面（同样：建不出来只写日志）。
+    if loaded.config.island.enabled {
+        match crate::island::create(&loaded.config, hwnd as isize, initial, verbose) {
+            Ok(()) => log("info", "灵动岛已启动", verbose),
+            Err(e) => log("warn", &format!("灵动岛创建失败：{e}"), verbose),
+        }
+    } else {
+        log(
+            "info",
+            "配置里 island.enabled = false，不创建灵动岛",
+            verbose,
+        );
     }
 
     // 6. 开机自启。
@@ -423,10 +486,25 @@ unsafe extern "system" fn kernel_wndproc(
         WM_HOTKEY => {
             if wparam as i32 == HOTKEY_DOCK_ID {
                 crate::dock::toggle();
+            } else if wparam as i32 == HOTKEY_ISLAND_ID {
+                crate::island::toggle();
             } else {
                 on_hotkey();
             }
             0
+        }
+        WM_COPYDATA => {
+            // 外部进程推一条岛通知：`lparam` 指向 `COPYDATASTRUCT`。
+            let cds = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+            if cds.dwData == COPYDATA_ISLAND_NOTE && !cds.lpData.is_null() && cds.cbData >= 2 {
+                let len = (cds.cbData as usize) / 2;
+                let units = unsafe { std::slice::from_raw_parts(cds.lpData as *const u16, len) };
+                let text = String::from_utf16_lossy(units);
+                crate::island::push_note("通知", &text);
+                1
+            } else {
+                0
+            }
         }
         WM_TIMER => {
             on_tick();
@@ -474,6 +552,7 @@ unsafe extern "system" fn kernel_wndproc(
 fn teardown(hwnd: HWND) {
     log("info", "[quit] 0/5 开始退出清理", false);
     crate::dock::destroy();
+    crate::island::destroy();
     let (tray_active, hicon, owned) = match state_lock() {
         Some(mut st) => {
             if st.hotkey_registered {
@@ -485,6 +564,11 @@ fn teardown(hwnd: HWND) {
                 hotkey::unregister(st.hwnd, HOTKEY_DOCK_ID);
                 st.dock_hotkey_registered = false;
                 log("info", "[quit] 5/5 Dock 热键已注销", false);
+            }
+            if st.island_hotkey_registered {
+                hotkey::unregister(st.hwnd, HOTKEY_ISLAND_ID);
+                st.island_hotkey_registered = false;
+                log("info", "[quit] 5/5 岛热键已注销", false);
             }
             (st.tray_active, st.hicon, st.icon_owned)
         }
@@ -602,6 +686,24 @@ fn register_hotkeys(hwnd: HWND, cfg: &Config) {
             Err(e) => log("warn", &format!("Dock 热键解析失败：{e}"), verbose),
         }
     }
+
+    if cfg.island.enabled {
+        match HotkeySpec::parse(&cfg.island.toggle_hotkey) {
+            Ok(spec) => match hotkey::register(hwnd as isize, HOTKEY_ISLAND_ID, &spec) {
+                Ok(()) => {
+                    if let Some(mut st) = state_lock() {
+                        st.island_hotkey_registered = true;
+                    }
+                }
+                Err(e) => log(
+                    "warn",
+                    &format!("岛热键 {spec} 注册失败（被占用）：{e}"),
+                    verbose,
+                ),
+            },
+            Err(e) => log("warn", &format!("岛热键解析失败：{e}"), verbose),
+        }
+    }
 }
 
 /// 注销两条全局热键。
@@ -613,6 +715,10 @@ fn unregister_hotkeys(st: &mut KernelState) {
     if st.dock_hotkey_registered {
         hotkey::unregister(st.hwnd, HOTKEY_DOCK_ID);
         st.dock_hotkey_registered = false;
+    }
+    if st.island_hotkey_registered {
+        hotkey::unregister(st.hwnd, HOTKEY_ISLAND_ID);
+        st.island_hotkey_registered = false;
     }
 }
 
@@ -650,6 +756,7 @@ fn on_reload(hwnd: HWND) {
         let theme = st.scheduler.applied();
         drop(st);
         crate::dock::apply(&loaded.config, theme);
+        crate::island::apply(&loaded.config, theme);
     }
 
     register_hotkeys(hwnd, &loaded.config);

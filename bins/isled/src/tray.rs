@@ -113,6 +113,7 @@ const MENU_AUTOSTART: usize = 2032;
 const MENU_OPEN_SETTINGS: usize = 2041;
 const MENU_OPEN_CONFIG: usize = 2042;
 const MENU_QUIT: usize = 2043;
+const MENU_ISLAND_TOGGLE: usize = 2051;
 
 /// 托盘回调消息（避开 `WM_APP+1/2` 的退出 / 重载内核信号）。
 pub const WM_ISLEDESK_TRAY: u32 = WM_APP + 3;
@@ -376,6 +377,14 @@ pub fn show_menu(hwnd: HWND) {
     append_edge(edge_menu, model);
     append_submenu(menu, edge_menu, "位置");
 
+    // 灵动岛显示/隐藏（勾选 = 当前可见）
+    append_check(
+        menu,
+        crate::island::is_visible(),
+        MENU_ISLAND_TOGGLE,
+        "灵动岛",
+    );
+
     // 开机自启（勾选）
     append_check(menu, model.autostart, MENU_AUTOSTART, "开机自启");
 
@@ -493,6 +502,8 @@ fn dispatch_command(hwnd: HWND, cmd: usize, st: &mut KernelState) {
         MENU_SIZE_SMALL => set_size(st, IconSizeTier::Small),
         MENU_SIZE_MEDIUM => set_size(st, IconSizeTier::Medium),
         MENU_SIZE_LARGE => set_size(st, IconSizeTier::Large),
+
+        MENU_ISLAND_TOGGLE => crate::island::toggle(),
 
         MENU_EDGE_TOP => set_edge(st, DockEdge::Top),
         MENU_EDGE_BOTTOM => set_edge(st, DockEdge::Bottom),

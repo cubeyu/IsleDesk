@@ -17,6 +17,8 @@ mod app;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]
+mod island;
+#[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod tray;
@@ -50,6 +52,7 @@ IsleDesk v{VERSION}
   --verbose           输出更详细的信息
   --quit              让正在运行的实例退出
   --reload            让正在运行的实例重新加载配置
+  --island-notify <文本>  往运行中的灵动岛推一条通知（岛没开则报错退出码 4）
   --config <路径>     使用指定配置文件（默认 %APPDATA%\\IsleDesk\\config.toml）
   -V, --version       打印版本
   -h, --help          打印本帮助
@@ -65,6 +68,8 @@ struct Args {
     verbose: bool,
     quit: bool,
     reload: bool,
+    /// `--island-notify <文本>`：往运行中的岛推一条通知。
+    island_notify: Option<String>,
     version: bool,
     help: bool,
     config: Option<PathBuf>,
@@ -81,6 +86,15 @@ impl Args {
                 "--verbose" | "-v" => args.verbose = true,
                 "--quit" => args.quit = true,
                 "--reload" => args.reload = true,
+                "--island-notify" => {
+                    let text = it
+                        .next()
+                        .ok_or_else(|| "--island-notify 需要一段文本".to_string())?;
+                    args.island_notify = Some(text);
+                }
+                other if other.starts_with("--island-notify=") => {
+                    args.island_notify = Some(other["--island-notify=".len()..].to_string());
+                }
                 "-V" | "--version" => args.version = true,
                 "-h" | "--help" => args.help = true,
                 "--config" => {
@@ -167,6 +181,15 @@ mod tests {
         assert_eq!(a.config.unwrap().to_str().unwrap(), "C:\\tmp\\c.toml");
         let b = parse(&["--config=/tmp/x.toml"]).unwrap();
         assert_eq!(b.config.unwrap().to_str().unwrap(), "/tmp/x.toml");
+    }
+
+    #[test]
+    fn parses_island_notify_both_forms() {
+        let a = parse(&["--island-notify", "下载完成"]).unwrap();
+        assert_eq!(a.island_notify.as_deref(), Some("下载完成"));
+        let b = parse(&["--island-notify=构建成功"]).unwrap();
+        assert_eq!(b.island_notify.as_deref(), Some("构建成功"));
+        assert!(parse(&["--island-notify"]).is_err());
     }
 
     #[test]

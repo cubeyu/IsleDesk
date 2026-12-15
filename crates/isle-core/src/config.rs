@@ -80,6 +80,8 @@ pub struct Config {
     #[serde(default)]
     pub dock: DockConfig,
     #[serde(default)]
+    pub island: IslandConfig,
+    #[serde(default)]
     pub advanced: AdvancedConfig,
 }
 
@@ -393,6 +395,66 @@ fn default_dock_hotkey() -> String {
     "Ctrl+Alt+D".to_string()
 }
 
+/// 岛（Island）配置。几何不在这里：尺寸全部走 `tokens`，配置只管"显示什么"和"落哪"。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IslandConfig {
+    /// 是否显示岛
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 材质（与 Dock 同一套四材质 token）
+    #[serde(default)]
+    pub material: DockMaterial,
+    /// 时钟（展开态标题行右侧常显）
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    /// 电量 / 充电卡片
+    #[serde(default = "default_true")]
+    pub show_power: bool,
+    /// 媒体卡片（SMTC 不可用时自动隐藏）
+    #[serde(default = "default_true")]
+    pub show_media: bool,
+    /// 音量卡片
+    #[serde(default = "default_true")]
+    pub show_volume: bool,
+    /// 待办卡片的内容（每行一条，来自配置，不落额外状态文件）
+    #[serde(default)]
+    pub todos: Vec<String>,
+    /// 有事项到达时主动展开 6 s 再回落（§6.3.2 形态定义）
+    #[serde(default = "default_true")]
+    pub auto_expand: bool,
+    /// 唤起 / 收起岛的全局热键
+    #[serde(default = "default_island_hotkey")]
+    pub toggle_hotkey: String,
+    /// 落位：相对工作区左上角的 DIP 偏移；`None` = 水平居中贴上沿
+    #[serde(default)]
+    pub position_x: Option<i32>,
+    /// 落位纵坐标（DIP）
+    #[serde(default)]
+    pub position_y: Option<i32>,
+}
+
+impl Default for IslandConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            material: DockMaterial::LiquidGlass,
+            show_clock: true,
+            show_power: true,
+            show_media: true,
+            show_volume: true,
+            todos: Vec::new(),
+            auto_expand: true,
+            toggle_hotkey: default_island_hotkey(),
+            position_x: None,
+            position_y: None,
+        }
+    }
+}
+
+fn default_island_hotkey() -> String {
+    "Ctrl+Alt+I".to_string()
+}
+
 impl DockConfig {
     /// 校验并返回修复后的副本（非法值回填默认）。
     pub fn repaired(&self) -> Self {
@@ -467,6 +529,7 @@ impl Default for Config {
             wallpaper: WallpaperConfig::default(),
             hotkeys: HotkeyConfig::default(),
             dock: DockConfig::default(),
+            island: IslandConfig::default(),
             advanced: AdvancedConfig::default(),
         }
     }
@@ -1189,6 +1252,35 @@ lon = 114.0
         assert!(back.dock.enabled);
         assert_eq!(back.dock.material, DockMaterial::LiquidGlass);
         assert_eq!(back.dock.toggle_hotkey, "Ctrl+Alt+D");
+    }
+
+    #[test]
+    fn island_section_roundtrips_with_defaults() {
+        let cfg = Config::default();
+        let text = cfg.to_toml().unwrap();
+        assert!(
+            text.contains("[island]"),
+            "默认配置应写出 island 段：{text}"
+        );
+        let (back, issues) = Config::parse(&text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(back.island, IslandConfig::default());
+        assert!(back.island.enabled);
+        assert_eq!(back.island.toggle_hotkey, "Ctrl+Alt+I");
+        assert_eq!(back.island.position_x, None);
+    }
+
+    #[test]
+    fn island_partial_section_uses_defaults_and_keeps_position() {
+        let (cfg, issues) =
+            Config::parse("[island]\nenabled = false\nposition_x = 240\nposition_y = 12\n")
+                .unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(!cfg.island.enabled);
+        assert_eq!(cfg.island.position_x, Some(240));
+        assert_eq!(cfg.island.position_y, Some(12));
+        assert!(cfg.island.show_media);
+        assert!(cfg.island.auto_expand);
     }
 
     #[test]

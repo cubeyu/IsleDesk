@@ -105,6 +105,11 @@ pub fn run(config_path: &Path, opts: &Options) -> Report {
     // 真机端到端：拉起子进程找 Dock 窗口，校验可见 / 在屏内 / 在任务栏之上，
     // 并核对日志里同帧所有表面的 `app=` 凭证一致。
     report.checks.push(check_dock_live_window());
+    // 岛：几何冻结值、三态状态机、来源过滤、命中分区（§6.3 / ACC-ISL）。
+    report.checks.push(check_island_geometry());
+    report.checks.push(check_island_state_machine());
+    report.checks.push(check_island_origin_filter());
+    report.checks.push(check_island_hit_map());
     // 第 15 项：同帧所有表面必须共享同一份外观快照（app= 与 lum= 全等）。
     // 这一项是 v0.0.3 事故的直接对策——那次外观不一致只在像素上看得出。
     report.checks.push(check_same_frame_luminance());
@@ -112,6 +117,192 @@ pub fn run(config_path: &Path, opts: &Options) -> Report {
     // 因为它需要真实的窗口与图标资源；`--no-tray` 时由调用方跳过。
     let _ = opts;
     report
+}
+
+/// 岛①：几何冻结值（96 DPI 与 144 DPI 两档都在规格内）。
+///
+/// 数字来自 `design/tokens.json`（胶囊 128×48 / 展开 320 / 多任务 360 / 圆角 24、20 /
+/// 内边距 10、16）。这一项存在的意义：几何是设计稿与本仓库唯一必须逐像素对上的一层，
+/// 被谁顺手改了要立刻红。
+fn check_island_geometry() -> Check {
+    use isle_core::island::{Form, Metrics};
+    use isle_core::tokens::size;
+
+    let m96 = Metrics::for_dpi(96);
+    let m144 = Metrics::for_dpi(144);
+    let ok96 = m96.height == 48
+        && m96.width(Form::Capsule) == 128
+        && m96.width(Form::Expanded) == 320
+        && m96.width(Form::Multi) == 360
+        && m96.radius_capsule == 24
+        && m96.radius_expanded == 20
+        && m96.pad_capsule == 10
+        && m96.pad_expanded == 16;
+    let ok144 = m144.height == 72
+        && m144.width(Form::Capsule) == 192
+        && m144.width(Form::Expanded) == 480
+        && m144.width(Form::Multi) == 540;
+    let tokens_ok = size::ISLAND_H == 48
+        && size::ISLAND_W == 128
+        && size::ISLAND_W_EXPANDED == 320
+        && size::ISLAND_W_MULTI == 360
+        && size::ISLAND_RADIUS == 24
+        && size::ISLAND_PAD == 10;
+    let detail = format!(
+        "96dpi {}×{} / {} / {}，r{}/{}，pad {}/{}；144dpi {}×{}；tokens 一致={tokens_ok}",
+        m96.width(Form::Capsule),
+        m96.height,
+        m96.width(Form::Expanded),
+        m96.width(Form::Multi),
+        m96.radius_capsule,
+        m96.radius_expanded,
+        m96.pad_capsule,
+        m96.pad_expanded,
+        m144.width(Form::Capsule),
+        m144.height
+    );
+    if ok96 && ok144 && tokens_ok {
+        Check::pass("岛几何（48/128/320/360，r24/20，pad10/16）", detail)
+    } else {
+        Check::fail("岛几何（48/128/320/360，r24/20，pad10/16）", detail)
+    }
+}
+
+/// 岛②：三态状态机 —— 展开 / 6 s 无交互回落 / 30 s 硬上限。
+fn check_island_state_machine() -> Check {
+    use isle_core::island::{Form, Island, Item, Kind, COLLAPSE_AFTER_MS, EXPAND_HARD_CAP_MS};
+
+    let mut i = Island::new(true); // 减动效：尺寸一步到位，判定只看状态
+    let t0 = 1_000_000_i64;
+    i.set_dpi(96, t0);
+    let base = i.form();
+
+    i.expand(t0);
+    let opened = i.form();
+    let w_open = i.target().0;
+
+    // 未到 6 s：仍然展开
+    i.tick(t0 + COLLAPSE_AFTER_MS - 1, 0.016);
+    let held = i.form();
+
+    // 过 6 s：回落
+    i.tick(t0 + COLLAPSE_AFTER_MS + 1, 0.016);
+    let collapsed = i.form();
+
+    // 硬上限：每 5 s 摸一次，30 s 后仍必须收起
+    let t1 = t0 + 100_000;
+    i.expand(t1);
+    let mut t = t1;
+    while t < t1 + EXPAND_HARD_CAP_MS + 6_000 {
+        t += 5_000;
+        i.touch(t);
+        i.tick(t, 0.016);
+    }
+    let capped = i.form();
+
+    // 多任务：三条以上事项时宽度走 360
+    let mut wide = Island::new(true);
+    wide.set_dpi(96, t0);
+    for k in [Kind::Media, Kind::Notification, Kind::Download, Kind::Todo] {
+        wide.push(
+            Item::new(k, "x").at(t0),
+            isle_core::island::Origin::Internal,
+        );
+    }
+    wide.expand(t0);
+    let w_multi = wide.target().0;
+
+    let ok = base == Form::Capsule
+        && opened == Form::Expanded
+        && w_open == 320
+        && held == Form::Expanded
+        && collapsed == Form::Capsule
+        && capped == Form::Capsule
+        && w_multi == 360;
+    let detail = format!(
+        "初始 {base:?} → 展开 {opened:?}（目标宽 {w_open}）→ 5.9 s 仍 {held:?} → 6.1 s {collapsed:?} → 30 s 硬上限 {capped:?}；四项事项目标宽 {w_multi}"
+    );
+    if ok {
+        Check::pass("岛状态机（展开/6s 回落/30s 上限/360 多任务）", detail)
+    } else {
+        Check::fail("岛状态机（展开/6s 回落/30s 上限/360 多任务）", detail)
+    }
+}
+
+/// 岛③：来源过滤 —— UAC / 安全警告 / 凭据这类来源必须被丢掉并计数，绝不进岛。
+fn check_island_origin_filter() -> Check {
+    use isle_core::island::{Island, Item, Kind, Origin};
+
+    let mut i = Island::new(true);
+    let t0 = 2_000_000_i64;
+    i.set_dpi(96, t0);
+    let normal = i.push(
+        Item::new(Kind::Notification, "普通通知").at(t0),
+        Origin::App,
+    );
+    let quiet = i.push(Item::new(Kind::Media, "悄悄话").at(t0), Origin::Internal);
+    let sensitive = i.push(
+        Item::new(Kind::Notification, "UAC").at(t0),
+        Origin::Sensitive,
+    );
+    let blocked = i.blocked();
+    let titles: Vec<&str> = i.items().iter().map(|it| it.title.as_str()).collect();
+    let ok = normal
+        && quiet
+        && !sensitive
+        && blocked == 1
+        && titles.len() == 2
+        && !titles.contains(&"UAC");
+    let detail = format!(
+        "普通={normal} 内部={quiet} 敏感被收={sensitive} 拦截计数={blocked}，入岛条目 {titles:?}"
+    );
+    if ok {
+        Check::pass("岛来源过滤（敏感来源直接丢弃）", detail)
+    } else {
+        Check::fail("岛来源过滤（敏感来源直接丢弃）", detail)
+    }
+}
+
+/// 岛④：命中分区 —— 胶囊主体、卡片本体、卡上按钮三种命中不能串。
+fn check_island_hit_map() -> Check {
+    use isle_core::island::{Form, Hit, Island, Item, Kind};
+
+    let t0 = 3_000_000_i64;
+    let mut i = Island::new(true);
+    i.set_dpi(96, t0);
+    let capsule_hit = i.layout().hit(64, 24);
+
+    i.push(
+        Item::new(Kind::Media, "歌名").at(t0),
+        isle_core::island::Origin::Internal,
+    );
+    i.expand(t0);
+    i.tick(t0 + 1, 0.016);
+    let layout = i.layout();
+    let card = layout.cards.first().copied().unwrap_or_default();
+    let card_hit = layout.hit(card.x + card.w / 2, card.y + 4);
+    let (action, rect) = layout
+        .actions
+        .first()
+        .and_then(|v| v.first().copied())
+        .unwrap_or((isle_core::island::Action::Dismiss, Default::default()));
+    let action_hit = layout.hit(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    let outside = layout.hit(-5, -5);
+
+    let ok = capsule_hit == Hit::Capsule
+        && matches!(card_hit, Hit::Card(0))
+        && action_hit == Hit::Action(0, action)
+        && outside == Hit::None
+        && layout.form == Form::Expanded;
+    let detail = format!(
+        "胶囊 {capsule_hit:?}；卡片 {card_hit:?}；按钮 {action_hit:?}（{} 个按钮）；面板外 {outside:?}",
+        layout.actions.iter().map(|v| v.len()).sum::<usize>()
+    );
+    if ok {
+        Check::pass("岛命中分区（胶囊/卡片/按钮/面板外）", detail)
+    } else {
+        Check::fail("岛命中分区（胶囊/卡片/按钮/面板外）", detail)
+    }
 }
 
 /// ⑥ 真机探针：**建一个分层窗口、真提交一张表面**，读回窗口矩形与 `UpdateLayeredWindow`

@@ -18,8 +18,10 @@ pub mod hotkey;
 pub mod iconcache;
 pub mod input;
 pub mod instance;
+pub mod media;
 pub mod registry;
 pub mod surface;
+pub mod sysstat;
 pub mod vblank;
 pub mod wallpaper;
 
