@@ -62,6 +62,19 @@ WGC --monitor: {"ok":true,"source":"monitor","w":2560,"h":1440,"mean_brightness"
    上一版的 `0x80070005 The caller must initialize DispatcherQueue on this thread` 是**顺序**问题，不是 apartment 问题；
 4. `WM_PAINT` 一律 `DefWindowProcW`；另用 `SetWindowRgn(CreateRoundRectRgn(...))` 把输入区收成面板形状。
 
+### 验收（用户口径）：白窗铺到 Dock 后面，Δ ≠ 0
+
+一次干净复测，玻璃区域取 743×233 原图、内部 660×153 采样：
+
+| 状态 | 玻璃区域亮度（0.299R+0.587G+0.114B 均值） | 截图 |
+| --- | --- | --- |
+| 底层窗口 `#0D0D0D`（暗） | **57.00** | `accept-dark-57.00.png` |
+| 底层窗口 `#FFFFFF`（白） | **255.00** | `accept-white-255.00.png` |
+| **Δ** | **+198.00** | — |
+
+脚本直出：`dark inner mean=57` / `white inner mean=255` / `DELTA = 198`。
+暗态截图里圆角 24 px 与 1 px 亮边可见，说明是合成出来的玻璃而不是"窗口不存在"。
+ULW 对照在同口径下是 44.48 → 44.48（Δ=0.00），即"启动死快照"。
 ### 视觉证据
 
 - `port-c1-glass-live.png` —— 面板 743×233、圆角 24 可见；**玻璃内文字被糊开，玻璃外同一行文字仍是清晰的**（同为一次 WGC 全屏帧裁剪），这就是"实时合成"的直接证据；
