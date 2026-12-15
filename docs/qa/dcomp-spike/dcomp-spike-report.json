@@ -1,0 +1,55 @@
+{
+  "spike": "dcomp-glass",
+  "exe": "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\tools\\qa\\..\\spike\\dcomp-glass\\target\\release\\dcomp-glass.exe",
+  "generated_at": "2026-12-15T21:45:35",
+  "os_build": "29716",
+  "screen": "2560x1440",
+  "backends": [
+    {
+      "backend": "dcomp",
+      "started": true,
+      "start_line": "glass: dcomp (host backdrop) avail=1 host_opted_in=1 panel=743x233 radius=24",
+      "rect": "908,1147,743x233",
+      "c1_before": 0.0,
+      "c1_after": 0.0,
+      "c1_delta": 0.0,
+      "c1_verdict": "FAIL",
+      "c2_idle_cpu": 65.16,
+      "c2_idle_ws_mb": 13.4,
+      "c2_hover_cpu": 52.5,
+      "c2_hover_ws_mb": 13.5,
+      "c3_moved": true,
+      "c3_hit": true,
+      "c3_quit": false,
+      "shots": [
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c1-dcomp-before.png",
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c1-dcomp-after.png",
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c2-dcomp-hover.png",
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c3-dcomp-moved.png"
+      ]
+    },
+    {
+      "backend": "ulw",
+      "started": true,
+      "start_line": "glass: ulw (single snapshot) panel=743x233 radius=24 bytes=692476",
+      "rect": "908,1147,743x233",
+      "c1_before": 44.48,
+      "c1_after": 44.48,
+      "c1_delta": 0.0,
+      "c1_verdict": "PASS",
+      "c2_idle_cpu": 1.72,
+      "c2_idle_ws_mb": 11.5,
+      "c2_hover_cpu": 1.88,
+      "c2_hover_ws_mb": 11.5,
+      "c3_moved": true,
+      "c3_hit": true,
+      "c3_quit": false,
+      "shots": [
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c1-ulw-before.png",
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c1-ulw-after.png",
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c2-ulw-hover.png",
+        "C:\\Users\\cubeyu\\DoubaoWork\\isle-bench\\IsleDesk-spike\\target\\qa-dcomp\\c3-ulw-moved.png"
+      ]
+    }
+  ]
+}
