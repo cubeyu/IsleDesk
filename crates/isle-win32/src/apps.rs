@@ -19,9 +19,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
-    GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, PrivateExtractIconsW, SystemParametersInfoW, HICON,
-    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, GWL_STYLE, WS_MAXIMIZE,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, PrivateExtractIconsW, SystemParametersInfoW,
+    GWL_STYLE, HICON, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, WS_MAXIMIZE,
 };
 
 use crate::error::WinError;
