@@ -76,34 +76,74 @@ function Wait-NoIsled {
     return $false
 }
 
-# 从 32bpp BGRA BMP 里数图标列：图标不透明（alpha≈255）且"行内非底板色"，
-# 逐列统计不透明像素数，连续 >0 的列段即一个图标。
+# 从 32bpp BGRA BMP 里数图标列。
+#
+# 判据演进：v0.0.3 用的是"逐列统计高饱和像素（sat≥0.35 且 mx≥40）≥3 就算图标列"。
+# 这条判据只在**本机彩色壁纸**上成立：玻璃底板把壁纸糊开了，饱和度被冲淡，于是只有
+# 图标列达标。到了**没有壁纸的 CI runner** 上，底板本身就是浓色雾面，330 列全部达标，
+# 于是数出 span=1 —— 门禁长期误判。对照实验（同一 runner、只带 gen_tokens 的 UTF-8
+# 修复、图标代码保持 main 原样）得到的诊断数字与本分支逐位相同（span=1 宽度=330），
+# 可见与图标改动无关。
+#
+# 现在判据是**两个信号同时成立**，正好互补：
+#   · 颜色：饱和度高（图标是彩色的，纯灰字形由第二项兜）；
+#   · 细节：相邻行亮度差 > 16（图标边缘是硬边；玻璃底板不论是壁纸糊出来的低频色块，
+#     还是一整块平色，1px 级的亮度跳变都很小）。
+# 只有"又有色又有硬边"的列才算图标列，对壁纸/材质/DPI 都不敏感。
 function Measure-IconColumns {
     param([string]$Path)
     $bytes = [IO.File]::ReadAllBytes($Path)
     $w = [BitConverter]::ToInt32($bytes, 18)
     $dataOff = [BitConverter]::ToInt32($bytes, 10)
     $h = [Math]::Abs([BitConverter]::ToInt32($bytes, 22))
-    # 判据换成"高饱和像素"：玻璃底板是低饱和雾面，图标是彩色（或纯黑/纯白的高对比字形）。
-    # 用 alpha 判会把整块玻璃底板算成图标（v0.0.3 的底板已经不透明了）。
-    $cols = New-Object int[] $w
-    for ($y = 0; $y -lt $h; $y++) {
-        for ($x = 0; $x -lt $w; $x++) {
+
+    # 只看图标带：避开顶部高光与底部指示点行。
+    $y0 = [Math]::Max(1, [int]($h * 0.16))
+    $y1 = [Math]::Min($h - 1, [int]($h * 0.84))
+    if ($y1 -le $y0) { $y0 = 1; $y1 = $h - 1 }
+
+    $score = New-Object int[] $w
+    for ($x = 0; $x -lt $w; $x++) {
+        $hits = 0
+        for ($y = $y0; $y -le $y1; $y++) {
             $o = $dataOff + (($y * $w) + $x) * 4
-            $b = $bytes[$o]; $g = $bytes[$o + 1]; $r = $bytes[$o + 2]
+            $b = [int]$bytes[$o]; $g = [int]$bytes[$o + 1]; $r = [int]$bytes[$o + 2]
             $mx = [Math]::Max($r, [Math]::Max($g, $b)); $mn = [Math]::Min($r, [Math]::Min($g, $b))
-            $sat = if ($mx -eq 0) { 0 } else { ($mx - $mn) / $mx }
-            if ($sat -ge 0.35 -and $mx -ge 40) { $cols[$x]++ }
+            $sat = if ($mx -eq 0) { 0.0 } else { ($mx - $mn) / $mx }
+            if ($sat -lt 0.25 -or $mx -lt 30) { continue }
+            $op = $o - ($w * 4)
+            $yp = ((([int]$bytes[$op + 2] * 77) + ([int]$bytes[$op + 1] * 151) + ([int]$bytes[$op] * 28)) -shr 8)
+            $yc = (((($r * 77) + ($g * 151) + ($b * 28))) -shr 8)
+            if ([Math]::Abs($yc - $yp) -gt 12) { $hits++ }
+        }
+        $score[$x] = $hits
+    }
+
+    # 桥接同图标内部的小断口（图标里白纸/灰字形那几列饱和度低，会把一个图标切成几段）。
+    # 图标之间的间隙在 100% 是 10px、150% 是 15px，远大于 5px，所以桥接不会把两个图标并起来。
+    $hit = New-Object bool[] $w
+    for ($x = 0; $x -lt $w; $x++) { $hit[$x] = $score[$x] -ge 2 }
+    $bridge = 5
+    for ($x = 0; $x -lt $w; $x++) {
+        if ($hit[$x]) { continue }
+        $prev = $x - 1
+        while ($prev -ge 0 -and -not $hit[$prev] -and ($x - $prev) -le $bridge) { $prev-- }
+        $next = $x + 1
+        while ($next -lt $w -and -not $hit[$next] -and ($next - $x) -le $bridge) { $next++ }
+        if ($prev -ge 0 -and $next -lt $w -and $hit[$prev] -and $hit[$next]) {
+            for ($i = $prev + 1; $i -lt $next; $i++) { $hit[$i] = $true }
         }
     }
-    $spans = 0; $inSpan = $false; $thick = 0
+
+    $spans = 0; $inSpan = $false; $thick = 0; $detail = 0
     for ($x = 0; $x -lt $w; $x++) {
-        if ($cols[$x] -ge 3) {
+        if ($hit[$x]) {
+            $detail++
             if (-not $inSpan) { $spans++; $inSpan = $true }
-            $thick += $cols[$x]
+            $thick += $score[$x]
         } else { $inSpan = $false }
     }
-    return [pscustomobject]@{ Width = $w; Spans = $spans; Thick = $thick }
+    return [pscustomobject]@{ Width = $w; Spans = $spans; Thick = $thick; DetailCols = $detail }
 }
 
 # 面板内部三项像素判据（对 ULW 源位图，不是对 IPC 数值）：
@@ -182,7 +222,7 @@ Add-Check (($bs.NonBlack -lt 0.85) -and ($bs.Alpha -lt 0.30) -and ($bs.LumaVar -
 $dumpBmp = Join-Path $probeOut 'dock-surface.bmp'
 if (Test-Path $dumpBmp) {
     $m = Measure-IconColumns -Path $dumpBmp
-    Add-Check ($m.Spans -ge 4) '位图里能数出 ≥4 个图标列' "span=$($m.Spans) 宽度=$($m.Width) 不透明列=$($m.Thick)"
+    Add-Check ($m.Spans -ge 4) '位图里能数出 ≥4 个图标列' "span=$($m.Spans) 宽度=$($m.Width) 细节列=$($m.DetailCols) 细节量=$($m.Thick)"
 
     # 三项像素硬判据：任何一项不合，"看不见的 Dock" 都会让冒烟变红。
     $st = Measure-SurfaceStats -Path $dumpBmp
