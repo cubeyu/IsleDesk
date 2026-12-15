@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/isle-abi",
     "crates/isle-appearance",
     "crates/isle-core",
     "crates/isle-win32",
