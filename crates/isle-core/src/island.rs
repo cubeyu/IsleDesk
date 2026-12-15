@@ -273,6 +273,10 @@ pub struct IslandState {
     slot: Slot,
     content: IslandContent,
     reduced_motion: bool,
+    /// 悬停意图延迟（秒）。来自 [`EngineParams::hover_delay_s`]，**不在这里写死**。
+    hover_delay_s: f64,
+    /// 指针离开后的收起延迟（秒）。来自 [`EngineParams::leave_delay_s`]。
+    leave_delay_s: f64,
 }
 
 impl IslandState {
@@ -288,7 +292,29 @@ impl IslandState {
             slot: Slot::Media,
             content: IslandContent::default(),
             reduced_motion,
+            hover_delay_s: HOVER_DELAY_S,
+            leave_delay_s: LEAVE_DELAY_S,
         }
+    }
+
+    /// 换掉悬停 / 离开延迟（引擎把 [`EngineParams`] 灌进来时用）。
+    pub fn set_delays(&mut self, hover_s: f64, leave_s: f64) {
+        if hover_s.is_finite() && hover_s >= 0.0 {
+            self.hover_delay_s = hover_s;
+        }
+        if leave_s.is_finite() && leave_s >= 0.0 {
+            self.leave_delay_s = leave_s;
+        }
+    }
+
+    /// 当前悬停意图延迟（秒）。
+    pub fn hover_delay_s(&self) -> f64 {
+        self.hover_delay_s
+    }
+
+    /// 当前收起延迟（秒）。
+    pub fn leave_delay_s(&self) -> f64 {
+        self.leave_delay_s
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -362,36 +388,43 @@ impl IslandState {
     /// · 悬停意图达成 → 展开弹簧（欠阻尼，末段约 5% 过冲）；
     /// · 移出 → 临界阻尼收回；离开后 [`LEAVE_DELAY_S`] 内回来不收。
     pub fn update(&mut self, now: f64, dt_s: f32) {
-        let intent = self.hover_since.is_some() && now - self.hover_since.unwrap() >= HOVER_DELAY_S;
-        let want_open = self.open || intent;
+        let intent =
+            self.hover_since.is_some() && now - self.hover_since.unwrap() >= self.hover_delay_s;
 
-        if want_open {
+        if intent {
             self.leave_since = None;
             if !self.open {
                 // 刚达成悬停意图：切入展开弹簧（上游 `src/app.rs:4384`  tune_opening）。
                 self.open = true;
                 self.width.tune(OPEN_W.0, OPEN_W.1);
                 self.height.tune(OPEN_H.0, OPEN_H.1);
-            } else {
-                self.width.tune(OPEN_W.0, OPEN_W.1);
-                self.height.tune(OPEN_H.0, OPEN_H.1);
             }
             self.width.settle(self.metrics.expanded_w_dip);
             self.height.settle(self.metrics.height_dip);
-        } else {
-            self.hover_since = None;
-            let close_now =
-                self.leave_since.is_none() || now - self.leave_since.unwrap() >= LEAVE_DELAY_S;
-            if self.open && close_now {
+        } else if self.open {
+            // 已展开但悬停意图还没达成（刚回来 / 还没停够）：指针在岛上就不收。
+            let hovering = self.hover_since.is_some();
+            let leave_elapsed = self.leave_since.map(|t| now - t);
+            let close_now = !hovering
+                && leave_elapsed
+                    .map(|d| d >= self.leave_delay_s)
+                    .unwrap_or(true);
+            if close_now {
                 // 临界阻尼收回（上游 `src/app.rs:4395` tune_closing）。
                 self.open = false;
                 self.width.tune(CLOSE.0, CLOSE.1);
                 self.height.tune(CLOSE.0, CLOSE.1);
             }
-            if !self.open {
-                self.width.settle(self.metrics.collapsed_w_dip);
-                self.height.settle(self.metrics.height_dip);
-            }
+            let target_w = if self.open {
+                self.metrics.expanded_w_dip
+            } else {
+                self.metrics.collapsed_w_dip
+            };
+            self.width.settle(target_w);
+            self.height.settle(self.metrics.height_dip);
+        } else {
+            self.width.settle(self.metrics.collapsed_w_dip);
+            self.height.settle(self.metrics.height_dip);
         }
 
         let dt = if self.reduced_motion { 0.0 } else { dt_s };
@@ -434,6 +467,315 @@ impl IslandState {
 }
 
 // ---------------------------------------------------------------------------
+// 可切换引擎（ADR-011：默认岛仔引擎，Muelle 引擎留位、不进 MVP）
+// ---------------------------------------------------------------------------
+
+/// 一帧的形态结果，比 [`IslandLayout`] 少一层字段名转换，语义等价。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IslandPose {
+    /// 当前宽度（DIP）
+    pub width_dip: f32,
+    /// 当前高度（DIP）
+    pub height_dip: f32,
+    /// 收放进度 0..1（0 = 收起，1 = 展开）
+    pub progress: f32,
+    /// 逻辑上是否处于展开态（动画途中也是 `true`）
+    pub open: bool,
+}
+
+impl IslandPose {
+    /// 收起态的静止形态（给定参数）。
+    pub fn collapsed(params: &EngineParams) -> Self {
+        Self {
+            width_dip: params.width_closed_dip,
+            height_dip: params.height_dip,
+            progress: 0.0,
+            open: false,
+        }
+    }
+}
+
+impl From<IslandLayout> for IslandPose {
+    fn from(l: IslandLayout) -> Self {
+        Self {
+            width_dip: l.width_dip,
+            height_dip: l.height_dip,
+            progress: l.progress,
+            open: l.expanded,
+        }
+    }
+}
+
+/// 引擎参数：**全部来自 tokens / 配置**，引擎内部不写死任何数字。
+///
+/// 几何（宽/高/内边距/圆角）取自 `tokens::size::ISLAND_*`；时间与弹簧常数取自
+/// 本模块顶部的移植清单（都写了上游文件与行号）。上层可以把 `components.toml` /
+/// 配置里的值盖进来再交给引擎，引擎自己不读配置文件、也不问“我该不该存在”。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineParams {
+    /// 展开时长（毫秒）。固定时长引擎（Muelle）与无动画回退用；岛仔引擎走弹簧，不看它。
+    pub expand_ms: f32,
+    /// 悬停意图延迟（秒）：指针停够这么久才展开。
+    pub hover_delay_s: f64,
+    /// 离开延迟（秒）：指针离开后这么久内回来就不收起。
+    pub leave_delay_s: f64,
+    /// 展开宽度（DIP）
+    pub width_open_dip: f32,
+    /// 收起宽度（DIP）
+    pub width_closed_dip: f32,
+    /// 高度（DIP）
+    pub height_dip: f32,
+    /// 宽度上限（DIP，多任务态）
+    pub width_max_dip: f32,
+    /// 内边距（DIP）
+    pub pad_dip: f32,
+    /// 圆角（DIP）
+    pub radius_dip: f32,
+    /// 展开宽度弹簧 `(刚度 k, 阻尼比 ζ)`
+    pub open_w: (f32, f32),
+    /// 展开高度弹簧
+    pub open_h: (f32, f32),
+    /// 收起弹簧（临界阻尼）
+    pub close: (f32, f32),
+    /// 动效倍率（上游 `ExpandSpeed::Standard` = 1.0）
+    pub motion_rate: f32,
+}
+
+impl EngineParams {
+    /// 从 tokens 几何 + 移植清单取一套默认值。
+    pub fn tokens() -> Self {
+        Self {
+            expand_ms: DEFAULT_EXPAND_MS,
+            hover_delay_s: HOVER_DELAY_S,
+            leave_delay_s: LEAVE_DELAY_S,
+            width_open_dip: tokens::size::ISLAND_W_EXPANDED as f32,
+            width_closed_dip: tokens::size::ISLAND_W as f32,
+            height_dip: tokens::size::ISLAND_H as f32,
+            width_max_dip: tokens::size::ISLAND_W_MULTI as f32,
+            pad_dip: tokens::size::ISLAND_PAD as f32,
+            radius_dip: tokens::size::ISLAND_RADIUS as f32,
+            open_w: OPEN_W,
+            open_h: OPEN_H,
+            close: CLOSE,
+            motion_rate: MOTION_RATE,
+        }
+    }
+
+    /// 覆盖展开时长（毫秒）。
+    pub fn with_expand_ms(mut self, ms: f32) -> Self {
+        if ms.is_finite() && ms > 0.0 {
+            self.expand_ms = ms;
+        }
+        self
+    }
+
+    /// 覆盖悬停 / 离开延迟（秒）。
+    pub fn with_delays(mut self, hover_s: f64, leave_s: f64) -> Self {
+        if hover_s.is_finite() && hover_s >= 0.0 {
+            self.hover_delay_s = hover_s;
+        }
+        if leave_s.is_finite() && leave_s >= 0.0 {
+            self.leave_delay_s = leave_s;
+        }
+        self
+    }
+
+    /// 覆盖展开 / 收起宽度（DIP）。
+    pub fn with_widths(mut self, closed_dip: f32, open_dip: f32) -> Self {
+        if closed_dip.is_finite() && closed_dip > 0.0 {
+            self.width_closed_dip = closed_dip;
+        }
+        if open_dip.is_finite() && open_dip > 0.0 {
+            self.width_open_dip = open_dip;
+        }
+        self
+    }
+
+    /// 这套参数对应的 [`Metrics`]。
+    pub fn metrics(&self) -> Metrics {
+        Metrics {
+            height_dip: self.height_dip,
+            collapsed_w_dip: self.width_closed_dip,
+            expanded_w_dip: self.width_open_dip,
+            max_w_dip: self.width_max_dip.max(self.width_open_dip),
+            pad_dip: self.pad_dip,
+            radius_dip: self.radius_dip,
+        }
+    }
+}
+
+impl Default for EngineParams {
+    fn default() -> Self {
+        Self::tokens()
+    }
+}
+
+/// 默认展开时长（毫秒）。Muelle 引擎 / 无动画回退用；岛仔引擎不读。
+pub const DEFAULT_EXPAND_MS: f32 = 340.0;
+
+/// 收放引擎接口：**极薄**，只有三件事——推一帧、开、关。
+///
+/// 引擎只管“形态怎么变”，不管窗口、不读配置、不知道自己该不该存在
+/// （那是总装方按 `[components.island] enabled` 决定建不建窗的事）。
+pub trait IslandEngine {
+    /// 推一帧（`dt` 秒），返回这一帧的形态。
+    fn step(&mut self, dt: f32) -> IslandPose;
+    /// 请求展开（悬停意图；延迟由引擎按参数自己算）。
+    fn open(&mut self);
+    /// 请求收起（离开；延迟由引擎按参数自己算）。
+    fn close(&mut self);
+}
+
+/// 引擎选型。默认 [`EngineKind::Daozai`]（ADR-011：岛仔弹簧引擎，Muelle 那版不采用）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineKind {
+    /// 岛仔：二阶阻尼弹簧 + 480 Hz 子步，收放有惯性与末段过冲。
+    #[default]
+    Daozai,
+    /// Muelle：固定时长缓动，无过冲。**不进 MVP**，只有占位。
+    Muelle,
+}
+
+impl EngineKind {
+    /// 默认引擎（`components.toml` 没写就是它）。
+    pub const DEFAULT: EngineKind = EngineKind::Daozai;
+
+    /// 按选型造一个引擎。
+    pub fn build(self, params: EngineParams) -> Box<dyn IslandEngine> {
+        match self {
+            EngineKind::Daozai => Box::new(DaozaiEngine::new(params)),
+            EngineKind::Muelle => Box::new(MuelleEngine::new(params)),
+        }
+    }
+
+    /// 配置里写的名字 → 选型；认不出来回落到默认。
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "muelle" => EngineKind::Muelle,
+            _ => EngineKind::Daozai,
+        }
+    }
+
+    /// 给自己用的一行名字。
+    pub fn name(self) -> &'static str {
+        match self {
+            EngineKind::Daozai => "daozai",
+            EngineKind::Muelle => "muelle",
+        }
+    }
+}
+
+/// 岛仔引擎：把 [`IslandState`] 包一层，时钟由 `step(dt)` 自己累计。
+///
+/// 物理照抄上游 `src/anim.rs`：`x'' = -k(x-target) - c·x'`，半隐式欧拉、子步 ≤ 1/480 s，
+/// 展开欠阻尼（ζ 0.70 / 0.74，末段约 5% 过冲），收起临界阻尼（ζ 1.0，不回弹）。
+pub struct DaozaiEngine {
+    params: EngineParams,
+    state: IslandState,
+    clock_s: f64,
+}
+
+impl DaozaiEngine {
+    pub fn new(params: EngineParams) -> Self {
+        let mut state = IslandState::new(params.metrics(), false);
+        state.set_delays(params.hover_delay_s, params.leave_delay_s);
+        Self {
+            params,
+            state,
+            clock_s: 0.0,
+        }
+    }
+
+    /// 用上层的 `reduced_motion` 偏好建引擎（系统关了动效就直落目标）。
+    pub fn with_reduced_motion(params: EngineParams, reduced_motion: bool) -> Self {
+        let mut state = IslandState::new(params.metrics(), reduced_motion);
+        state.set_delays(params.hover_delay_s, params.leave_delay_s);
+        Self {
+            params,
+            state,
+            clock_s: 0.0,
+        }
+    }
+
+    pub fn params(&self) -> EngineParams {
+        self.params
+    }
+
+    /// 引擎内部时钟（秒，自 `step` 累计）。
+    pub fn clock_s(&self) -> f64 {
+        self.clock_s
+    }
+
+    pub fn state(&self) -> &IslandState {
+        &self.state
+    }
+
+    /// 直接改状态机（切内容槽、喂内容、QA 冻结都走这里）。
+    pub fn state_mut(&mut self) -> &mut IslandState {
+        &mut self.state
+    }
+
+    /// 不进一帧，只读当前形态。
+    pub fn pose(&self) -> IslandPose {
+        self.state.layout().into()
+    }
+}
+
+impl IslandEngine for DaozaiEngine {
+    fn step(&mut self, dt: f32) -> IslandPose {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.clock_s += f64::from(dt);
+        self.state.update(self.clock_s, dt);
+        self.state.layout().into()
+    }
+
+    fn open(&mut self) {
+        self.state.enter_hover(self.clock_s);
+    }
+
+    fn close(&mut self) {
+        self.state.leave_hover(self.clock_s);
+    }
+}
+
+/// Muelle 引擎占位：固定时长缓动，**不进 MVP**（ADR-011）。
+///
+/// 只留结构，三个方法都 `unimplemented!()`——谁真去调，panic 信息会直接指出
+/// “不进 MVP”，而不是悄悄用一套没接线的动画糊过去。
+pub struct MuelleEngine {
+    params: EngineParams,
+}
+
+impl MuelleEngine {
+    pub fn new(params: EngineParams) -> Self {
+        Self { params }
+    }
+
+    pub fn params(&self) -> EngineParams {
+        self.params
+    }
+
+    /// 这套引擎会用到的展开时长（毫秒）；仅为把参数亮出来，不做动画。
+    pub fn expand_ms(&self) -> f32 {
+        self.params.expand_ms
+    }
+}
+
+impl IslandEngine for MuelleEngine {
+    fn step(&mut self, _dt: f32) -> IslandPose {
+        unimplemented!("MuelleEngine 不进 MVP（ADR-011：岛仔引擎更优），默认走 DaozaiEngine")
+    }
+
+    fn open(&mut self) {
+        unimplemented!("MuelleEngine 不进 MVP（ADR-011：岛仔引擎更优），默认走 DaozaiEngine")
+    }
+
+    fn close(&mut self) {
+        unimplemented!("MuelleEngine 不进 MVP（ADR-011：岛仔引擎更优），默认走 DaozaiEngine")
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 单测（Linux 可跑）
 // ---------------------------------------------------------------------------
 
@@ -463,10 +805,20 @@ mod tests {
         // 延迟窗口内：仍是收起态，宽度目标未切到展开宽。
         s.update(0.10, 1.0 / 60.0);
         assert_eq!(s.phase(), Phase::Collapsed);
-        // 越过 HOVER_DELAY_S：展开。
+        assert!((s.layout().width_dip - 128.0).abs() < 1.0);
+        // 越过 HOVER_DELAY_S：切到展开（弹簧要跑一会儿才到 320，不能只看一帧）。
         s.update(0.25, 1.0 / 60.0);
         assert_eq!(s.phase(), Phase::Expanded);
-        assert!((s.layout().width_dip - 320.0).abs() < 1.0);
+        let mut now = 0.25;
+        for _ in 0..90 {
+            now += 1.0 / 60.0;
+            s.update(now, 1.0 / 60.0);
+        }
+        assert!(
+            (s.layout().width_dip - 320.0).abs() < 1.0,
+            "settled {}",
+            s.layout().width_dip
+        );
     }
 
     #[test]
@@ -551,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn QA_冻结直接落位不动画() {
+    fn qa_冻结直接落位不动画() {
         let mut s = state();
         s.force(Phase::Expanded);
         assert_eq!(s.phase(), Phase::Expanded);
@@ -569,5 +921,133 @@ mod tests {
         let l = s.layout();
         assert!((l.width_dip - 320.0).abs() < 1e-3);
         assert!((l.progress - 1.0).abs() < 1e-3);
+    }
+
+    // --- 引擎层 -------------------------------------------------------------
+
+    fn drive(e: &mut dyn IslandEngine, frames: usize) -> IslandPose {
+        let mut pose = e.step(0.0);
+        for _ in 0..frames {
+            pose = e.step(1.0 / 60.0);
+        }
+        pose
+    }
+
+    #[test]
+    fn 默认引擎是岛仔() {
+        assert_eq!(EngineKind::DEFAULT, EngineKind::Daozai);
+        assert_eq!(EngineKind::from_name("daozai"), EngineKind::Daozai);
+        assert_eq!(EngineKind::from_name(" Muelle "), EngineKind::Muelle);
+        assert_eq!(EngineKind::from_name("乱写"), EngineKind::Daozai);
+        assert_eq!(EngineKind::DEFAULT.name(), "daozai");
+    }
+
+    #[test]
+    fn 引擎参数全部来自tokens和配置() {
+        let p = EngineParams::default();
+        assert_eq!(p.width_closed_dip, 128.0);
+        assert_eq!(p.width_open_dip, 320.0);
+        assert_eq!(p.height_dip, 48.0);
+        assert_eq!(p.expand_ms, 340.0);
+        assert!((p.hover_delay_s - 0.20).abs() < 1e-9);
+        assert!((p.leave_delay_s - 0.12).abs() < 1e-9);
+        // 覆盖链：配置盖进来以后引擎跟着走。
+        let q = p
+            .with_expand_ms(500.0)
+            .with_widths(100.0, 400.0)
+            .with_delays(0.05, 0.0);
+        assert_eq!(q.expand_ms, 500.0);
+        assert_eq!(q.width_closed_dip, 100.0);
+        assert_eq!(q.width_open_dip, 400.0);
+        assert!((q.hover_delay_s - 0.05).abs() < 1e-9);
+        assert!((q.leave_delay_s - 0.0).abs() < 1e-9);
+        assert_eq!(q.metrics().expanded_w_dip, 400.0);
+    }
+
+    #[test]
+    fn 岛仔引擎_悬停延迟后展开且有过冲() {
+        let mut e = DaozaiEngine::new(EngineParams::default());
+        assert!((e.pose().width_dip - 128.0).abs() < 1e-3);
+        e.open();
+        // 延迟窗口内不动（0.20 s = 12 帧）。
+        let early = drive(&mut e, 8);
+        assert!(!early.open, "0.13 s 就展开了，悬停延迟没生效");
+        assert!((early.width_dip - 128.0).abs() < 1.0);
+        // 越过延迟后跑到静止，峰值应有 2%–10% 过冲（弹簧惯性）。
+        let mut peak: f32 = 0.0;
+        for _ in 0..120 {
+            peak = peak.max(e.step(1.0 / 60.0).width_dip);
+        }
+        let pose = e.pose();
+        assert!(pose.open);
+        assert!(
+            (pose.width_dip - 320.0).abs() < 1.0,
+            "settled {}",
+            pose.width_dip
+        );
+        assert!(peak > 320.0 * 1.01 && peak < 320.0 * 1.12, "peak {peak}");
+        assert!((pose.progress - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn 岛仔引擎_离开0_12s内回来不收起_超时才收() {
+        let mut e = DaozaiEngine::new(EngineParams::default());
+        e.open();
+        drive(&mut e, 60);
+        assert!(e.pose().open);
+        e.close();
+        // 0.08 s < 0.12 s：还在展开态。
+        let p = drive(&mut e, 5);
+        assert!(p.open, "离开 0.08 s 就收了，离开延迟没生效");
+        e.open(); // 回到岛上
+        drive(&mut e, 10);
+        assert!(e.pose().open);
+        // 再离开并等够 0.12 s：收起，宽度回到 128。
+        e.close();
+        let p = drive(&mut e, 90);
+        assert!(!p.open);
+        assert!(
+            (p.width_dip - 128.0).abs() < 1.0,
+            "collapsed {}",
+            p.width_dip
+        );
+    }
+
+    #[test]
+    fn 岛仔引擎_宽度跟参数走() {
+        let params = EngineParams::default().with_widths(100.0, 400.0);
+        let mut e = DaozaiEngine::new(params);
+        e.open();
+        let p = drive(&mut e, 140);
+        assert!((p.width_dip - 400.0).abs() < 1.0, "{}", p.width_dip);
+        assert_eq!(p.height_dip, 48.0);
+    }
+
+    #[test]
+    fn 引擎不关心自己该不该存在() {
+        // 建引擎不需要窗口/开关；`[components.island] enabled=false` 由总装方决定不建。
+        let mut e = EngineKind::DEFAULT.build(EngineParams::default());
+        let p = e.step(1.0 / 60.0);
+        assert!(!p.open);
+        assert_eq!(p.width_dip, 128.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "不进 MVP")]
+    fn muelle_引擎是显式占位() {
+        let mut e = EngineKind::Muelle.build(EngineParams::default());
+        e.open();
+    }
+
+    #[test]
+    fn pose_与layout一致() {
+        let mut e = DaozaiEngine::new(EngineParams::default());
+        e.open();
+        drive(&mut e, 30);
+        let layout = e.state().layout();
+        let pose = e.pose();
+        assert_eq!(pose.width_dip, layout.width_dip);
+        assert_eq!(pose.progress, layout.progress);
+        assert_eq!(pose.open, layout.expanded);
     }
 }
