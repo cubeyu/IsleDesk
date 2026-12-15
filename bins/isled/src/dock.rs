@@ -19,6 +19,8 @@ use isle_appearance::Theme;
 use isle_core::config::{Config, DockConfig};
 use isle_core::dock as geom;
 use isle_core::dock::{AutoHide, DockMaterial, Hover, Layout, Metrics, Rect};
+use isle_core::surface::{kind_of, Appearance};
+use isle_core::tokens;
 
 use isle_win32::apps;
 use isle_win32::clock;
@@ -46,7 +48,7 @@ const DOCK_CLASS: &str = "IsleDesk.Dock.Window";
 /// 自投递消息进队即被处理，配合"最多一条在途"不会堆积）。
 const WM_DOCK_FRAME: u32 = WM_APP + 0x21;
 /// 帧间隔的默认值（60 Hz 屏，≈16.7 ms）。实际节奏按所在屏刷新率算，见 `frame_period_ms`。
-const FRAME_MS_FALLBACK: u64 = 16;
+const FRAME_MS_FALLBACK: u64 = tokens::motion::FRAME_BUDGET_MS as u64;
 /// 本机主屏快门周期（毫秒），启动时按刷新率算一次（144 Hz → 6 ms，60 Hz → 16 ms）。
 ///
 /// 开发文档 §10 要求"per-display 帧节拍 + 最多一条在途"，不接受写死 16 ms 定时器：
@@ -59,9 +61,9 @@ static FRAME_HANDLE: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(Non
 /// 是否已有一条帧消息在途（保证最多一条，避免排队雪崩）。
 static FRAME_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// 动画推进的固定步长：1/240 s。高刷屏（240/360 Hz）上也是这个粒度，
+/// 动画推进的固定步长：`token.motion.step_hz` 的倒数（令牌值 240 Hz → 4.1667 ms）。
 /// 低刷屏上由 `accum_ms` 攒够再走，曲线形状与帧率解耦（§10.4）。
-const STEP_MS: f32 = 1000.0 / 240.0;
+const STEP_MS: f32 = 1000.0 / tokens::motion::STEP_HZ;
 /// 单帧最多追补的步数：卡顿后不补一大串（避免弹簧一步冲过目标）
 const MAX_STEPS: u32 = 8;
 /// 全屏避让的采样间隔（帧数）：4 ms 一帧时约 0.5 s 查一次前台窗口
@@ -88,6 +90,10 @@ struct Dock {
     cfg: DockConfig,
     metrics: Metrics,
     theme: Theme,
+    /// 连续亮度 0..1（0 = 正午最亮，1 = 夜里最暗）。主题是它的量化结果。
+    luminance: f32,
+    /// 本帧的外观快照：面板底、渐变罩、描边、指示点全读这一份，不许各自再解析。
+    app: Appearance,
     items: Vec<Item>,
     layout: Layout,
     /// 正在放大的格（动画结束后变回 `None`）
@@ -123,6 +129,8 @@ struct Dock {
     fs_hidden: bool,
     /// 「放大到位」只打一次日志
     settled_logged: bool,
+    /// 外观总线的取证日志只打一次（每帧都打会把日志刷爆，一帧就能说明问题）。
+    app_logged: bool,
     /// `present` 累计帧数（日志节流 + 自证用）
     present_count: u64,
     /// 身后的桌面（已模糊），用于"真玻璃"。必须在 Dock 不可见时采。
@@ -191,6 +199,8 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
     }
 
     let dpi = apps::window_dpi(hwnd as isize);
+    let luminance = luminance_of(theme);
+    let app = Appearance::resolve(kind_of(cfg.dock.material), luminance);
     let metrics = Metrics::for_dpi(dpi, cfg.dock.material, cfg.dock.scale);
     let items = build_items(&cfg.dock);
     let item_count = items.len();
@@ -204,6 +214,8 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         cfg: cfg.dock.clone(),
         metrics,
         theme,
+        luminance,
+        app,
         items,
         layout,
         hover_index: None,
@@ -227,6 +239,7 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         fs_tick: 0,
         fs_hidden: false,
         settled_logged: false,
+        app_logged: false,
         present_count: 0,
         backdrop: None,
         verbose,
@@ -268,6 +281,8 @@ pub fn apply(cfg: &Config, theme: Theme) {
 
     d.cfg = cfg.dock.clone();
     d.theme = theme;
+    d.luminance = luminance_of(theme);
+    d.app = Appearance::resolve(kind_of(d.cfg.material), d.luminance);
     d.metrics = Metrics::for_dpi(d.metrics.dpi, d.cfg.material, d.cfg.scale);
 
     let next = build_items(&d.cfg);
@@ -296,6 +311,8 @@ pub fn set_theme(theme: Theme) {
         return;
     }
     d.theme = theme;
+    d.luminance = luminance_of(theme);
+    d.app = Appearance::resolve(kind_of(d.cfg.material), d.luminance);
     repaint(d);
 }
 
@@ -581,6 +598,8 @@ struct Rgba {
     a: f32,
 }
 
+/// 只在单测里直接搭颜色用；产品代码一律走 `tok(tokens::…)`，不留字面量。
+#[cfg(test)]
 const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
     Rgba {
         r: r as f32,
@@ -835,104 +854,65 @@ struct Palette {
     shadow_blur_dip: f32,
 }
 
-/// 指示点颜色：极光青（设计稿 `#6FE3D2`）。
-const ACCENT: Rgba = rgba(0x6F, 0xE3, 0xD2, 1.0);
+/// 主题 → 连续亮度。
+///
+/// 调度器已经把连续亮度量化成主题（§6「过线那一刻」），Dock 侧保留端点语义：
+/// 亮主题 = 正午（0.0），暗主题 = 夜里（1.0）。两者是同一条 0..1 曲线上的点，
+/// 不是"两套配色"。`ISLEDESK_LUMINANCE` 可覆盖，供自检与取证复现中间态。
+fn luminance_of(theme: Theme) -> f32 {
+    if let Some(v) = std::env::var("ISLEDESK_LUMINANCE")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+    {
+        if v.is_finite() {
+            return v.clamp(0.0, 1.0);
+        }
+    }
+    match theme {
+        Theme::Dark => 1.0,
+        Theme::Light => 0.0,
+    }
+}
 
-fn palette(material: DockMaterial, theme: Theme) -> Palette {
-    let dark = matches!(theme, Theme::Dark);
-    match material {
-        DockMaterial::LiquidGlass => {
-            if dark {
-                Palette {
-                    fill_top: rgba(9, 14, 24, 0.42),
-                    fill_bottom: rgba(9, 14, 24, 0.58),
-                    border: rgba(255, 255, 255, 0.26),
-                    sheen: Some(rgba(255, 255, 255, 0.16)),
-                    hover: rgba(255, 255, 255, 0.14),
-                    shadow: rgba(0, 0, 0, 0.42),
-                    shadow_blur_dip: 18.0,
-                }
-            } else {
-                Palette {
-                    fill_top: rgba(255, 255, 255, 0.52),
-                    fill_bottom: rgba(236, 242, 250, 0.70),
-                    border: rgba(255, 255, 255, 0.78),
-                    sheen: Some(rgba(255, 255, 255, 0.42)),
-                    hover: rgba(15, 23, 42, 0.10),
-                    shadow: rgba(15, 23, 42, 0.26),
-                    shadow_blur_dip: 20.0,
-                }
-            }
-        }
-        DockMaterial::Acrylic => {
-            if dark {
-                Palette {
-                    fill_top: rgba(30, 32, 38, 0.72),
-                    fill_bottom: rgba(22, 24, 30, 0.82),
-                    border: rgba(255, 255, 255, 0.16),
-                    sheen: Some(rgba(255, 255, 255, 0.08)),
-                    hover: rgba(255, 255, 255, 0.10),
-                    shadow: rgba(0, 0, 0, 0.36),
-                    shadow_blur_dip: 14.0,
-                }
-            } else {
-                Palette {
-                    fill_top: rgba(246, 247, 250, 0.80),
-                    fill_bottom: rgba(238, 240, 245, 0.88),
-                    border: rgba(15, 23, 42, 0.12),
-                    sheen: Some(rgba(255, 255, 255, 0.40)),
-                    hover: rgba(15, 23, 42, 0.08),
-                    shadow: rgba(15, 23, 42, 0.18),
-                    shadow_blur_dip: 14.0,
-                }
-            }
-        }
-        DockMaterial::Neumorph => {
-            if dark {
-                Palette {
-                    fill_top: rgba(34, 36, 42, 0.98),
-                    fill_bottom: rgba(24, 26, 31, 1.0),
-                    border: rgba(255, 255, 255, 0.06),
-                    sheen: None,
-                    hover: rgba(255, 255, 255, 0.07),
-                    shadow: rgba(0, 0, 0, 0.46),
-                    shadow_blur_dip: 22.0,
-                }
-            } else {
-                Palette {
-                    fill_top: rgba(236, 238, 243, 1.0),
-                    fill_bottom: rgba(226, 229, 236, 1.0),
-                    border: rgba(15, 23, 42, 0.06),
-                    sheen: None,
-                    hover: rgba(15, 23, 42, 0.06),
-                    shadow: rgba(15, 23, 42, 0.20),
-                    shadow_blur_dip: 20.0,
-                }
-            }
-        }
-        DockMaterial::Pixel => {
-            if dark {
-                Palette {
-                    fill_top: rgba(16, 16, 20, 0.96),
-                    fill_bottom: rgba(16, 16, 20, 0.96),
-                    border: rgba(255, 255, 255, 0.24),
-                    sheen: None,
-                    hover: rgba(255, 255, 255, 0.16),
-                    shadow: rgba(0, 0, 0, 0.55),
-                    shadow_blur_dip: 6.0,
-                }
-            } else {
-                Palette {
-                    fill_top: rgba(250, 250, 252, 0.97),
-                    fill_bottom: rgba(250, 250, 252, 0.97),
-                    border: rgba(15, 23, 42, 0.30),
-                    sheen: None,
-                    hover: rgba(15, 23, 42, 0.12),
-                    shadow: rgba(15, 23, 42, 0.28),
-                    shadow_blur_dip: 6.0,
-                }
-            }
-        }
+/// token 颜色 → 绘制用的浮点颜色。
+fn tok(c: tokens::Color) -> Rgba {
+    Rgba {
+        r: f32::from(c.r),
+        g: f32::from(c.g),
+        b: f32::from(c.b),
+        a: c.a,
+    }
+}
+
+fn palette(app: &Appearance) -> Palette {
+    let m = app.material;
+    // 悬停背板：深色实例用浅色提亮，亮色实例用墨色压暗，透明度统一走 token。
+    let hover_base = if app.ink {
+        tokens::color::TEXT_1
+    } else {
+        tokens::color::INK_900
+    };
+    let primary = m.shadow.first();
+    Palette {
+        fill_top: tok(m.fill),
+        fill_bottom: tok(m.fill_2),
+        border: tok(m.border.color),
+        sheen: (m.sheen_top_alpha > 0.0).then(|| Rgba {
+            a: m.sheen_top_alpha,
+            ..tok(m.border.color)
+        }),
+        hover: Rgba {
+            a: tokens::opacity::HOVER_PILL,
+            ..tok(hover_base)
+        },
+        shadow: primary.map(|s| tok(s.color)).unwrap_or(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }),
+        shadow_blur_dip: (primary.map(|s| s.blur).unwrap_or(0) as f32)
+            .max(tokens::opacity::BACKDROP_BLUR_DIP),
     }
 }
 
@@ -964,7 +944,11 @@ fn log_present(d: &mut Dock, ok: bool, x: i32, y: i32, w: i32, h: i32, err: Opti
     if ok {
         if first || d.present_count % 120 == 0 {
             log(
-                &format!("present ok {x},{y} {w}x{h}（第 {} 帧）", d.present_count),
+                &format!(
+                    "present ok {x},{y} {w}x{h}（第 {} 帧） app={:08x}",
+                    d.present_count,
+                    d.app.signature()
+                ),
                 false,
             );
         }
@@ -972,8 +956,9 @@ fn log_present(d: &mut Dock, ok: bool, x: i32, y: i32, w: i32, h: i32, err: Opti
         // 失败一条都不能漏：这是"屏幕一片空白"的直接证据
         log(
             &format!(
-                "present 失败 {x},{y} {w}x{h}（第 {} 帧）：{}",
+                "present 失败 {x},{y} {w}x{h}（第 {} 帧） app={:08x} err={}",
                 d.present_count,
+                d.app.signature(),
                 err.unwrap_or("未知错误")
             ),
             true,
@@ -1097,7 +1082,8 @@ fn icon_bitmap(d: &mut Dock, icon: isize, size: i32) -> Option<(Vec<u32>, i32)> 
 
 /// 往画布上画一帧 Dock。
 fn paint(canvas: &mut Canvas, d: &mut Dock) {
-    let pal = palette(d.cfg.material, d.theme);
+    let pal = palette(&d.app);
+    log_surfaces_once(d, &pal);
     let m = d.metrics;
     let panel = d.layout.panel;
     let blur = (pal.shadow_blur_dip * m.dpi as f32 / 96.0).round() as i32;
@@ -1119,7 +1105,7 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
     canvas.round_rect_band(panel, m.radius, 0, panel.h, pal.fill_top, pal.fill_bottom);
 
     if let Some(sheen) = pal.sheen {
-        let band = (panel.h / 3).max(2);
+        let band = ((panel.h as f32 * tokens::opacity::SHEEN_BAND_RATIO) as i32).max(2);
         canvas.round_rect_band(panel, m.radius, 0, band, sheen, Rgba { a: 0.0, ..sheen });
     }
     canvas.stroke_round_rect(panel, m.radius, m.border.max(1), pal.border);
@@ -1132,7 +1118,7 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
 
     for (i, tile) in tiles.iter().enumerate() {
         if d.hover_target == Some(i) && t > 0.01 {
-            let radius = (tile.w / 5).max(2);
+            let radius = ((tile.w as f32 * tokens::opacity::ICON_PILL_RATIO) as i32).max(2);
             canvas.round_rect(*tile, radius, fade(pal.hover, t));
         }
 
@@ -1147,15 +1133,51 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
             let cx = dot.x as f32 + dot.w as f32 / 2.0;
             let cy = dot.y as f32 + dot.h as f32 / 2.0;
             let radius = (m.indicator as f32 / 2.0).max(1.0);
-            let alpha = if d.hover_target == Some(i) { 1.0 } else { 0.7 };
-            canvas.circle(cx, cy, radius, fade(ACCENT, alpha), radius * 1.6);
+            let alpha = if d.hover_target == Some(i) {
+                tokens::opacity::INDICATOR_HOVER
+            } else {
+                tokens::opacity::INDICATOR_IDLE
+            };
+            canvas.circle(
+                cx,
+                cy,
+                radius,
+                fade(tok(d.app.accent), alpha),
+                radius * tokens::opacity::INDICATOR_GLOW,
+            );
         }
     }
 }
 
+/// 把"一帧里所有表面共用同一份外观"落成日志：
+/// 同一个 `app=` 签名 + 同一个 `lum=` 派生出面板填充、描边、高光带、悬停背板、指示点五套取值。
+/// 这是外部可核对的凭证，不是"读代码相信它"。
+fn log_surfaces_once(d: &mut Dock, pal: &Palette) {
+    if !d.verbose || d.app_logged {
+        return;
+    }
+    d.app_logged = true;
+    log(
+        &format!(
+            "surface app={:08x} lum={:.3} ink={} material={:?} fill_a={:.2} border_a={:.2} sheen_a={:.2} hover_a={:.2} indicator_a={:.2}/{:.2}",
+            d.app.signature(),
+            d.app.luminance,
+            d.app.ink,
+            d.app.kind,
+            pal.fill_top.a,
+            pal.border.a,
+            pal.sheen.map_or(0.0, |c| c.a),
+            pal.hover.a,
+            tokens::opacity::INDICATOR_IDLE,
+            tokens::opacity::INDICATOR_HOVER,
+        ),
+        true,
+    );
+}
+
 /// 自动隐藏收起态：屏幕底缘一条窄条。
 fn paint_collapsed(canvas: &mut Canvas, d: &Dock, sliver: i32) {
-    let pal = palette(d.cfg.material, d.theme);
+    let pal = palette(&d.app);
     let m = d.metrics;
     let bar = Rect::new(m.shadow, 0, d.layout.panel.w, sliver);
     let radius = (m.radius / 2).max(0);
@@ -1165,12 +1187,14 @@ fn paint_collapsed(canvas: &mut Canvas, d: &Dock, sliver: i32) {
 
 /// 重新合成并提交整张位图，同时把窗口摆到位。
 fn repaint(d: &mut Dock) {
+    // 一帧一份外观：着色器没有，但"取参数"这件事必须只发生一次。
+    d.app = Appearance::resolve(kind_of(d.cfg.material), d.luminance);
     let work = work_rect_for(d.hwnd);
     let m = d.metrics;
     let win_w = d.layout.panel.w + 2 * m.shadow;
 
     if d.collapsed {
-        let sliver = geom::px(6.0, m.dpi).max(3);
+        let sliver = geom::px(f64::from(tokens::opacity::COLLAPSED_SLIVER_DIP), m.dpi).max(3);
         ensure_surface(d, win_w, sliver);
         let Some(mut surf) = d.surface.take() else {
             return;
@@ -1253,8 +1277,13 @@ fn refresh_backdrop(d: &mut Dock, x: i32, y: i32, w: i32, h: i32) {
     let captured = apps::capture_screen(x, y, w, h);
     d.backdrop = match captured {
         Some(mut px) => {
-            let radius = ((d.metrics.dpi as f32) * 14.0 / 96.0).round().max(4.0) as i32;
+            let radius = ((d.metrics.dpi as f32) * tokens::opacity::BACKDROP_BLUR_DIP / 96.0)
+                .round()
+                .max(4.0) as i32;
             blur_rgba(&mut px, w, h, radius);
+            // 真玻璃会把身后颜色"提亮提鲜"（`material.<kind>.saturate`，玻璃 1.6 / 亚克力 1.3）。
+            // 不做这一步，重模糊后的桌面就是一片灰雾——正是 v0.0.2"面板平灰"的观感来源。
+            saturate_rgba(&mut px, app_saturate(d));
             log(
                 &format!("玻璃底色：已采集身后桌面 {w}x{h} 并模糊半径 {radius} px"),
                 false,
@@ -1270,6 +1299,34 @@ fn refresh_backdrop(d: &mut Dock, x: i32, y: i32, w: i32, h: i32) {
         unsafe {
             ShowWindow(d.hwnd as HWND, SW_SHOWNOACTIVATE);
         }
+    }
+}
+
+/// 当前材质实例的饱和度系数（token `material.<kind>.saturate`）。
+fn app_saturate(d: &Dock) -> f32 {
+    Appearance::resolve(kind_of(d.cfg.material), d.luminance)
+        .material
+        .saturate
+        .clamp(1.0, 2.0)
+}
+
+/// 环绕亮度的饱和度提升：`c' = luma + (c - luma) * k`。k = 1 时原样返回。
+fn saturate_rgba(px: &mut [u32], k: f32) {
+    if (k - 1.0).abs() < 0.01 {
+        return;
+    }
+    for p in px.iter_mut() {
+        let r = ((*p >> 16) & 0xFF) as f32;
+        let g = ((*p >> 8) & 0xFF) as f32;
+        let b = (*p & 0xFF) as f32;
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let clamp = |v: f32| v.clamp(0.0, 255.0) as u32;
+        let (nr, ng, nb) = (
+            clamp(luma + (r - luma) * k),
+            clamp(luma + (g - luma) * k),
+            clamp(luma + (b - luma) * k),
+        );
+        *p = (*p & 0xFF00_0000) | (nr << 16) | (ng << 8) | nb;
     }
 }
 
@@ -1388,7 +1445,11 @@ fn advance(d: &mut Dock) {
     let work = work_rect_for(d.hwnd);
 
     if d.collapsed {
-        let sliver = geom::px(6.0, d.metrics.dpi).max(3);
+        let sliver = geom::px(
+            f64::from(tokens::opacity::COLLAPSED_SLIVER_DIP),
+            d.metrics.dpi,
+        )
+        .max(3);
         let hot = cy >= work.bottom() - sliver - d.metrics.hot_zone
             && cy <= work.bottom()
             && cx >= d.win_x
@@ -1444,14 +1505,17 @@ fn advance(d: &mut Dock) {
         for _ in 0..steps {
             match target {
                 Some(t) if d.hover_index == Some(t) => {
-                    d.hover_spring.step(step_s, 1.0);
-                    dirty = true;
+                    // 到位之后必须停止标脏：否则指针停在图标上会 240 Hz 重绘一整晚，
+                    // 实测这样一个"静止的悬停"能吃掉近一个核（3 s 增量 2812 ms）。
                     if d.hover_spring.at_rest(1.0, 0.005) {
                         d.hover_spring.settle(1.0);
                         if !d.settled_logged {
                             d.settled_logged = true;
                             log(&format!("放大到位：第 {t} 格"), d.verbose);
                         }
+                    } else {
+                        d.hover_spring.step(step_s, 1.0);
+                        dirty = true;
                     }
                 }
                 Some(t) => {
@@ -1834,13 +1898,37 @@ mod tests {
 
     #[test]
     fn palette_differs_between_theme_and_material() {
-        let dark = palette(DockMaterial::LiquidGlass, Theme::Dark);
-        let light = palette(DockMaterial::LiquidGlass, Theme::Light);
-        assert!((dark.fill_top.a - light.fill_top.a).abs() > 0.05);
-        let pixel = palette(DockMaterial::Pixel, Theme::Dark);
+        let dark_app = Appearance::resolve(kind_of(DockMaterial::LiquidGlass), 1.0);
+        let light_app = Appearance::resolve(kind_of(DockMaterial::LiquidGlass), 0.0);
+        let dark = palette(&dark_app);
+        let light = palette(&light_app);
+        assert!(
+            (dark.fill_top.a - light.fill_top.a).abs() > 0.05,
+            "昼夜面板不透明度必须有肉眼可见差"
+        );
+        let pixel = palette(&Appearance::resolve(kind_of(DockMaterial::Pixel), 1.0));
         assert!(pixel.sheen.is_none(), "像素材质不做柔和高光");
-        let glass = palette(DockMaterial::LiquidGlass, Theme::Dark);
-        assert!(glass.sheen.is_some());
+        assert!(dark.sheen.is_some(), "玻璃材质有顶部高光");
+    }
+
+    /// 同一份外观取两次必须一模一样：同帧所有表面共用一个 `Appearance` 的凭证。
+    #[test]
+    fn appearance_signature_is_stable_within_frame() {
+        let a = Appearance::resolve(kind_of(DockMaterial::LiquidGlass), 0.62);
+        let b = Appearance::resolve(kind_of(DockMaterial::LiquidGlass), 0.62);
+        assert_eq!(a.signature(), b.signature());
+        assert_ne!(
+            a.signature(),
+            Appearance::resolve(kind_of(DockMaterial::LiquidGlass), 0.63).signature(),
+            "亮度变了签名必须变，否则一致性探针是假的"
+        );
+    }
+
+    /// 主题是连续亮度的两个端点，不是两套配色。
+    #[test]
+    fn theme_maps_to_luminance_endpoints() {
+        assert_eq!(luminance_of(Theme::Dark), 1.0);
+        assert_eq!(luminance_of(Theme::Light), 0.0);
     }
 
     #[test]

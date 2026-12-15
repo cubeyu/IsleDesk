@@ -152,7 +152,10 @@ mod tests {
 
     #[test]
     fn 配置枚举映射到材质种类() {
-        assert_eq!(kind_of(DockMaterial::LiquidGlass), MaterialKind::LiquidGlass);
+        assert_eq!(
+            kind_of(DockMaterial::LiquidGlass),
+            MaterialKind::LiquidGlass
+        );
         assert_eq!(kind_of(DockMaterial::Acrylic), MaterialKind::Acrylic);
         assert_eq!(kind_of(DockMaterial::Neumorph), MaterialKind::Neumorph);
         assert_eq!(kind_of(DockMaterial::Pixel), MaterialKind::Pixel);

@@ -81,40 +81,45 @@ impl DockMaterial {
     }
 }
 
-/// 100% DPI（96 DPI）下的设计常量，单位 DIP。设计与文档的唯一数字来源。
+/// 100% DPI（96 DPI）下的设计常量，单位 DIP。
+///
+/// **这里不再有字面量**：全部转发自 `tokens`（唯一真源 `design/tokens.json`）。
+/// 改数值只改 json 再 `python tools/gen_tokens.py`，本模块跟着变。
 pub mod dip {
+    use crate::tokens;
+
     /// 面板厚度（底边吸附时为高度）。
-    pub const THICKNESS: f64 = 64.0;
+    pub const THICKNESS: f64 = tokens::size::DOCK_THICKNESS as f64;
     /// 图标基础尺寸。
-    pub const ICON: f64 = 40.0;
+    pub const ICON: f64 = tokens::size::DOCK_ICON as f64;
     /// 图标悬停尺寸（max 放大倍率 1.5×）。
-    pub const ICON_HOVER: f64 = 60.0;
+    pub const ICON_HOVER: f64 = tokens::size::DOCK_ICON_HOVER as f64;
     /// 图标间距。
-    pub const GAP: f64 = 10.0;
+    pub const GAP: f64 = tokens::size::DOCK_GAP as f64;
     /// 面板内边距。
-    pub const PAD: f64 = 8.0;
+    pub const PAD: f64 = tokens::size::DOCK_PAD as f64;
     /// 面板与屏幕工作区边缘的距离。
-    pub const EDGE_MARGIN: f64 = 16.0;
+    pub const EDGE_MARGIN: f64 = tokens::size::DOCK_EDGE_MARGIN as f64;
     /// 运行指示点直径。
-    pub const INDICATOR: f64 = 8.0;
+    pub const INDICATOR: f64 = tokens::size::DOCK_INDICATOR as f64;
     /// 指示点与图标底边的间隙。
-    pub const DOT_GAP: f64 = 3.0;
-    /// 亚克力圆角。
-    pub const RADIUS_ACRYLIC: f64 = 16.0;
+    pub const DOT_GAP: f64 = tokens::size::DOCK_DOT_GAP as f64;
+    /// 各材质圆角由 token 的 `material.<kind>.radius` 决定，见 [`Self::radius_dip`]。
+    pub const RADIUS_ACRYLIC: f64 = tokens::MaterialKind::Acrylic.material(false).radius as f64;
     /// 液态玻璃圆角。
-    pub const RADIUS_LIQUID: f64 = 18.0;
+    pub const RADIUS_LIQUID: f64 = tokens::MaterialKind::LiquidGlass.material(false).radius as f64;
     /// 轻拟物圆角。
-    pub const RADIUS_NEUMORPH: f64 = 20.0;
+    pub const RADIUS_NEUMORPH: f64 = tokens::MaterialKind::Neumorph.material(false).radius as f64;
     /// 图层外扩给阴影/放大的余量。
-    pub const SHADOW: f64 = 14.0;
+    pub const SHADOW: f64 = tokens::size::DOCK_SHADOW_MARGIN as f64;
     /// 悬停放大动画时长（毫秒）。
-    pub const MAGNIFY_MS: i64 = 180;
-    /// 自动隐藏离开去抖（毫秒）。文档未规定，取 320 ms。
-    pub const AUTO_HIDE_DELAY_MS: i64 = 320;
-    /// 自动隐藏触发区高度（像素）。文档未规定，取 4 DIP。
-    pub const HOT_ZONE: f64 = 4.0;
+    pub const MAGNIFY_MS: i64 = tokens::motion::HOVER_MS as i64;
+    /// 自动隐藏离开去抖（毫秒）。
+    pub const AUTO_HIDE_DELAY_MS: i64 = tokens::motion::AUTO_HIDE_DELAY_MS;
+    /// 自动隐藏触发区高度（DIP）。
+    pub const HOT_ZONE: f64 = tokens::size::DOCK_HOT_ZONE as f64;
     /// 自动隐藏轮询周期（毫秒）。
-    pub const AUTO_HIDE_POLL_MS: u32 = 120;
+    pub const AUTO_HIDE_POLL_MS: u32 = tokens::motion::AUTO_HIDE_POLL_MS;
 }
 
 /// DIP → 物理像素，四舍五入。
@@ -122,9 +127,9 @@ pub fn px(dip: f64, dpi: u32) -> i32 {
     (dip * f64::from(dpi) / 96.0).round() as i32
 }
 
-/// 相邻格的带动权重：放大满格时左右各带 15%。
+/// 相邻格的带动权重：放大满格时左右各带 15%（token: `motion.neighbor_weight`）。
 /// 间距要按这个值留余量（见 `Metrics::for_dpi`），否则放大图标会压到邻居上。
-pub const NEIGHBOR_WEIGHT: f64 = 0.15;
+pub const NEIGHBOR_WEIGHT: f64 = crate::tokens::motion::NEIGHBOR_WEIGHT;
 
 /// 已换算到物理像素的度量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

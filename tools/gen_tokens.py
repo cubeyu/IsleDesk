@@ -161,7 +161,7 @@ impl MaterialKind {
     }
 
     /// `ink = true` 取深色壁纸实例。
-    pub fn material(self, ink: bool) -> &'static Material {
+    pub const fn material(self, ink: bool) -> &'static Material {
         match (self, ink) {
             (Self::Acrylic, false) => &MAT_ACRYLIC,
             (Self::Acrylic, true) => &MAT_ACRYLIC_INK,
@@ -281,6 +281,8 @@ pub mod opacity {{
     pub const BACKDROP_BLUR_DIP: f32 = {float(op['backdrop_blur_dip']):.1f};
     /// 悬停背板圆角占格宽的比例
     pub const ICON_PILL_RATIO: f32 = {op['icon_pill_ratio']:.3f};
+    /// 指示点外发光半径相对点半径的倍数
+    pub const INDICATOR_GLOW: f32 = {op['indicator_glow']:.2f};
 }}
 
 // ---- 外观总线：太阳高度角 -> luminance 0..1 -> 主题 ----

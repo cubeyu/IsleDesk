@@ -11,7 +11,6 @@ on:
     paths-ignore:
       - '.ci/**'
       - 'docs/**'
-      - 'design/**'
       - 'apps/**'
       - '**/*.md'
   workflow_dispatch:
@@ -42,6 +41,10 @@ jobs:
       # 太阳历夹具不入库（约 100 KB），构建前用确定性生成器重算，保证交叉验证真的跑。
       - name: Generate solar fixtures
         run: python3 tools/gen_solar_fixtures.py
+
+      # 设计底座门禁：tokens.rs 由 design/tokens.json 生成，被手改就让 CI 红。
+      - name: Check design tokens are in sync
+        run: python3 tools/gen_tokens.py --check
 
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -76,6 +79,15 @@ jobs:
         run: |
           python tools\gen_solar_fixtures.py
           if ($LASTEXITCODE -ne 0) { throw "fixture generation failed: $LASTEXITCODE" }
+
+      # 设计底座门禁：tokens.rs 由 design/tokens.json 生成，被手改就让 CI 红。
+      - name: Check design tokens are in sync
+        shell: pwsh
+        run: |
+          python tools\gen_tokens.py --check
+          if ($LASTEXITCODE -ne 0) {
+            throw "tokens.rs 与 design/tokens.json 不一致（有人手改了生成物？改完跑 python tools/gen_tokens.py）"
+          }
 
       - name: cargo fmt
         shell: pwsh

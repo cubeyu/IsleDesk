@@ -106,6 +106,45 @@ function Measure-IconColumns {
     return [pscustomobject]@{ Width = $w; Spans = $spans; Thick = $thick }
 }
 
+# 面板内部三项像素判据（对 ULW 源位图，不是对 IPC 数值）：
+#   · 非黑像素占比 —— "画出来了没有"：全透明 / 没画 = 0；
+#   · 图标区亮度方差 —— "是玻璃还是平灰"：一整块平灰贴近 0，有图标与层次才会大；
+#   · 面板平均 alpha —— 底板有没有真的合成进位图（全透明 = 0）。
+# 取样区取窗口 20%~80% × 25%~75%，避开阴影外圈与圆角；隔像素取样控制耗时。
+function Measure-SurfaceStats {
+    param([string]$Path)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $w = [BitConverter]::ToInt32($bytes, 18)
+    $dataOff = [BitConverter]::ToInt32($bytes, 10)
+    $h = [Math]::Abs([BitConverter]::ToInt32($bytes, 22))
+    $x0 = [int]($w * 0.2); $x1 = [int]($w * 0.8)
+    $y0 = [int]($h * 0.25); $y1 = [int]($h * 0.75)
+    $total = 0; $nonBlack = 0; $alphaSum = 0
+    $lumaSum = 0.0; $lumaSq = 0.0
+    for ($y = $y0; $y -lt $y1; $y += 2) {
+        for ($x = $x0; $x -lt $x1; $x += 2) {
+            $o = $dataOff + (($y * $w) + $x) * 4
+            $b = $bytes[$o]; $g = $bytes[$o + 1]; $r = $bytes[$o + 2]; $a = $bytes[$o + 3]
+            $total++
+            if ([Math]::Max($r, [Math]::Max($g, $b)) -gt 8) { $nonBlack++ }
+            $alphaSum += $a
+            $l = 0.2126 * $r + 0.7152 * $g + 0.0722 * $b
+            $lumaSum += $l; $lumaSq += $l * $l
+        }
+    }
+    if ($total -eq 0) { return $null }
+    $mean = $lumaSum / $total
+    $var = [Math]::Max(0.0, ($lumaSq / $total) - ($mean * $mean))
+    return [pscustomobject]@{
+        Width    = $w
+        Height   = $h
+        NonBlack = $nonBlack / $total
+        Alpha    = $alphaSum / $total / 255.0
+        LumaMean = $mean
+        LumaVar  = $var
+    }
+}
+
 # --- 1. 像素探针（主体） -----------------------------------------------------
 Write-Host '=== 1/4 像素探针（启动→等待→抓屏→差分断言） ==='
 $probeText = & pwsh -NoProfile -File $probe -Exe $Exe -Out $probeOut -WaitSec $WaitSec 2>&1
@@ -120,10 +159,40 @@ if ($probeExit -ne 0 -and $failed -eq 0) { Add-Check $false '像素探针退出�
 
 # --- 2. ULW 源位图结构 -------------------------------------------------------
 Write-Host '=== 2/4 ULW 源位图结构 ==='
+
+# 判据自检：喂一张 64×64 的全黑（全透明）位图，三项像素判据必须**全部判红**。
+# 否则门禁是纸糊的——"屏幕上一片空白"也会绿。
+$blackBmp = Join-Path $probeOut 'gate-selftest-black.bmp'
+$side = 64
+$bmpBytes = [byte[]]::new(54 + $side * $side * 4)
+$bmpBytes[0] = 0x42; $bmpBytes[1] = 0x4D                                   # 'BM'
+[BitConverter]::GetBytes([int]$bmpBytes.Length).CopyTo($bmpBytes, 2)
+[BitConverter]::GetBytes([int]54).CopyTo($bmpBytes, 10)                     # 数据偏移
+[BitConverter]::GetBytes([int]40).CopyTo($bmpBytes, 14)                     # info 头长度
+[BitConverter]::GetBytes([int]$side).CopyTo($bmpBytes, 18)
+[BitConverter]::GetBytes([int]$side).CopyTo($bmpBytes, 22)
+[BitConverter]::GetBytes([int16]1).CopyTo($bmpBytes, 26)                    # planes
+[BitConverter]::GetBytes([int16]32).CopyTo($bmpBytes, 28)                   # bpp
+[BitConverter]::GetBytes([int]($side * $side * 4)).CopyTo($bmpBytes, 34)
+[IO.File]::WriteAllBytes($blackBmp, $bmpBytes)
+$bs = Measure-SurfaceStats -Path $blackBmp
+Add-Check (($bs.NonBlack -lt 0.85) -and ($bs.Alpha -lt 0.30) -and ($bs.LumaVar -lt 800)) `
+    '判据自检：全黑位图三项必须判红' `
+    ("非黑 {0:P0} / alpha {1:F2} / 方差 {2:F0}" -f $bs.NonBlack, $bs.Alpha, $bs.LumaVar)
 $dumpBmp = Join-Path $probeOut 'dock-surface.bmp'
 if (Test-Path $dumpBmp) {
     $m = Measure-IconColumns -Path $dumpBmp
     Add-Check ($m.Spans -ge 4) '位图里能数出 ≥4 个图标列' "span=$($m.Spans) 宽度=$($m.Width) 不透明列=$($m.Thick)"
+
+    # 三项像素硬判据：任何一项不合，"看不见的 Dock" 都会让冒烟变红。
+    $st = Measure-SurfaceStats -Path $dumpBmp
+    if ($null -eq $st) {
+        Add-Check $false '面板像素统计可读' $dumpBmp
+    } else {
+        Add-Check ($st.NonBlack -ge 0.85) '面板非黑像素占比 ≥85%' ("{0:P1}（{1}x{2}）" -f $st.NonBlack, $st.Width, $st.Height)
+        Add-Check ($st.Alpha -ge 0.30) '面板平均 alpha ≥0.30（底板真的合成进去了）' ("{0:F3}" -f $st.Alpha)
+        Add-Check ($st.LumaVar -ge 800) '面板亮度方差 ≥800（不是一块平灰）' ("{0:F0}，均值 {1:F0}" -f $st.LumaVar, $st.LumaMean)
+    }
 } else {
     Add-Check $false 'ULW 源位图存在' $dumpBmp
 }
@@ -137,16 +206,29 @@ $env:ISLEDESK_DOCK_DUMP = Join-Path $probeOut 'dock-surface-hover.bmp'
 $p2 = Start-Process -FilePath $Exe -ArgumentList '--no-tray', '--verbose' `
     -RedirectStandardError (Join-Path $probeOut 'stderr-hover.txt') `
     -RedirectStandardOutput (Join-Path $probeOut 'stdout-hover.txt') -PassThru -WindowStyle Hidden
-Start-Sleep -Milliseconds 1600
+$hoverBmp = Join-Path $probeOut 'dock-surface-hover.bmp'
+if (Test-Path $hoverBmp) { Remove-Item -LiteralPath $hoverBmp -Force }
+
+# 固定 1.6 s 太脆：真机首帧要 419–580 ms，首个 vblank 还会偶发卡 1–2.4 s。
+# 改成"轮询到位为止"：最多 8 s，一旦位图哈希与静止态不同就立刻收工。
+$ha = if (Test-Path $dumpBmp) { (Get-FileHash $dumpBmp -Algorithm MD5).Hash } else { '' }
+$hb = ''
+$waitedMs = 0
+while ($waitedMs -lt 8000) {
+    Start-Sleep -Milliseconds 250
+    $waitedMs += 250
+    if (Test-Path $hoverBmp) {
+        $hb = (Get-FileHash $hoverBmp -Algorithm MD5).Hash
+        if ($hb -ne $ha) { break }
+    }
+}
+Write-Host ("悬停取证用时：{0} ms" -f $waitedMs)
 Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
 Remove-Item Env:\ISLEDESK_DOCK_FORCE_HOVER -ErrorAction SilentlyContinue
 Remove-Item Env:\ISLEDESK_DOCK_DUMP -ErrorAction SilentlyContinue
-$hoverBmp = Join-Path $probeOut 'dock-surface-hover.bmp'
 if ((Test-Path $dumpBmp) -and (Test-Path $hoverBmp)) {
     # 位图哈希不同就说明悬停真的改变了输出（放大 + 高亮），比"数像素"更不容易假阴。
-    $ha = (Get-FileHash $dumpBmp -Algorithm MD5).Hash
-    $hb = (Get-FileHash $hoverBmp -Algorithm MD5).Hash
-    Add-Check ($ha -ne $hb) '悬停态位图与静止态不同' "静止 $($ha.Substring(0,8))，悬停 $($hb.Substring(0,8))"
+    Add-Check ($ha -ne $hb) '悬停态位图与静止态不同' "静止 $($ha.Substring(0,8))，悬停 $($hb.Substring(0,8))，用时 ${waitedMs}ms"
 } else {
     Add-Check $false '悬停态位图存在' $hoverBmp
 }
