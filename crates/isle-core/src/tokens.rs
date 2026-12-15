@@ -99,6 +99,10 @@ pub mod size {
     pub const DOCK_THICKNESS: i32 = 64;
     pub const DOCK_ICON: i32 = 40;
     pub const DOCK_ICON_HOVER: i32 = 60;
+    /// 闭式解鱼眼的峰值放大倍率（必须与 icon_hover/icon 同源，别另造一套）
+    pub const DOCK_MAGNIFY_MAX_SCALE: f64 = 1.5;
+    /// 闭式解鱼眼的影响半径（DIP，指针到图标的距离超过它就完全不放大）
+    pub const DOCK_MAGNIFY_RANGE: i32 = 90;
     pub const DOCK_GAP: i32 = 10;
     pub const DOCK_PAD: i32 = 8;
     pub const DOCK_INDICATOR: i32 = 8;

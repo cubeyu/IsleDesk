@@ -344,6 +344,10 @@ pub mod size {{
     pub const DOCK_THICKNESS: i32 = {d['thickness']};
     pub const DOCK_ICON: i32 = {d['icon']};
     pub const DOCK_ICON_HOVER: i32 = {d['icon_hover']};
+    /// 闭式解鱼眼的峰值放大倍率（必须与 icon_hover/icon 同源，别另造一套）
+    pub const DOCK_MAGNIFY_MAX_SCALE: f64 = {d['magnify_max_scale']};
+    /// 闭式解鱼眼的影响半径（DIP，指针到图标的距离超过它就完全不放大）
+    pub const DOCK_MAGNIFY_RANGE: i32 = {d['magnify_range']};
     pub const DOCK_GAP: i32 = {d['gap']};
     pub const DOCK_PAD: i32 = {d['pad']};
     pub const DOCK_INDICATOR: i32 = {d['indicator']};

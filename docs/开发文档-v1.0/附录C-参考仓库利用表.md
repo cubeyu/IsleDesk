@@ -16,10 +16,11 @@
 | 8 | GlassDesk `everlosttime/glassdesk-open-source`（1.8.8 源码快照） | C#、165★、46MB | **分层：历史部分 Apache-2.0 + 本快照新增改动 PolyForm Noncommercial 1.0.0**（非商业） | **功能面直接对标**：玻璃 Dock、启动台、信息栏、农历日历、控制中心、外设电量、附近传输；**Win11 亚克力/blur 的实际参数区间**（读参数、自己复现） | 不复制 PolyForm 覆盖的新增代码；不继承第三方授权子树；不照搬信息栏信息密度 | §6.1、§6.5、§6.7 |
 | 9 | Seelen-UI `eythaann/Seelen-UI` | Rust + Tauri、**18,976★**、91MB | **AGPL-3.0** | 同技术栈最大样本：常驻托盘 + Dock + 顶栏 + 平铺窗口管理的进程/线程结构、配置与主题模型、多显示器与热重载 | 不复制任何 `.rs`；不采用其 Web 承载表面的做法（与"不用 WebView 承载合成"冲突） | §5 进程拓扑、§6.5、§7 |
 | 10 | DeskMakeover `nicepkg/deskmakeover` | Rust + Tauri、194★、68MB | **MIT** | 图标风格 token 化、壁纸分区（wallpaper zones）、实时预览 + 一键还原；设置台"改动即所见/可回滚"模型 | 不沿用其 Tauri 前端承载；图标素材自制 | §6.7、§8 设置台 |
+| 11 | Muelle `crafter-station/Muelle` | **Rust**、`windows` 0.62、123,753 行、v0.1.40、957 个单测 | **MIT**（可引用留声明；代码可读但**不作为工程质量标杆**——仓库有强 agent 生成痕迹：`.claude/`、`.agents/`、`skills-lock.json`、204 KB CHANGELOG） | **同域最强的 MIT 参考**：DComp 宿主背景刷做真实时玻璃、**闭式解鱼眼**（`f(d)=1−3d²+2d³` 弹性带，本项目 §6.1 已按此重写 `isle-core::dock::elastic`）、DWM 缩略图做窗口预览 | **不照抄其产品形态**（它接管并替代系统任务栏，这条已按 ADR-012 单独处理，不走其实现）；不整文件复制，只搬算法与 API 用法 | §6.1、§6.3、ADR-012 |
 
 **许可四档（能不能碰代码，按此判）**
 
-1. **MIT**（岛仔、MacDock C++、stage-manager、DeskMakeover）= 实现可读、片段可引用，保留版权声明即可。
+1. **MIT**（岛仔、MacDock C++、stage-manager、DeskMakeover、Muelle）= 实现可读、片段可引用，保留版权声明即可。
 2. **Apache-2.0**（GlassDesk 历史部分）= 可复用，须保留 NOTICE 与修改声明。
 3. **AGPL-3.0**（Lume、Seelen-UI）= 只读重写，复制即传染，本项目维持 MIT 就不能碰。
 4. **无许可 / 不可辨**（MiniDock 无 LICENSE、MacDock C# 为 Other、GlassDesk 的 PolyForm 部分）= 只能读行为，代码一行都不进仓库；PolyForm 另有"非商业"限制，进商业分发路径也不行。
@@ -29,3 +30,4 @@
 **变更记录**
 
 - 2026-12-15：**修正两处许可误判**——岛仔实为 **MIT + Rust**（此前误记为"闭源"），GlassDesk 实为 **Apache-2.0 + PolyForm Noncommercial 分层**（此前误记为"许可不明 NOASSERTION 即不可碰"）；Lume 仓库已转至 `HloongDev/Lumedesktop`；补入 GlassDesk、Seelen-UI、DeskMakeover 三条；把原来 4 条"`TODO(待验证)`"的许可全部核实填实。
+- 2026-12-15（晚）：补第 11 条 **Muelle**（MIT，`crafter-station/Muelle`），来源是"接管并替代系统任务栏"方向的同域参考；同时落地其闭式解鱼眼（`isle-core::dock::elastic`，`f(d)=1−3d²+2d³`）。提醒：该仓库 agent 生成痕迹重，只搬算法与 API 用法，不整文件复制、不当质量标杆。

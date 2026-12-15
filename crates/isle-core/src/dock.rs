@@ -94,6 +94,10 @@ pub mod dip {
     pub const ICON: f64 = tokens::size::DOCK_ICON as f64;
     /// 图标悬停尺寸（max 放大倍率 1.5×）。
     pub const ICON_HOVER: f64 = tokens::size::DOCK_ICON_HOVER as f64;
+    /// 闭式解鱼眼的峰值放大倍率（与 `ICON_HOVER` 同源，别另造一套）。
+    pub const MAGNIFY_MAX_SCALE: f64 = tokens::size::DOCK_MAGNIFY_MAX_SCALE;
+    /// 闭式解鱼眼的影响半径（DIP）：指针与图标的距离超过它就不再放大。
+    pub const MAGNIFY_RANGE: f64 = tokens::size::DOCK_MAGNIFY_RANGE as f64;
     /// 图标间距。
     pub const GAP: f64 = tokens::size::DOCK_GAP as f64;
     /// 面板内边距。
@@ -174,7 +178,7 @@ impl Metrics {
         };
 
         let icon = px(dip::ICON * scale, dpi).max(20);
-        let icon_hover = ((f64::from(icon) * 1.5).round() as i32).max(icon + 2);
+        let icon_hover = ((f64::from(icon) * dip::MAGNIFY_MAX_SCALE).round() as i32).max(icon + 2);
         let pad = px(dip::PAD * scale, dpi).max(4);
         let indicator = px(dip::INDICATOR * scale, dpi).max(3);
         let dot_gap = px(dip::DOT_GAP, dpi).max(1);
@@ -214,6 +218,14 @@ impl Metrics {
     pub fn max_scale(&self) -> f64 {
         f64::from(self.icon_hover) / f64::from(self.icon.max(1))
     }
+
+    /// 鱼眼影响半径（窗口坐标）。
+    ///
+    /// 按"多少个图标宽"折算，而不是存一个死像素数：这样 96/120/144/192 DPI
+    /// 和用户缩放（0.6–1.6）都不必各自配一份半径。
+    pub fn magnify_range(&self) -> f64 {
+        f64::from(self.icon.max(1)) * (dip::MAGNIFY_RANGE / dip::ICON)
+    }
 }
 
 /// 矩形（左上角 + 宽高）。
@@ -249,6 +261,9 @@ pub struct Hover {
     pub index: usize,
     /// 已应用缓动的进度，0–1
     pub t: f32,
+    /// 指针在窗口内的 x（窗口坐标）。`None` 时退回"悬停格静止时的中心"，
+    /// 供自检 / 无指针的来源使用。
+    pub pointer: Option<f64>,
 }
 
 impl Hover {
@@ -256,6 +271,16 @@ impl Hover {
         Self {
             index,
             t: t.clamp(0.0, 1.0),
+            pointer: None,
+        }
+    }
+
+    /// 带真实指针位置的悬停（弹性带的拉伸中心就是它）。
+    pub fn at(index: usize, t: f32, pointer_x: f64) -> Self {
+        Self {
+            index,
+            t: t.clamp(0.0, 1.0),
+            pointer: Some(pointer_x),
         }
     }
 }
@@ -352,6 +377,165 @@ impl Spring {
     }
 }
 
+/// 闭式解「弹性带」鱼眼（算法参考 `crafter-station/Muelle` 的
+/// `crates/muelle-core/src/magnify.rs`，MIT；我们只搬算法，不搬它的产品形态）。
+///
+/// 和旧的 `NEIGHBOR_WEIGHT^距离` 不是一回事：
+/// · 旧的是"给第 n 格乘一个权重再各自以**静止中心**为锚点长大" —— 邻居不位移，
+///   而且权重 `0.34 / 0.116 / 0` 在 n≥3 处直接断崖，指针滑过去看着是断的；
+/// · 新的是把整行当成绕指针拉伸的橡皮带：局部拉伸 `1 + a·f(d/R)`，
+///   `f(d)=1−3d²+2d³`（反向 smoothstep，d 是到指针的距离/R）。
+///
+/// 因为 `f` 是多项式，累积位移有**闭式解**（`falloff_integral`），
+/// 所以每个图标都能独立算出自己的左右边，不需要逐格累加、不会累积误差；
+/// `map` 严格单调 ⇒ 相邻图标区间永不重叠，且位移连续（两端一阶导为 0，不折角）。
+pub mod elastic {
+    /// 反向 smoothstep：`f(0)=1`、`f(1)=0`，两端一阶导为 0（边界不折角）。
+    pub fn falloff(u: f64) -> f64 {
+        if !(0.0..=1.0).contains(&u) {
+            return 0.0;
+        }
+        1.0 - 3.0 * u * u + 2.0 * u * u * u
+    }
+
+    /// `falloff` 的原函数：`F(u) = u − u³ + u⁴/2`（`F(1)=0.5`）。
+    ///
+    /// 这张闭式解就是"不打跳"的根源：位移 = `a·R·F(|x−指针|/R)`，一次算到位。
+    pub fn falloff_integral(u: f64) -> f64 {
+        let u = u.clamp(0.0, 1.0);
+        u - u * u * u + 0.5 * u * u * u * u
+    }
+
+    /// 一条绕指针拉伸的弹性带。坐标是"图标行坐标"（从行左端算起，0..row_w）。
+    #[derive(Clone, Copy, Debug)]
+    pub struct Band {
+        amp: f64,
+        range: f64,
+        anchor: f64,
+        row_w: f64,
+        /// 归一化系数：`row_w / 拉伸后的行宽`
+        norm: f64,
+        /// `offset(amp, 0)`：让 `map(0)` 严格等于 0（行左端不漂）
+        base: f64,
+    }
+
+    impl Band {
+        /// `row_w`：整行基准宽度；`anchor`：指针在行内的 x；`range`：影响半径。
+        pub fn new(row_w: f64, anchor: f64, max_scale: f64, range: f64) -> Self {
+            Self::with_focus(row_w, anchor, max_scale, range, None)
+        }
+
+        /// 带"被压住那一格"的版本：`focus = (基准左, 基准右)`。
+        ///
+        /// 为什么不只盯指针那一点：图标有宽度，指针可能落在格的边缘，
+        /// 只补偿单点会得到"指针处 1.5×、这一格实际 1.35×"。有 `focus` 就直接
+        /// 要求这一格的**格宽**正好等于 `基准宽 × max_scale`，肉眼看到的就是满格。
+        pub fn with_focus(
+            row_w: f64,
+            anchor: f64,
+            max_scale: f64,
+            range: f64,
+            focus: Option<(f64, f64)>,
+        ) -> Self {
+            let row_w = row_w.max(1.0);
+            let range = range.max(1.0);
+            let anchor = if anchor.is_finite() { anchor } else { 0.0 };
+            let max_scale = max_scale.clamp(1.0, 8.0);
+            let target = max_scale - 1.0;
+
+            // 单点的累积位移（闭式解）。半径以外不再被拉伸，但位移**保留**：
+            // 橡皮带被拉出去不会自己缩回来。这一点最容易写错——把 u≥1 的位移当成 0，
+            // 边界处就出现断崖，映射立刻不单调，图标随即重叠。
+            let offset = |amp: f64, x: f64| -> f64 {
+                let d = x - anchor;
+                let u = d.abs() / range;
+                let disp = if u >= 1.0 {
+                    amp * range * 0.5
+                } else {
+                    amp * range * falloff_integral(u)
+                };
+                if d >= 0.0 {
+                    disp
+                } else {
+                    -disp
+                }
+            };
+
+            // 行宽是固定的（面板不随悬停变宽），所以"这里拉伸"必须由"别处压缩"来付费。
+            // 归一化系数 norm 就是那张账单：它会把倍率拉低一点点，
+            // 于是用二分把 amp 反解出来，让目标格（或无 focus 时的指针处）真的到 max_scale。
+            // 不做"归一化到固定行宽"：那等于让邻居掏钱，邻居反而被压小（实测 40→32）。
+            // 行宽由底板吸收（底板跟着变宽、居中），所以这里 norm 恒为 1。
+            let goal = |amp: f64| -> f64 {
+                match focus {
+                    Some((l, r)) => {
+                        // 格宽在位移后 = (r+off(r)) − (l+off(l))（与行左端基准无关）
+                        let w = (r + offset(amp, r)) - (l + offset(amp, l));
+                        w - (r - l) * max_scale
+                    }
+                    None => 1.0 + amp - max_scale,
+                }
+            };
+
+            let mut lo = 0.0_f64;
+            let mut hi = (target * 4.0).max(0.5);
+            // 上界不够就往外扩（指针贴在端点、range 又特别小时会用到）
+            while goal(hi) < 0.0 && hi < 64.0 {
+                hi *= 2.0;
+            }
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                if goal(mid) < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let amp = 0.5 * (lo + hi);
+            let norm = 1.0;
+            let base = offset(amp, 0.0);
+
+            Self {
+                amp,
+                range,
+                anchor,
+                row_w,
+                norm,
+                base,
+            }
+        }
+
+        /// 行坐标 → 位移后的行坐标。严格单调（导数 = `norm·(1+a·f) > 0`）。
+        pub fn map(&self, x: f64) -> f64 {
+            let d = x - self.anchor;
+            let u = d.abs() / self.range;
+            let disp = if u >= 1.0 {
+                self.amp * self.range * 0.5
+            } else {
+                self.amp * self.range * falloff_integral(u)
+            };
+            let off = if d >= 0.0 { disp } else { -disp };
+            self.norm * (x + off - self.base)
+        }
+
+        /// 该位置上的局部倍率（用于自检与取证：指针处的值应等于 `max_scale`）。
+        pub fn local_scale(&self, x: f64) -> f64 {
+            let u = (x - self.anchor).abs() / self.range;
+            self.norm * (1.0 + self.amp * falloff(u))
+        }
+
+        /// 峰值倍率（指针处）。
+        pub fn peak_scale(&self) -> f64 {
+            self.local_scale(self.anchor)
+        }
+
+        /// 基准行宽。
+        pub fn row_w(&self) -> f64 {
+            self.row_w
+        }
+    }
+}
+
 /// 单个图标所受的放大权重：悬停格取满，左右邻居按 `NEIGHBOR_WEIGHT` 的幂衰减。
 ///
 /// v0.0.3 只给紧邻一格 15%、再往外直接 0：指针从第 3 格滑走时，第 2 格会"啪"地
@@ -383,18 +567,87 @@ impl Layout {
     pub fn compute(count: usize, m: &Metrics, hover: Option<Hover>) -> Self {
         let count = count.min(32);
         let n = count as i32;
-        let gap_total = (n - 1).max(0) * m.gap;
-        let panel_w = (2 * m.pad + n * m.icon + gap_total).max(2 * m.pad + m.icon);
 
+        let mut tiles = Vec::with_capacity(count);
+        let mut dots = Vec::with_capacity(count);
+        let ratio = m.max_scale();
+        let slot = m.icon + m.gap;
+
+        // 弹性带：行坐标从面板内边距起算，指针（或悬停格中心）是拉伸中心。
+        let slot_f = f64::from(slot);
+        let row_w = (n as f64 * slot_f - f64::from(m.gap)).max(1.0);
+        let t = hover.map_or(0.0, |h| f64::from(h.t));
+        let anchor = hover.and_then(|h| h.pointer).unwrap_or_else(|| {
+            hover.map_or(0.0, |h| (h.index as f64) * slot_f + f64::from(m.icon) * 0.5)
+        });
+        // 指针压住的那一格的基准区间：要求它正好长到 max_scale
+        let focus = hover.map(|h| {
+            let i = h.index.min(count.saturating_sub(1)) as f64;
+            let l = i * slot_f;
+            (l, l + f64::from(m.icon))
+        });
+        let band = elastic::Band::with_focus(
+            row_w,
+            anchor,
+            1.0 + (ratio - 1.0) * t,
+            m.magnify_range(),
+            if t > 0.0 { focus } else { None },
+        );
+
+        // 行被拉长（而不是把邻居压小去付费）——底板跟着长，居中，像 macOS 那样整体变宽。
+        let span = (band.map(row_w) - band.map(0.0)).max(1.0);
+        let panel_w = (2 * m.pad + span.round() as i32).max(2 * m.pad + m.icon);
         let panel = Rect::new(m.shadow, m.shadow + m.overflow, panel_w, m.thickness);
         // 图标底边：面板底边向上依次扣除内边距、指示点、间隙。
+        let baseline = panel.bottom() - m.pad - m.indicator - m.dot_gap;
+
+        // 从左到右记账，保证"上一格右边界 ≤ 这一格左边界"，重叠不可能出现。
+        // 行在底板里居中：底板变宽是对称的，图标只往远离指针的方向走。
+        let ox = panel.x as f64 + f64::from(m.pad) - (band.map(0.0) + band.map(row_w)) * 0.5
+            + span * 0.5;
+        let mut prev_right = i32::MIN;
+        for i in 0..count {
+            // 基准左右边 → 位移后的左右边：一次闭式，不累加、不猜邻居权重。
+            let base_l = i as f64 * slot_f;
+            let base_r = base_l + f64::from(m.icon);
+            // 相邻格共用同一条"整数边"：左格右边界就是右格左边界，
+            // 这样四舍五入不会把两格挤成重叠 1px，也不会因为各自取整而抖。
+            let edge_l = (ox + band.map(base_l)).round() as i32;
+            let edge_r = (ox + band.map(base_r)).round() as i32;
+            // 尺寸夹在 [icon, icon_hover]：橡皮带外段不缩、内段不长过头。
+            let width = (edge_r - edge_l).clamp(m.icon, m.icon_hover);
+            let size = width;
+            let mut x = edge_l + (edge_r - edge_l) / 2 - size / 2;
+            if x < prev_right {
+                x = prev_right; // 兜底：取整也不许把两格叠起来
+            }
+            let center = x + size / 2;
+            tiles.push(Rect::new(x, baseline - size, size, size));
+            prev_right = x + size;
+            dots.push(Rect::new(
+                center - m.indicator / 2,
+                baseline + m.dot_gap,
+                m.indicator,
+                m.indicator,
+            ));
+        }
+
+        Self { panel, tiles, dots }
+    }
+
+    /// 旧算法（`NEIGHBOR_WEIGHT^距离` + 静止中心锚点）——**只给 A/B 取证用**，
+    /// 生产路径走 [`Layout::compute`]。`ISLEDESK_DOCK_MAGNIFY=legacy` 时 bin 会调它。
+    pub fn compute_legacy(count: usize, m: &Metrics, hover: Option<Hover>) -> Self {
+        let count = count.min(32);
+        let n = count as i32;
+        let gap_total = (n - 1).max(0) * m.gap;
+        let panel_w = (2 * m.pad + n * m.icon + gap_total).max(2 * m.pad + m.icon);
+        let panel = Rect::new(m.shadow, m.shadow + m.overflow, panel_w, m.thickness);
         let baseline = panel.bottom() - m.pad - m.indicator - m.dot_gap;
 
         let mut tiles = Vec::with_capacity(count);
         let mut dots = Vec::with_capacity(count);
         let ratio = m.max_scale();
-        // 放大以"静止时的格中心"为锚点向两侧生长：整条 Dock 的格位不随悬停位移，
-        // 否则末尾图标会被面板边缘切掉（实测第 6 格可见宽度从 60 px 掉到 53 px）。
         let slot = m.icon + m.gap;
         for i in 0..count {
             let weight = hover.map_or(0.0, |h| magnify_weight(i, h.index, h.t));
@@ -596,20 +849,32 @@ mod tests {
     fn neighbour_gets_partial_magnification() {
         let m = m100();
         let l = Layout::compute(3, &m, Some(Hover::new(1, 1.0)));
-        // 邻居权重 0.34：40 * (1 + 0.5*0.34) = 46.8 → 47（左右各一格）
-        assert_eq!(l.tiles[0].w, 47);
-        assert_eq!(l.tiles[2].w, 47);
+        // 弹性带：邻居跟着指针被拉开，比原尺寸大、但比悬停格小
+        assert!(
+            l.tiles[0].w > m.icon && l.tiles[0].w < m.icon_hover,
+            "左邻居应部分放大，实测 {}",
+            l.tiles[0].w
+        );
+        assert!(
+            l.tiles[2].w > m.icon && l.tiles[2].w < m.icon_hover,
+            "右邻居应部分放大，实测 {}",
+            l.tiles[2].w
+        );
+        assert!(
+            l.tiles[0].w.abs_diff(l.tiles[2].w) <= 1,
+            "左右对称（指针在格心）"
+        );
     }
 
     #[test]
     fn second_ring_follows_softly() {
         let m = m100();
         let l = Layout::compute(5, &m, Some(Hover::new(2, 1.0)));
-        // 两格权重 0.34² = 0.1156：40 * (1 + 0.5*0.1156) = 42.3 → 42
-        assert_eq!(l.tiles[0].w, 42);
-        assert_eq!(l.tiles[4].w, 42);
-        assert_eq!(l.tiles[1].w, 47);
-        assert_eq!(l.tiles[3].w, 47);
+        // 第二圈比第一圈小、比原尺寸不小（回落是连续的，不是权重表断崖）
+        assert!(l.tiles[1].w >= m.icon && l.tiles[1].w < l.tiles[2].w);
+        assert!(l.tiles[3].w >= m.icon && l.tiles[3].w < l.tiles[2].w);
+        assert!(l.tiles[0].w <= l.tiles[1].w, "越远越小");
+        assert!(l.tiles[4].w <= l.tiles[3].w);
     }
 
     #[test]
@@ -633,10 +898,11 @@ mod tests {
     fn far_tiles_are_untouched() {
         let m = m100();
         let l = Layout::compute(7, &m, Some(Hover::new(3, 1.0)));
+        // 半径（90 px，约两格）以外不再被拉伸，尺寸回到原值（不缩不涨）
         assert_eq!(l.tiles[0].w, m.icon, "隔三格不放大");
         assert_eq!(l.tiles[6].w, m.icon);
-        assert_eq!(l.tiles[1].w, 42);
-        assert_eq!(l.tiles[5].w, 42);
+        assert!(l.tiles[2].w > m.icon, "半径内应被拉起");
+        assert!(l.tiles[4].w > m.icon);
     }
 
     #[test]
@@ -658,11 +924,53 @@ mod tests {
         let still = Layout::compute(2, &m, None);
         let grown = Layout::compute(2, &m, Some(Hover::new(0, 1.0)));
         assert!(grown.tiles[0].w > still.tiles[0].w);
-        let still_center = still.tiles[0].x + still.tiles[0].w / 2;
-        let grown_center = grown.tiles[0].x + grown.tiles[0].w / 2;
-        assert!((still_center - grown_center).abs() <= 1, "中心不漂移");
-        assert!(grown.tiles[0].x < still.tiles[0].x, "向两侧对称生长");
-        assert!(grown.tiles[0].right() > still.tiles[0].right());
+        assert!(grown.tiles[0].x >= 0, "整格不许跑到窗口外");
+        assert!(grown.tiles[0].right() <= grown.panel.w + 2 * m.shadow);
+        assert!(grown.panel.w > still.panel.w, "底板跟着变宽");
+    }
+
+    #[test]
+    fn neighbour_slots_are_pushed_by_the_band() {
+        // 这条正是用户点名要的行为：悬停时邻居**跟着走位**，不是原地长大。
+        // 坐标系：窗口会把底板居中到屏幕，所以比较要相对"底板中心"，不是相对窗口原点。
+        let m = m100();
+        let count = 6;
+        let still = Layout::compute(count, &m, None);
+        let grown = Layout::compute(count, &m, Some(Hover::new(2, 1.0)));
+        let center = |l: &Layout, i: usize| -> i32 {
+            let c = l.panel.x + l.panel.w / 2;
+            l.tiles[i].x + l.tiles[i].w / 2 - c
+        };
+        assert!(
+            center(&grown, 3) > center(&still, 3) + 1,
+            "右侧邻居应被推开，still {} → grown {}",
+            center(&still, 3),
+            center(&grown, 3)
+        );
+        assert!(
+            center(&grown, 1) < center(&still, 1) - 1,
+            "左侧邻居应被推开，still {} → grown {}",
+            center(&still, 1),
+            center(&grown, 1)
+        );
+        // 位移是"从指针往外推"，两侧同向距增：左侧越来越左、右侧越来越右，
+        // 到半径外饱和成平台（整段刚性平移），不会突然停住（那正是旧权重表的断崖）。
+        let push = |i: usize| center(&grown, i) - center(&still, i);
+        assert!(
+            push(1) <= -1 && push(0) <= push(1),
+            "左侧 {} / {}",
+            push(0),
+            push(1)
+        );
+        assert!(
+            push(3) >= 1 && push(4) >= push(3),
+            "右侧 {} / {}",
+            push(3),
+            push(4)
+        );
+        assert_eq!(push(4), push(5), "半径外应进平台（等量平移）");
+        assert!(push(0).abs() <= m.icon, "平台位移不该超过一格：{}", push(0));
+        assert!(push(2).abs() <= 3, "指针压住的那格几乎不动：{}", push(2));
     }
 
     #[test]
@@ -680,27 +988,44 @@ mod tests {
                 tile.right() <= grown.panel.right() + m.shadow,
                 "右边缘格放大后超出窗口"
             );
-            assert_eq!(grown.panel.w, still.panel.w, "底板宽度不随悬停变化");
+            // 底板随悬停变宽（弹性带把行拉长，底板跟着长），但每格都得留在窗口里
+            assert!(
+                grown.panel.w >= still.panel.w,
+                "底板只许长不许缩：{} vs {}",
+                grown.panel.w,
+                still.panel.w
+            );
+            assert!(
+                grown.panel.w <= still.panel.w + 2 * m.icon,
+                "底板增长应在一格量级内，实测 +{}",
+                grown.panel.w - still.panel.w
+            );
+            for (i, t) in grown.tiles.iter().enumerate() {
+                assert!(t.x >= 0, "第 {i} 格超出左窗");
+                assert!(
+                    t.right() <= grown.panel.w + 2 * m.shadow,
+                    "第 {i} 格超出右窗"
+                );
+            }
         }
     }
 
     #[test]
-    fn magnify_does_not_shift_neighbour_slots() {
+    fn dots_follow_their_own_tile_centers() {
+        // 指示点跟图标走（不再钉在静止槽位上），否则放大/被推开时会错位。
         let m = m100();
         let count = 6;
         let still = Layout::compute(count, &m, None);
         let grown = Layout::compute(count, &m, Some(Hover::new(2, 1.0)));
         for i in 0..count {
-            let still_center = still.tiles[i].x + still.tiles[i].w / 2;
-            let grown_center = grown.tiles[i].x + grown.tiles[i].w / 2;
-            assert!(
-                (still_center - grown_center).abs() <= 1,
-                "第 {i} 格的中心被悬停顶开了"
-            );
+            let c = grown.tiles[i].x + grown.tiles[i].w / 2;
+            assert_eq!(grown.dots[i].x, c - m.indicator / 2, "第 {i} 格指示点错位");
         }
-        // 指示点跟着静止格中心走，不跟着放大后的图标跑
-        assert_eq!(grown.dots[2].x, still.dots[2].x);
-        // 远端格尺寸完全不变
+        assert!(
+            grown.dots[4].x > still.dots[4].x,
+            "被推开那一格的指示点也跟着走"
+        );
+        // 远端格尺寸不变
         assert_eq!(grown.tiles[5].w, still.tiles[5].w);
     }
 
@@ -820,5 +1145,211 @@ mod tests {
         assert_eq!((s.x, s.v), snapshot, "非有限 dt 不得改变状态");
         s.settle(1.0);
         assert_eq!((s.x, s.v), (1.0, 0.0));
+    }
+}
+
+/// 闭式解鱼眼的不变量（这几条就是"不打跳、不重叠"的形式化验收）。
+#[cfg(test)]
+mod elastic_tests {
+    use super::*;
+
+    fn metrics(dpi: u32) -> Metrics {
+        Metrics::for_dpi(dpi, DockMaterial::LiquidGlass, 1.0)
+    }
+
+    /// 旧算法 vs 弹性带的几何对照表（`cargo test -p isle-core print_ab_geometry
+    /// -- --ignored --nocapture`）。不参与常规测试，纯粹给像素 A/B 提供数字底。
+    #[test]
+    #[ignore = "取证用：打印 A/B 布局表"]
+    fn print_ab_geometry() {
+        for dpi in [96, 144] {
+            let m = metrics(dpi);
+            let count = 6;
+            let hover = Some(Hover::new(2, 1.0));
+            let old = Layout::compute_legacy(count, &m, hover);
+            let new = Layout::compute(count, &m, hover);
+            println!("---- dpi={dpi} icon={} hover={} range={} count={count} 悬停第 2 格 ----", m.icon, m.icon_hover, m.magnify_range());
+            for (tag, l) in [("legacy", &old), ("elastic", &new)] {
+                let ns: Vec<String> = l
+                    .tiles
+                    .iter()
+                    .map(|t| format!("{}x{}@{}", t.w, t.h, t.x))
+                    .collect();
+                println!(
+                    "{tag:7} panel_w={:4} tiles: {}",
+                    l.panel.w,
+                    ns.join("  ")
+                );
+            }
+            let center = |l: &Layout, i: usize| l.tiles[i].x + l.tiles[i].w / 2;
+            let d: Vec<String> = (1..count)
+                .map(|i| format!("{}", center(&new, i) - center(&old, i)))
+                .collect();
+            println!("        中心位移(新-旧) 逐格: {}\n", d.join(", "));
+        }
+    }
+
+    #[test]
+    fn falloff_hits_its_endpoints_with_zero_slope() {
+        assert!((elastic::falloff(0.0) - 1.0).abs() < 1e-12);
+        assert!(elastic::falloff(1.0).abs() < 1e-12);
+        assert_eq!(elastic::falloff(1.2), 0.0, "超出半径必须精确归零");
+        let h = 1e-6;
+        assert!(
+            (elastic::falloff(h) - elastic::falloff(0.0)).abs() / h < 1e-4,
+            "d=0 处斜率应为 0"
+        );
+        assert!(
+            (elastic::falloff(1.0 - h) - elastic::falloff(1.0)).abs() / h < 1e-4,
+            "d=1 处斜率应为 0"
+        );
+        // 原函数端点：F(0)=0、F(1)=0.5，且 F 单调递增
+        assert!(elastic::falloff_integral(0.0).abs() < 1e-12);
+        assert!((elastic::falloff_integral(1.0) - 0.5).abs() < 1e-12);
+        let mut prev = -1.0;
+        for k in 0..=100 {
+            let v = elastic::falloff_integral(k as f64 / 100.0);
+            assert!(v > prev, "F 必须严格递增");
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn band_is_identity_without_stretch() {
+        let band = elastic::Band::new(400.0, 123.0, 1.0, 90.0);
+        for k in 0..=40 {
+            let x = k as f64 * 10.0;
+            assert!((band.map(x) - x).abs() < 1e-9, "没有拉伸时必须恒等映射");
+        }
+    }
+
+    #[test]
+    fn band_peak_reaches_max_scale() {
+        let m = metrics(96);
+        let ratio = m.max_scale();
+        let band = elastic::Band::new(400.0, 200.0, ratio, m.magnify_range());
+        assert!(
+            (band.peak_scale() - ratio).abs() < 1e-3,
+            "指针处应正好长到 max_scale：{} vs {ratio}",
+            band.peak_scale()
+        );
+    }
+
+    #[test]
+    fn band_map_is_strictly_monotone_and_continuous() {
+        let m = metrics(96);
+        for anchor in [0.0, 37.0, 200.0, 383.0, 420.0, -30.0] {
+            let band = elastic::Band::new(400.0, anchor, m.max_scale(), m.magnify_range());
+            let mut prev = band.map(0.0);
+            let mut max_jump: f64 = 0.0;
+            for k in 1..=4000 {
+                let x = k as f64 * 0.1;
+                let cur = band.map(x);
+                assert!(cur > prev, "anchor={anchor} x={x} 处映射不再单调（会重叠）");
+                max_jump = max_jump.max(cur - prev);
+                prev = cur;
+            }
+            // 0.1 px 的步长放大后不该跳变：上界给到 2×max_scale 已经足够宽
+            assert!(
+                max_jump < 0.1 * 2.0 * m.max_scale(),
+                "anchor={anchor} 处位移不连续"
+            );
+            assert!((band.map(0.0)).abs() < 1e-9, "行左端不许漂");
+            // 行只会被拉长（底板吸收），不会被压缩；倍率随 t=0 时严格等于原宽
+            let span = band.map(400.0) - band.map(0.0);
+            assert!(
+                (span - 400.0).abs() < m.magnify_range(),
+                "anchor={anchor} 行宽增长失控：{span}"
+            );
+        }
+        // 同一指针位置、t=0 时行宽必须原样
+        let m2 = metrics(96);
+        let idle = elastic::Band::new(400.0, 220.0, 1.0, m2.magnify_range());
+        assert!(
+            (idle.map(400.0) - idle.map(0.0) - 400.0).abs() < 1e-6,
+            "无悬停时必须零位移"
+        );
+    }
+
+    #[test]
+    fn tiles_never_overlap_for_any_pointer_position() {
+        for dpi in [96, 120, 144, 192] {
+            let m = metrics(dpi);
+            let count = 6;
+            let panel_w = Layout::compute(count, &m, None).panel.w;
+            let row_w = f64::from(panel_w - 2 * m.pad);
+            // 从行左端一路扫到行右端（含两侧越界 2 个图标宽），逐像素
+            let mut x = -2.0 * f64::from(m.icon);
+            while x <= row_w + 2.0 * f64::from(m.icon) {
+                let abs_anchor = m.shadow as f64 + m.pad as f64 + x;
+                let hover = Hover::at(0, 1.0, abs_anchor);
+                let layout = Layout::compute(count, &m, Some(hover));
+                let mut last_right = i32::MIN;
+                for (i, tile) in layout.tiles.iter().enumerate() {
+                    assert!(
+                        tile.x >= last_right,
+                        "dpi={dpi} pointer={abs_anchor:.1} 第 {i} 格与前一格重叠：{} < {}",
+                        tile.x,
+                        last_right
+                    );
+                    assert_eq!(tile.w, tile.h, "图标格必须是正方形");
+                    last_right = tile.x + tile.w;
+                }
+                x += 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn elastic_pulls_neighbours_where_weight_chain_did_not() {
+        // 旧算法：邻居只是"各自长大"，中心不动；新算法：邻居被橡皮带推开。
+        let m = metrics(96);
+        let hover = Hover::at(
+            2,
+            1.0,
+            m.shadow as f64 + m.pad as f64 + 2.5 * f64::from(m.icon + m.gap),
+        );
+        let old = Layout::compute_legacy(6, &m, Some(hover));
+        let new = Layout::compute(6, &m, Some(hover));
+        assert_ne!(old.tiles[3].x, new.tiles[3].x, "右侧邻居必须被推开");
+        assert_ne!(old.tiles[1].x, new.tiles[1].x, "左侧邻居必须被推开");
+        // 悬停格本身两种算法都应到顶
+        assert!(
+            new.tiles[2].w >= m.icon_hover - 1,
+            "悬停格要长到 icon_hover：{}",
+            new.tiles[2].w
+        );
+    }
+
+    #[test]
+    fn idle_layout_matches_legacy_exactly() {
+        // 没有悬停时，新算法必须与 v0.0.4 的旧布局逐格一致（不引入回归）
+        for dpi in [96, 120, 144, 192] {
+            let m = metrics(dpi);
+            let old = Layout::compute_legacy(6, &m, None);
+            let new = Layout::compute(6, &m, None);
+            assert_eq!(old.panel, new.panel);
+            assert_eq!(old.tiles, new.tiles, "dpi={dpi} 静止态布局必须与旧算法一致");
+            assert_eq!(old.dots, new.dots);
+            // 且 t=0 的显式悬停也等价
+            let still = Layout::compute(6, &m, Some(Hover::new(3, 0.0)));
+            assert_eq!(still.tiles, old.tiles);
+        }
+    }
+
+    #[test]
+    fn range_scales_with_icon_size() {
+        // 半径按图标宽折算 ⇒ 4 档 DPI 下"影响半径/图标宽"不变
+        let base = metrics(96);
+        let wide = metrics(192);
+        assert!(
+            (wide.magnify_range() / base.magnify_range() - (wide.icon as f64 / base.icon as f64))
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (base.magnify_range() / base.icon as f64 - dip::MAGNIFY_RANGE / dip::ICON).abs()
+                < 1e-12
+        );
     }
 }

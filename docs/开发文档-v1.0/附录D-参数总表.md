@@ -106,7 +106,9 @@
 | --- | --- | --- |
 | `geometry.dock.thickness` | 64 | 面板厚度（底边吸附时为高度） |
 | `geometry.dock.icon` | 40 | 图标基础尺寸 |
-| `geometry.dock.icon_hover` | 60 | 图标悬停尺寸（1.5×） |
+| `geometry.dock.icon_hover` | 60 | 图标悬停尺寸（1.5×，等价于 `icon × magnify_max_scale`） |
+| `geometry.dock.magnify_max_scale` | 1.5 | 悬停格目标倍率；弹性带按"指针压住那一格的格宽 = `icon × 该值`"反解振幅 |
+| `geometry.dock.magnify_range` | 90 | 弹性带影响半径（DIP，按图标宽折算：`icon × 90/40`）；半径外位移进平台、不再增长 |
 | `geometry.dock.gap` | 10 | 图标间距 |
 | `geometry.dock.pad` | 8 | 面板内边距 |
 | `geometry.dock.indicator` | 8 | 指示点直径 |
@@ -135,7 +137,7 @@
 | `motion.spring.zeta` | 0.80 | — | 弹簧阻尼比 |
 | `motion.auto_hide_delay_ms` | 320 | ms | 离开去抖 |
 | `motion.auto_hide_poll_ms` | 120 | ms | 轮询周期 |
-| `motion.neighbor_weight` | 0.34 | — | 相邻格带动权重（一格 0.34、两格 0.116、三格归零） |
+| `motion.neighbor_weight` | 0.34 | — | **已废弃**：旧算法"邻居权重表"（一格 0.34、两格 0.116、三格归零）。键保留仅为兼容旧配置，生产路径走闭式解弹性带（见 `geometry.dock.magnify_*`）；`ISLEDESK_DOCK_MAGNIFY=legacy` 才会用到它 |
 | `motion.step_hz` | 240 | Hz | 帧步长频率 |
 | `motion.frame.budget_ms` | 16.6 | ms | 帧预算兜底 |
 

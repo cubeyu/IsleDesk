@@ -129,6 +129,9 @@ struct Dock {
     /// 真机冒烟脚本要靠它断言放大效果——物理鼠标随时会被用户挪走，
     /// 用真实指针做断言既不稳也没法在无人值守时跑。
     force_hover: Option<usize>,
+    /// QA 钩子：`ISLEDESK_DOCK_MAGNIFY=legacy` 走旧算法（权重表），
+    /// 只用来出 A/B 像素对照；生产默认是闭式解弹性带。
+    magnify_legacy: bool,
     /// 固定步长累加器（毫秒）：攒够了才推进弹簧
     accum_ms: f32,
     /// 全屏避让的采样计数
@@ -254,6 +257,14 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|i| *i < item_count),
+        magnify_legacy: matches!(
+            std::env::var("ISLEDESK_DOCK_MAGNIFY")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "legacy" | "old" | "weight"
+        ),
         accum_ms: 0.0,
         fs_tick: 0,
         fs_hidden: false,
@@ -1671,8 +1682,20 @@ fn advance(d: &mut Dock) {
     } else {
         0.0
     };
-    let hover = d.hover_index.map(|i| Hover::new(i, eased));
-    let next = Layout::compute(d.items.len(), &d.metrics, hover);
+    let hover = d.hover_index.map(|i| {
+        // 指针在窗口内就把真实横坐标喂进弹性带：拉伸中心跟着光标走，
+        // 而不是钉在那格的静止中心（用户要的"邻居跟着动"就靠这个）。
+        if d.force_hover.is_some() || !inside {
+            Hover::new(i, eased)
+        } else {
+            Hover::at(i, eased, f64::from(lx))
+        }
+    });
+    let next = if d.magnify_legacy {
+        Layout::compute_legacy(d.items.len(), &d.metrics, hover)
+    } else {
+        Layout::compute(d.items.len(), &d.metrics, hover)
+    };
     if next != d.layout {
         d.layout = next;
         dirty = true;
