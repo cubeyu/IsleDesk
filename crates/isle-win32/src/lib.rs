@@ -14,6 +14,7 @@ pub mod autostart;
 pub mod clock;
 pub mod error;
 pub mod hotkey;
+pub mod iconcache;
 pub mod instance;
 pub mod registry;
 pub mod surface;

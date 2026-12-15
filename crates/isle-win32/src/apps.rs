@@ -30,6 +30,11 @@ use crate::RawHandle;
 /// 图标提取的首选边长（先拿 256px 再缩放，避免放大糊）。
 const ICON_SOURCE_PX: i32 = 256;
 
+/// `extract_icon_at` 请求的边长下限。
+const ICON_MIN_PX: i32 = 16;
+/// `extract_icon_at` 请求的边长上限（超出按 256 取）。
+const ICON_MAX_PX: i32 = 256;
+
 /// 声明进程按 Per-Monitor V2 感知 DPI。
 ///
 /// 不声明的话，在 125% / 150% 缩放下系统会把整张分层窗口位图拉伸，
@@ -115,6 +120,8 @@ pub fn capture_screen(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u32>> {
 }
 
 /// 从可执行文件 / DLL 提取图标；失败返回 `None`。
+///
+/// 旧入口：固定取 256px，缩放交给上层。别的调用点还在用，保留不删。
 pub fn extract_icon(path: &str) -> Option<RawHandle> {
     let w = wide(path);
     let mut icon: HICON = std::ptr::null_mut();
@@ -133,7 +140,28 @@ pub fn extract_icon(path: &str) -> Option<RawHandle> {
     if count > 0 && !icon.is_null() {
         return Some(icon as isize);
     }
+    extract_fallback(&w)
+}
 
+/// 按目标边长提取图标（供图标缓存流水线按目标像素取图）。
+///
+/// 请求尺寸先夹到 16..=256；`PrivateExtractIconsW` 失败时依次回退
+/// `ExtractIconExW` / `SHGetFileInfoW`。返回的句柄由调用方负责 [`destroy_icon`]。
+pub fn extract_icon_at(path: &str, px: i32) -> Option<RawHandle> {
+    let px = px.clamp(ICON_MIN_PX, ICON_MAX_PX);
+    let w = wide(path);
+    let mut icon: HICON = std::ptr::null_mut();
+    let count = unsafe {
+        PrivateExtractIconsW(w.as_ptr(), 0, px, px, &mut icon, std::ptr::null_mut(), 1, 0)
+    };
+    if count > 0 && !icon.is_null() {
+        return Some(icon as isize);
+    }
+    extract_fallback(&w)
+}
+
+/// `PrivateExtractIconsW` 失败后的两条回退路径（常规大图标 / Shell 类型图标）。
+fn extract_fallback(w: &[u16]) -> Option<RawHandle> {
     // 回退 1：常规大图标
     let mut large: HICON = std::ptr::null_mut();
     let count = unsafe { ExtractIconExW(w.as_ptr(), 0, &mut large, std::ptr::null_mut(), 1) };
