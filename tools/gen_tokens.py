@@ -76,6 +76,7 @@ pub const MAT_{name}{suffix}: Material = Material {{
 
 def generate(t: dict) -> str:
     g, p, mo, lu = t["geometry"], t["palette"], t["motion"], t["luminance"]
+    op = t["opacity"]
     out: list[str] = []
     out.append(
         """// 由 tools/gen_tokens.py 从 design/tokens.json 生成。DO NOT EDIT。
@@ -191,6 +192,8 @@ pub mod size {{
     pub const DOCK_EDGE_MARGIN: i32 = {d['edge_margin']};
     pub const DOCK_RADIUS: i32 = {d['radius']};
     pub const DOCK_SHADOW_MARGIN: i32 = {d['shadow_margin']};
+    pub const DOCK_DOT_GAP: i32 = {d['dot_gap']};
+    pub const DOCK_HOT_ZONE: i32 = {d['hot_zone']};
 
     pub const BAR_HEIGHT: i32 = {b['height']};
     pub const BAR_PAD_X: i32 = {b['pad_x']};
@@ -244,6 +247,14 @@ pub mod motion {{
     pub const CARD_IN_MS: i32 = {mo['card_in_ms']};
     pub const CARD_OUT_MS: i32 = {mo['card_out_ms']};
 
+    /// 自动隐藏：延迟多久收、轮询间隔、边缘热区（像素）
+    pub const AUTO_HIDE_DELAY_MS: i64 = {mo['auto_hide_delay_ms']};
+    pub const AUTO_HIDE_POLL_MS: u32 = {mo['auto_hide_poll_ms']};
+    /// 鱼眼放大时邻居被带动的权重
+    pub const NEIGHBOR_WEIGHT: f64 = {mo['neighbor_weight']:.2f};
+    /// 固定步长推进频率（Hz）：高刷屏上也是这个粒度
+    pub const STEP_HZ: f32 = {float(mo['step_hz']):.1f};
+
     /// 弹簧定标值（v0.0.2 实测：180 ms 到 99%、峰值超调 ~1.5%、350 ms 静止）
     pub const SPRING_OMEGA: f32 = {sp['omega']};
     pub const SPRING_ZETA: f32 = {sp['zeta']};
@@ -253,6 +264,23 @@ pub mod motion {{
     /// 每帧预算 16.6 ms；dt 最多按 3 个帧周期截断（掉帧不补帧）
     pub const FRAME_BUDGET_MS: f32 = {mo['frame']['budget_ms']};
     pub const DT_CLAMP_FRAMES: i32 = {mo['frame']['dt_clamp_frames']};
+}}
+
+// ---- 透明度与比例（不随主题变，但也不许写死在绘制代码里）----
+pub mod opacity {{
+    /// 指示点：静止 / 悬停
+    pub const INDICATOR_IDLE: f32 = {op['indicator_idle']:.3f};
+    pub const INDICATOR_HOVER: f32 = {op['indicator_hover']:.3f};
+    /// 悬停格背板
+    pub const HOVER_PILL: f32 = {op['hover_pill']:.3f};
+    /// 顶部高光带的厚度占面板高度的比例
+    pub const SHEEN_BAND_RATIO: f32 = {op['sheen_band_ratio']:.3f};
+    /// 自动隐藏收起后的窄条厚度（DIP）
+    pub const COLLAPSED_SLIVER_DIP: f32 = {float(op['collapsed_sliver_dip']):.1f};
+    /// 玻璃底色模糊半径（DIP，乘 DPI 后才是像素）
+    pub const BACKDROP_BLUR_DIP: f32 = {float(op['backdrop_blur_dip']):.1f};
+    /// 悬停背板圆角占格宽的比例
+    pub const ICON_PILL_RATIO: f32 = {op['icon_pill_ratio']:.3f};
 }}
 
 // ---- 外观总线：太阳高度角 -> luminance 0..1 -> 主题 ----

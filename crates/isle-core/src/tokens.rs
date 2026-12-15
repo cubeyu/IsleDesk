@@ -105,6 +105,8 @@ pub mod size {
     pub const DOCK_EDGE_MARGIN: i32 = 16;
     pub const DOCK_RADIUS: i32 = 16;
     pub const DOCK_SHADOW_MARGIN: i32 = 12;
+    pub const DOCK_DOT_GAP: i32 = 3;
+    pub const DOCK_HOT_ZONE: i32 = 4;
 
     pub const BAR_HEIGHT: i32 = 36;
     pub const BAR_PAD_X: i32 = 12;
@@ -371,6 +373,14 @@ pub mod motion {
     pub const CARD_IN_MS: i32 = 260;
     pub const CARD_OUT_MS: i32 = 180;
 
+    /// 自动隐藏：延迟多久收、轮询间隔、边缘热区（像素）
+    pub const AUTO_HIDE_DELAY_MS: i64 = 320;
+    pub const AUTO_HIDE_POLL_MS: u32 = 120;
+    /// 鱼眼放大时邻居被带动的权重
+    pub const NEIGHBOR_WEIGHT: f64 = 0.15;
+    /// 固定步长推进频率（Hz）：高刷屏上也是这个粒度
+    pub const STEP_HZ: f32 = 240.0;
+
     /// 弹簧定标值（v0.0.2 实测：180 ms 到 99%、峰值超调 ~1.5%、350 ms 静止）
     pub const SPRING_OMEGA: f32 = 22.0;
     pub const SPRING_ZETA: f32 = 0.8;
@@ -380,6 +390,23 @@ pub mod motion {
     /// 每帧预算 16.6 ms；dt 最多按 3 个帧周期截断（掉帧不补帧）
     pub const FRAME_BUDGET_MS: f32 = 16.6;
     pub const DT_CLAMP_FRAMES: i32 = 3;
+}
+
+// ---- 透明度与比例（不随主题变，但也不许写死在绘制代码里）----
+pub mod opacity {
+    /// 指示点：静止 / 悬停
+    pub const INDICATOR_IDLE: f32 = 0.700;
+    pub const INDICATOR_HOVER: f32 = 1.000;
+    /// 悬停格背板
+    pub const HOVER_PILL: f32 = 0.100;
+    /// 顶部高光带的厚度占面板高度的比例
+    pub const SHEEN_BAND_RATIO: f32 = 0.340;
+    /// 自动隐藏收起后的窄条厚度（DIP）
+    pub const COLLAPSED_SLIVER_DIP: f32 = 6.0;
+    /// 玻璃底色模糊半径（DIP，乘 DPI 后才是像素）
+    pub const BACKDROP_BLUR_DIP: f32 = 12.0;
+    /// 悬停背板圆角占格宽的比例
+    pub const ICON_PILL_RATIO: f32 = 0.200;
 }
 
 // ---- 外观总线：太阳高度角 -> luminance 0..1 -> 主题 ----
