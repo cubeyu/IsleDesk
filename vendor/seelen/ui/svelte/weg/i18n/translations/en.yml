@@ -1,0 +1,52 @@
+app_menu:
+  close: Close
+  close_multiple: Close All
+  copy_handles: Copy Handles
+  edit_app_icon: Edit App Icon
+  jump_list_frequent: Frequent
+  jump_list_pin: Pin to this list
+  jump_list_pinned: Pinned
+  jump_list_recent: Recent
+  jump_list_remove: Remove from this list
+  jump_list_tasks: Tasks
+  jump_list_unpin: Unpin from this list
+  kill: Kill Process
+  kill_multiple: Kill All Processes
+  open_file_location: Open File Location
+  pin: Pin
+  pin_to_center: Pin to Center
+  pin_to_left: Pin to Left
+  pin_to_right: Pin to Right
+  run_as: Run as Administrator
+  unpin: Unpin
+context_menu:
+  edit_icon: Edit Icon
+  remove_module: Remove Module
+  remove_separator: Remove Separator
+  reorder_disable: Lock taskbar
+  reorder_enable: Unlock taskbar
+media:
+  open_controls: Open media controls
+  previous: Previous track
+  play: Play
+  pause: Pause
+  next: Next track
+  label: Media Player
+  not_playing: Nothing is playing
+show_desktop:
+  label: Show Desktop
+start:
+  label: Start Menu
+taskbar_menu:
+  add_file: Pin Custom File
+  add_separator: Add Separator
+  media: Media Player
+  modules: Modules
+  settings: Settings
+  task_manager: Task Manager
+trash_bin:
+  empty_bin: Empty Recycle Bin
+  item_count: '{{0}} items'
+  label: Recycle Bin
+weg:
+  empty: No items to show

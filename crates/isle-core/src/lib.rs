@@ -13,7 +13,9 @@ pub mod hotkey;
 pub mod input;
 pub mod island;
 pub mod paths;
+pub mod paint;
 pub mod preview;
+pub mod stage;
 pub mod surface;
 /// 任务栏接管账本与守护心跳（纯逻辑，无 Win32）。
 pub mod takeover;

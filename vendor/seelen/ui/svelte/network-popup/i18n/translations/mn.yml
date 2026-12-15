@@ -1,0 +1,31 @@
+adapter:
+  connected: Холбогдсон
+  copy_ip: IP хаягийг хуулах
+  no_internet: Интернет байхгүй
+  show_all: Бүх адаптеруудыг харуулах
+  show_less: Бага харуулах
+  title: Сүлжээний адаптерууд
+  virtual: Виртуал
+available: Боломжтой сүлжээнүүд
+connect: Холбох
+connected: '-д холбогдсон'
+connecting: Холбож байна...
+disconnect: Салгах
+forget: Мартах
+hidden: Далд сүлжээ
+hotspot:
+  band: Хамтлаг
+  'off': Унтраах
+  'on': Асаалттай
+  open_network: Нээлттэй сүлжээ
+  password: Нууц үг
+  settings: Илүү халуун цэгийн тохиргоо
+  ssid: Сүлжээний нэр
+  title: Халуун цэг
+more: Нэмэлт сүлжээний тохиргоо
+no_adapter: Wi-Fi адаптер олдсонгүй
+not_found: Wi-Fi сүлжээ олдсонгүй
+password: Нууц үг
+saved: Хадгалсан сүлжээнүүд
+scanning: Сүлжээг хайж байна
+secured: Шифрлэгдсэн сүлжээ

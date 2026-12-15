@@ -1,0 +1,31 @@
+adapter:
+  connected: සම්බන්ධයි
+  copy_ip: IP ලිපිනය පිටපත් කරන්න
+  no_internet: අන්තර්ජාලය නැත
+  show_all: සියලුම ඇඩප්ටර පෙන්වන්න
+  show_less: අඩුවෙන් පෙන්වන්න
+  title: ජාල ඇඩැප්ටර
+  virtual: අතථ්‍ය
+available: පවතින ජාල
+connect: සම්බන්ධ කරන්න
+connected: වෙත සම්බන්ධ කර ඇත
+connecting: සම්බන්ධ වෙමින්...
+disconnect: විසන්ධි කරන්න
+forget: අමතක කරන්න
+hidden: සැඟවුණු ජාලය
+hotspot:
+  band: සංගීත කණ්ඩායම
+  'off': අක්රියයි
+  'on': ක්‍රියාත්මකයි
+  open_network: ජාලය විවෘත කරන්න
+  password: මුරපදය
+  settings: තවත් හොට්ස්පොට් සැකසුම්
+  ssid: ජාලයේ නම
+  title: හොට්ස්පොට්
+more: තවත් ජාල සැකසුම්
+no_adapter: Wi-Fi ඇඩැප්ටරයක් ​​හමු නොවීය
+not_found: Wi-Fi ජාල කිසිවක් හමු නොවීය
+password: මුරපදය
+saved: සුරැකි ජාල
+scanning: ජාල සඳහා ස්කෑන් කිරීම
+secured: සංකේතාත්මක ජාලය

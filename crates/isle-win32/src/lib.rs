@@ -23,6 +23,7 @@ pub mod instance;
 pub mod registry;
 pub mod surface;
 pub mod taskbar;
+pub mod text;
 pub mod thumbnail;
 pub mod vblank;
 pub mod wallpaper;

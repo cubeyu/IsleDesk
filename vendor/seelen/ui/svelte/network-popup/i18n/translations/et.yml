@@ -1,0 +1,31 @@
+adapter:
+  connected: Ühendatud
+  copy_ip: Kopeerige IP-aadress
+  no_internet: Internetti pole
+  show_all: Kuva kõik adapterid
+  show_less: Näita vähem
+  title: Võrguadapterid
+  virtual: Virtuaalne
+available: Saadaolevad võrgud
+connect: Ühendage
+connected: 'Ühendatud:'
+connecting: Ühendamine...
+disconnect: Katkesta ühendus
+forget: Unusta
+hidden: Varjatud võrk
+hotspot:
+  band: Bänd
+  'off': Väljas
+  'on': Sees
+  open_network: Avatud võrk
+  password: Parool
+  settings: Rohkem leviala seadeid
+  ssid: Võrgu nimi
+  title: Hotspot
+more: Rohkem võrgusätteid
+no_adapter: Wi-Fi-adapterit ei leitud
+not_found: WiFi-võrke ei leitud
+password: Parool
+saved: Salvestatud võrgud
+scanning: Võrkude otsimine
+secured: Krüpteeritud võrk

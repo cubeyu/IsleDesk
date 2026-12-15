@@ -1,0 +1,31 @@
+adapter:
+  connected: ເຊື່ອມຕໍ່
+  copy_ip: ສຳເນົາທີ່ຢູ່ IP
+  no_internet: ບໍ່ມີອິນເຕີເນັດ
+  show_all: ສະແດງອະແດັບເຕີທັງໝົດ
+  show_less: ສະແດງໜ້ອຍລົງ
+  title: ອະແດບເຕີເຄືອຂ່າຍ
+  virtual: Virtual
+available: ເຄືອຂ່າຍທີ່ມີຢູ່
+connect: ເຊື່ອມຕໍ່
+connected: ເຊື່ອມຕໍ່ກັບ
+connecting: ກຳລັງເຊື່ອມຕໍ່...
+disconnect: ຕັດການເຊື່ອມຕໍ່
+forget: ລືມ
+hidden: ເຄືອຂ່າຍທີ່ເຊື່ອງໄວ້
+hotspot:
+  band: ແຖບ
+  'off': ປິດ
+  'on': ສຸດ
+  open_network: ເປີດເຄືອຂ່າຍ
+  password: ລະຫັດຜ່ານ
+  settings: ການຕັ້ງຄ່າ Hotspot ເພີ່ມເຕີມ
+  ssid: ຊື່ເຄືອຂ່າຍ
+  title: ຮັອດສະປອດ
+more: ການຕັ້ງຄ່າເຄືອຂ່າຍເພີ່ມເຕີມ
+no_adapter: ບໍ່ພົບອະແດັບເຕີ Wi-Fi
+not_found: ບໍ່ພົບເຄືອຂ່າຍ Wi-Fi
+password: ລະຫັດຜ່ານ
+saved: ເຄືອຂ່າຍທີ່ບັນທຶກໄວ້
+scanning: ກຳລັງສະແກນຫາເຄືອຂ່າຍ
+secured: ເຄືອຂ່າຍເຂົ້າລະຫັດ

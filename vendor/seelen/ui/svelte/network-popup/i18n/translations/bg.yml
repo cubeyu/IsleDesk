@@ -1,0 +1,31 @@
+adapter:
+  connected: Свързан
+  copy_ip: Копиране на IP адрес
+  no_internet: Няма интернет
+  show_all: Покажи всички адаптери
+  show_less: Покажи по-малко
+  title: Мрежови адаптери
+  virtual: Виртуален
+available: Налични мрежи
+connect: Свържете се
+connected: Свързан с
+connecting: Свързване...
+disconnect: Прекъснете връзката
+forget: Забравете
+hidden: Скрита мрежа
+hotspot:
+  band: Група
+  'off': Изкл
+  'on': включено
+  open_network: Отворена мрежа
+  password: Парола
+  settings: Още настройки на Hotspot
+  ssid: Име на мрежата
+  title: Гореща точка
+more: Още мрежови настройки
+no_adapter: Не е намерен Wi-Fi адаптер
+not_found: Няма намерени Wi-Fi мрежи
+password: Парола
+saved: Запазени мрежи
+scanning: Сканиране за мрежи
+secured: Криптирана мрежа

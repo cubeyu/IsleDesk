@@ -1,0 +1,31 @@
+adapter:
+  connected: Qoşuldu
+  copy_ip: IP ünvanını kopyalayın
+  no_internet: İnternet yoxdur
+  show_all: Bütün adapterləri göstərin
+  show_less: Daha az göstər
+  title: Şəbəkə adapterləri
+  virtual: Virtual
+available: Mövcud şəbəkələr
+connect: Qoşun
+connected: qoşuldu
+connecting: Qoşulur...
+disconnect: Bağlantını kəsin
+forget: Unut
+hidden: Gizli şəbəkə
+hotspot:
+  band: Band
+  'off': Söndür
+  'on': Aktiv
+  open_network: Açıq şəbəkə
+  password: parol
+  settings: Daha çox Hotspot Parametrləri
+  ssid: Şəbəkə adı
+  title: Qaynar nöqtə
+more: Daha çox Şəbəkə Parametrləri
+no_adapter: Wi-Fi adapteri tapılmadı
+not_found: Heç bir Wi-Fi şəbəkəsi tapılmadı
+password: parol
+saved: Saxlanan şəbəkələr
+scanning: Şəbəkələrin skan edilməsi
+secured: Şifrələnmiş şəbəkə

@@ -1,0 +1,31 @@
+adapter:
+  connected: متصل شد
+  copy_ip: آدرس IP را کپی کنید
+  no_internet: اینترنت نداره
+  show_all: نمایش همه آداپتورها
+  show_less: کمتر نشان دادن
+  title: آداپتورهای شبکه
+  virtual: مجازی
+available: شبکه های موجود
+connect: اتصال
+connected: متصل به
+connecting: در حال اتصال...
+disconnect: قطع کن
+forget: فراموش کن
+hidden: شبکه پنهان
+hotspot:
+  band: باند
+  'off': خاموش
+  'on': روشن
+  open_network: شبکه را باز کنید
+  password: رمز عبور
+  settings: تنظیمات Hotspot بیشتر
+  ssid: نام شبکه
+  title: هات اسپات
+more: تنظیمات شبکه بیشتر
+no_adapter: هیچ آداپتور Wi-Fi پیدا نشد
+not_found: هیچ شبکه Wi-Fi یافت نشد
+password: رمز عبور
+saved: شبکه های ذخیره شده
+scanning: اسکن شبکه ها
+secured: شبکه رمزگذاری شده

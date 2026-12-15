@@ -104,6 +104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "isled-shell"
+version = "0.0.4"
+dependencies = [
+ "isle-core",
+ "isle-win32",
+ "windows-sys",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
