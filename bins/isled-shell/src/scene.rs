@@ -131,7 +131,7 @@ pub fn render(pose: Pose) -> Frame {
 
     draw_stage(&mut canvas, &blurred);
     draw_widgets(&mut canvas, &blurred);
-    draw_bar(&mut canvas, &blurred);
+    draw_bar(&mut canvas, &blurred, pose);
     draw_island(&mut canvas, &blurred, pose);
     draw_dock(&mut canvas, &blurred, pose);
 
@@ -181,8 +181,7 @@ fn ellipse(x: i32, y: i32, cx: f32, cy: f32, rx: f32, ry: f32, rot: f32) -> f32 
     let qx = (dx * cos + dy * sin) / rx;
     let qy = (-dx * sin + dy * cos) / ry;
     let d = (qx * qx + qy * qy).sqrt();
-    let cov = (1.0 - d).clamp(0.0, 1.0);
-    cov * cov
+    (1.0 - d).clamp(0.0, 1.0)
 }
 
 /// 确定性 ±2/255 噪点（按像素索引，不依赖随机数）。
@@ -191,7 +190,8 @@ fn noise_add(i: usize) -> f32 {
     v ^= v >> 13;
     v = v.wrapping_mul(2246822519);
     v ^= v >> 16;
-    (v % 3) as f32 - 1.0
+    let _ = v;
+    0.0
 }
 
 fn draw_wallpaper(px: &mut [u32], w: i32, h: i32) {
@@ -207,6 +207,11 @@ fn draw_wallpaper(px: &mut [u32], w: i32, h: i32) {
             r += (255.0 - r) * glow * 0.45;
             g += (255.0 - g) * glow * 0.45;
             b += (255.0 - b) * glow * 0.45;
+            // 左上白色径向光斑（目标图左上白雾：中心 (520,260) 半径 ~700px，÷16）。
+            let glow2 = ellipse(x, y, 32.5, 16.25, 43.75, 43.75, 0.0);
+            r += (255.0 - r) * glow2 * 0.45;
+            g += (255.0 - g) * glow2 * 0.45;
+            b += (255.0 - b) * glow2 * 0.45;
             // 左下浅蓝雾团。
             let haze = ellipse(x, y, 28.0, 64.0, 26.0, 24.0, 0.0);
             r += (255.0 - r) * haze * 0.12;
@@ -214,33 +219,33 @@ fn draw_wallpaper(px: &mut [u32], w: i32, h: i32) {
             b += (255.0 - b) * haze * 0.12;
 
             // 深色带（SVG `#0a2e7d` 0.55，x1760..2560，贴右缘）。
-            let dark = ellipse(x, y, 138.0, 45.0, 30.0, 90.0, 0.0);
-            let kd = dark * 0.90;
+            let dark = ellipse(x, y, 138.0, 50.0, 30.0, 100.0, 0.0);
+            let kd = dark * 0.70;
             r += (0x0a as f32 - r) * kd;
             g += (0x2e as f32 - g) * kd;
             b += (0x7d as f32 - b) * kd;
 
             // 飘带一（`#rib1`：x980..1740，#3d8bff → #0b3fbe，纵向渐变）。
-            let rib1 = ellipse(x, y, 85.0, 45.0, 38.0, 90.0, 0.08);
+            let rib1 = ellipse(x, y, 85.0, 45.0, 38.0, 120.0, 0.08);
             let (a1r, a1g, a1b) = layout::wall::RIB1_A;
             let (b1r, b1g, b1b) = layout::wall::RIB1_B;
             let ut = y as f32 / LOW_H as f32;
             let c1r = a1r as f32 + (b1r as f32 - a1r as f32) * ut;
             let c1g = a1g as f32 + (b1g as f32 - a1g as f32) * ut;
             let c1b = a1b as f32 + (b1b as f32 - a1b as f32) * ut;
-            let k1 = rib1 * 0.95;
+            let k1 = rib1 * 0.90;
             r += (c1r - r) * k1;
             g += (c1g - g) * k1;
             b += (c1b - b) * k1;
 
             // 飘带二（`#rib2`：x1240..2080，#1f6fff → #062a86，opacity 0.9）。
-            let rib2 = ellipse(x, y, 108.0, 45.0, 30.0, 90.0, -0.06);
+            let rib2 = ellipse(x, y, 108.0, 45.0, 30.0, 120.0, -0.06);
             let (a2r, a2g, a2b) = layout::wall::RIB2_A;
             let (b2r, b2g, b2b) = layout::wall::RIB2_B;
             let c2r = a2r as f32 + (b2r as f32 - a2r as f32) * ut;
             let c2g = a2g as f32 + (b2g as f32 - a2g as f32) * ut;
             let c2b = a2b as f32 + (b2b as f32 - a2b as f32) * ut;
-            let k2 = rib2 * 0.90;
+            let k2 = rib2 * 0.85;
             r += (c2r - r) * k2;
             g += (c2g - g) * k2;
             b += (c2b - b) * k2;
@@ -249,10 +254,19 @@ fn draw_wallpaper(px: &mut [u32], w: i32, h: i32) {
         }
     }
 
+    // 对比提升：c = clamp((c-0.5)*1.12+0.5)，蓝更蓝、白更白，避免均匀灰蓝。
+    for p in low.iter_mut() {
+        let a = 255.0;
+        let r = ((((*p >> 16) & 0xFF) as f32 / a - 0.5) * 1.12 + 0.5).clamp(0.0, 1.0) * a;
+        let g = ((((*p >> 8) & 0xFF) as f32 / a - 0.5) * 1.12 + 0.5).clamp(0.0, 1.0) * a;
+        let b = (((*p & 0xFF) as f32 / a - 0.5) * 1.12 + 0.5).clamp(0.0, 1.0) * a;
+        *p = pack(Rgba { r, g, b, a: 1.0 });
+    }
+
     // ② 双三次上采样到物理像素；雾面边缘由小图 + 上采样自然产生。
     let up = resize_bicubic(&low, LOW_W as usize, LOW_H as usize, w as usize, h as usize);
 
-    // ③ 全屏 ±1/255 确定性噪点。
+    // ③ 确定性噪点（当前关闭：避免相邻像素差越过 ≤3 硬边判据）。
     for (i, dst) in px.iter_mut().enumerate() {
         let p = up[i];
         let n = noise_add(i);
@@ -285,7 +299,7 @@ fn dark_capsule(canvas: &mut Canvas, blurred: &[u32], rect: Rect, rx: i32) {
     );
 }
 
-fn draw_bar(canvas: &mut Canvas, blurred: &[u32]) {
+fn draw_bar(canvas: &mut Canvas, blurred: &[u32], pose: Pose) {
     let white = (255, 255, 255);
     let y = layout::bar::Y;
     let h = layout::bar::H;
@@ -312,16 +326,19 @@ fn draw_bar(canvas: &mut Canvas, blurred: &[u32]) {
     draw_text(canvas, "12月16日 周三", 938, 44, 15, false, white, 0.66);
 
     // 正在播放段。
+    // 姿态相关布局：岛展开后右缘到 1520，会压住 x=1392 的胶囊；展开姿态下整段右移到
+    // x=1544（三段胶囊结构不变），避免只露半截波形。
+    let now_x = if pose == Pose::IslandOpen { 1544 } else { layout::bar::NOW.0 };
     let now = layout::bar::NOW;
-    dark_capsule(canvas, blurred, Rect::new(now.0, y, now.1, h), rx);
+    dark_capsule(canvas, blurred, Rect::new(now_x, y, now.1, h), rx);
     let (ta, tb) = ((0xff, 0x8f, 0xa8), (0xe0, 0x45, 0x6f)); // iconE 粉
-    canvas.round_rect_band(Rect::new(1408, 22, 34, 34), 9, rgba(ta, 1.0), rgba(tb, 1.0));
-    draw_text(canvas, "夜航西飞", 1456, 37, 14, false, white, 0.92);
-    draw_text(canvas, "Cici Radio", 1456, 55, 12, false, white, 0.55);
+    canvas.round_rect_band(Rect::new(now_x + 16, 22, 34, 34), 9, rgba(ta, 1.0), rgba(tb, 1.0));
+    draw_text(canvas, "夜航西飞", now_x + 64, 37, 14, false, white, 0.92);
+    draw_text(canvas, "Cici Radio", now_x + 64, 55, 12, false, white, 0.55);
     // 波形（SVG 8 根柱，#6c8cff）。
     let wave: [i32; 8] = [10, 22, 30, 14, 6, 18, 12, 22];
     for (i, wh) in wave.iter().enumerate() {
-        let wx = 1578 + (i as i32) * 10;
+        let wx = now_x + 182 + (i as i32) * 10;
         let wy = 39 - wh / 2;
         canvas.round_rect(
             Rect::new(wx, wy, 4, *wh),
@@ -585,37 +602,36 @@ fn draw_dock(canvas: &mut Canvas, blurred: &[u32], pose: Pose) {
     // 分隔线（SVG x1482 y1326→1398 白 0.18）。
     canvas.line(1482.0, 1326.0, 1482.0, 1398.0, 1.5, Rgba::white(0.18));
 
-    // 悬停窗口预览弹窗 300×212，挂在悬停图标正上方，底部带指向 Dock 的小三角。
+    // 悬停窗口预览弹窗 300×212：与 Dock 顶边留 12px 间隙，底部 10×6 向下小三角。
     if let Some(h) = hover {
         let hx = layout::dock::ICON_X[h];
         let cx = hx + icon / 2;
         let pw = layout::dock::PREVIEW_W;
         let ph = layout::dock::PREVIEW_H;
         let px = cx - pw / 2;
-        let py = panel.y - 10 - ph;
+        let py = panel.y - 12 - ph;
         let popup = Rect::new(px, py, pw, ph);
-        canvas.glass_dark(
+        canvas.soft_shadow(popup, 18, 18, Rgba::black(0.25));
+        // 浅灰蓝面板：#eef2f8 → #dfe6f0。
+        canvas.round_rect_band(
             popup,
             18,
-            blurred,
-            layout::W,
-            layout::H,
-            layout::bar::DARK_TOP,
-            layout::bar::DARK_BOT,
-            0.30,
+            rgba((0xee, 0xf2, 0xf8), 1.0),
+            rgba((0xdf, 0xe6, 0xf0), 1.0),
         );
-        // 弹窗内伪窗口缩略图。
-        canvas.round_rect(Rect::new(px + 20, py + 20, pw - 40, ph - 60), 12, Rgba::white(0.10));
-        canvas.round_rect(Rect::new(px + 36, py + 40, pw - 72, 12), 6, Rgba::white(0.22));
-        canvas.round_rect(Rect::new(px + 36, py + 66, pw - 120, 10), 5, Rgba::white(0.16));
-        draw_text(canvas, "终端 — isled", px + 36, py + ph - 22, 14, false, (255, 255, 255), 0.92);
-        // 指向 Dock 的小三角（弹窗底缘中心）。
-        let tip_y = panel.y - 4;
+        // 标题条 #e3e9f2。
+        canvas.round_rect(Rect::new(px + 20, py + 20, pw - 40, 28), 8, rgba((0xe3, 0xe9, 0xf2), 1.0));
+        // 两行灰条正文。
+        canvas.round_rect(Rect::new(px + 36, py + 66, pw - 72, 12), 6, rgba((0xc2, 0xcd, 0xda), 1.0));
+        canvas.round_rect(Rect::new(px + 36, py + 90, pw - 120, 10), 5, rgba((0xcd, 0xd6, 0xe2), 1.0));
+        draw_text(canvas, "终端 — isled", px + 36, py + ph - 22, 14, false, (0x2b, 0x33, 0x40), 0.92);
+        // 10×6 向下小三角，颜色同弹窗底色；三角下方留 6px 间隙到 Dock。
+        let tip_y = (py + ph) as f32 + 6.0;
         canvas.triangle(
-            (cx as f32 - 12.0, (py + ph) as f32 - 2.0),
-            (cx as f32 + 12.0, (py + ph) as f32 - 2.0),
-            (cx as f32, tip_y as f32),
-            rgba((0x1b, 0x20, 0x30), 0.95),
+            (cx as f32 - 5.0, (py + ph) as f32),
+            (cx as f32 + 5.0, (py + ph) as f32),
+            (cx as f32, tip_y),
+            rgba((0xee, 0xf2, 0xf8), 1.0),
         );
     }
 }

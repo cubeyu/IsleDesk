@@ -466,7 +466,6 @@ impl<'a> Canvas<'a> {
         let x0 = rect.x.max(0);
         let x1 = rect.right().min(self.w);
         let r = radius as f32;
-        let sheen_band = (rect.h as f32 * 0.45).ceil() as i32;
 
         for y in y0..y1 {
             for x in x0..x1 {
@@ -488,15 +487,24 @@ impl<'a> Canvas<'a> {
                 let pb = top.2 as f32 + (bot.2 as f32 - top.2 as f32) * t;
                 // 壁纸采样与深色面板按面板 alpha 混合。
                 let pa = top.3 + (bot.3 - top.3) * t;
-                let mr = br * (1.0 - pa) + pr * pa;
-                let mg = bg * (1.0 - pa) + pg * pa;
-                let mb = bb * (1.0 - pa) + pb * pa;
-                // 顶部 sheen：白 0.06 → 0（SVG `#sheen`，压低避免亮成第二层）。
-                let band = (y - rect.y).min(sheen_band) as f32 / sheen_band as f32;
-                let hl = 0.06 * (1.0 - band);
-                let mr = mr + (255.0 - mr) * hl;
-                let mg = mg + (255.0 - mg) * hl;
-                let mb = mb + (255.0 - mb) * hl;
+                let mut mr = br * (1.0 - pa) + pr * pa;
+                let mut mg = bg * (1.0 - pa) + pg * pa;
+                let mut mb = bb * (1.0 - pa) + pb * pa;
+                // 玻璃厚度：白色覆盖 顶 0.20 → 中 0.09 → 底 0.04，上亮下暗。
+                let wa = if t < 0.5 {
+                    0.20 + (0.09 - 0.20) * (t / 0.5)
+                } else {
+                    0.09 + (0.04 - 0.09) * ((t - 0.5) / 0.5)
+                };
+                mr += (255.0 - mr) * wa;
+                mg += (255.0 - mg) * wa;
+                mb += (255.0 - mb) * wa;
+                // 顶边 1px 内高光（白 0.40）。
+                if y == rect.y {
+                    mr += (255.0 - mr) * 0.40;
+                    mg += (255.0 - mg) * 0.40;
+                    mb += (255.0 - mb) * 0.40;
+                }
                 self.blend(
                     x,
                     y,
