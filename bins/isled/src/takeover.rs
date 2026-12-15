@@ -283,37 +283,63 @@ fn spawn_conceal_worker(
             return;
         }
 
-        // 前置 2：先移位 → 复核 → 被吸回才 hide。
-        let outcome = taskbar::conceal(hwnd, &snapshot);
-        if outcome.visible_after {
-            rollback(
-                kernel_hwnd,
-                hwnd,
-                &snapshot,
-                "任务栏藏匿失败（移位与隐藏均未生效），已完整回退",
+        // 前置 2：先移位 → 复核是否被 explorer 吸回；没吸回就不 hide。
+        let pulled_back = taskbar::shift_and_verify(hwnd, &snapshot);
+        if !pulled_back {
+            log(
+                "info",
+                "屏外移位站住，未走 SW_HIDE 兜底（任务栏仍在可视区外）",
             );
+            if let Ok(mut st) = state().lock() {
+                st.snapshot = Some(snapshot);
+            }
             return;
         }
 
-        // 前置 3：hide 之前账本已落盘；这里回写 hide 兜底字段并二次落盘。
-        let mut updated = ledger;
-        if outcome.hidden {
-            let pre_hide = RectI32 {
+        // 前置 3：任何 hide 之前，账本必须先落盘 `hidden: true` + 隐藏前矩形。
+        // 落盘失败就**拒绝 hide**——宁可完整回退，也不留一个"藏了但没记账"的状态。
+        let pre_hide = taskbar::current_rect(hwnd)
+            .map(|r| RectI32 {
+                x: r.left,
+                y: r.top,
+                w: r.right - r.left,
+                h: r.bottom - r.top,
+            })
+            .unwrap_or(RectI32 {
                 x: snapshot.rect.left,
                 y: snapshot.rect.top,
                 w: snapshot.rect.right - snapshot.rect.left,
                 h: snapshot.rect.bottom - snapshot.rect.top,
-            };
-            updated.mark_hidden(pre_hide);
-            log(
-                "info",
-                "屏外移位被 explorer 吸回，已回退 SW_HIDE 隐藏任务栏",
-            );
-        } else {
-            log("info", "屏外移位站住，未走 SW_HIDE 兜底");
-        }
+            });
+        let mut updated = ledger;
+        updated.mark_hidden(pre_hide);
         if let Err(e) = updated.atomic_save(&ledger_path()) {
-            log("warn", &format!("hide 标记回写账本失败：{e}"));
+            rollback(
+                kernel_hwnd,
+                hwnd,
+                &snapshot,
+                &format!("hide 前账本落盘失败（{e}），拒绝 SW_HIDE 兜底，已完整回退"),
+            );
+            return;
+        }
+        log(
+            "info",
+            &format!(
+                "账本已记为 hidden（隐藏前矩形 ({},{}) {}x{}），开始 SW_HIDE 兜底",
+                pre_hide.x, pre_hide.y, pre_hide.w, pre_hide.h
+            ),
+        );
+
+        // 最后一步：hide。仍可见说明连 hide 都没生效 → 完整回退。
+        let hidden = taskbar::hide(hwnd);
+        if taskbar::probe_visible_on_screen(hwnd) {
+            rollback(
+                kernel_hwnd,
+                hwnd,
+                &snapshot,
+                "任务栏 hide 后仍可见，藏匿失败，已完整回退",
+            );
+            return;
         }
         if let Ok(mut st) = state().lock() {
             st.snapshot = Some(snapshot);
@@ -321,8 +347,8 @@ fn spawn_conceal_worker(
         log(
             "info",
             &format!(
-                "任务栏处置完成：hwnd={}，移位={}，hide 兜底={}",
-                hwnd, outcome.shifted, outcome.hidden
+                "任务栏处置完成：hwnd={}，移位后被吸回，SW_HIDE 兜底={}",
+                hwnd, hidden
             ),
         );
     });
@@ -509,12 +535,47 @@ pub fn shutdown() {
 
 /// 按指定账本还原任务栏（守护 / 启动回退共用）。
 ///
-/// 句柄可能已随 explorer 重启失效：这里以当前找到的 `Shell_TrayWnd` 为准；
-/// 找不到窗口才回退账本句柄（多半也已失效，restore 内部不 panic）。
+/// 三种情形分开处理，**绝不拿旧句柄操作**：
+/// 1. 账本句柄与当前 `Shell_TrayWnd` 一致：直接按账本矩形还原；
+/// 2. 句柄已变（explorer 重启重建了任务栏）：旧条目作废 → 重新探针 →
+///    任务栏已可见且在原位就只清账本，不额外动窗口；否则按"当前窗口 + 账本矩形"还原；
+/// 3. 找不到窗口：只记日志，不 panic、不写注册表。
 fn restore_taskbar(ledger: &Ledger) {
-    let hwnd = taskbar::find().unwrap_or(ledger.taskbar_hwnd as isize);
+    let hwnd = match taskbar::find() {
+        Some(h) => h,
+        None => {
+            log(
+                "warn",
+                "还原时找不到 Shell_TrayWnd（explorer 未就绪？），账本保留待守护处理",
+            );
+            return;
+        }
+    };
+
+    let hwnd_changed = ledger.taskbar_hwnd != 0 && ledger.taskbar_hwnd as isize != hwnd;
+    let visible = taskbar::probe_visible_on_screen(hwnd);
+    match probe(Some(ledger), visible, !hwnd_changed) {
+        Probe::StaleLedger => {
+            // 任务栏已在屏上且句柄一致：只需清账本，不必再动窗口。
+            let _ = Ledger::clear(&ledger_path());
+            log("info", "任务栏已回到原位，账本作废并清除");
+            return;
+        }
+        Probe::NeedsRestore | Probe::NothingToDo => {}
+    }
+
+    if hwnd_changed {
+        log(
+            "info",
+            &format!(
+                "账本句柄 {} 已失效（explorer 重启换了 hwnd），旧条目作废，按当前 hwnd {} 与账本矩形还原",
+                ledger.taskbar_hwnd, hwnd
+            ),
+        );
+    }
+
     let snapshot = TaskbarSnapshot::new(
-        ledger.taskbar_hwnd as isize,
+        hwnd,
         RECT {
             left: ledger.original_rect.x,
             top: ledger.original_rect.y,
@@ -524,7 +585,17 @@ fn restore_taskbar(ledger: &Ledger) {
         ledger.original_ex_style,
         ledger.z_above as isize,
     );
-    taskbar::restore(hwnd, Some(&snapshot));
+    // restore 内部先 ShowWindow(SW_SHOW) 再 SetWindowPos：顺序反了会得到"可见但位置错"的任务栏。
+    if taskbar::restore(hwnd, Some(&snapshot)) {
+        log("info", "原生任务栏已按账本还原（先 SW_SHOW 再复位矩形）");
+    } else if taskbar::probe_visible_on_screen(hwnd) {
+        log("warn", "任务栏 SetWindowPos 返回 FALSE，但窗口已在屏上可见");
+    } else {
+        log(
+            "error",
+            "任务栏还原失败：SetWindowPos 返回 FALSE 且仍不可见",
+        );
+    }
 }
 
 /// 起心跳线程：每约 500 ms 把 unix_ms 写进 `isled.heartbeat`。

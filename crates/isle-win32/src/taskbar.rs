@@ -140,30 +140,25 @@ pub fn is_window_visible(hwnd: RawHandle) -> bool {
     unsafe { IsWindowVisible(hwnd as HWND) != 0 }
 }
 
-/// 藏匿结果：记录最终走的是哪条路径，便于账本回写与日志取证。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConcealOutcome {
-    /// 是否已尝试屏外移位。
-    pub shifted: bool,
-    /// 最终是否走了 `SW_HIDE` 兜底（false = 移位站住了；true = 被吸回后隐藏）。
-    pub hidden: bool,
-    /// 处置后任务栏是否仍在屏上可见（true = 藏匿失败，上层必须回退）。
-    pub visible_after: bool,
+/// 步骤 1 + 2：先屏外移位，再复核是否被 explorer 吸回。
+///
+/// 返回 `true` = 仍留在屏上（被吸回，**上层才允许考虑** `SW_HIDE`）；
+/// 返回 `false` = 移位站住了，上层**不要** hide（少一次隐藏少一分风险）。
+///
+/// 之所以把"移位 + 复核"和"hide"拆成两步：hide 之前账本必须先落盘
+/// （`hidden: true` + 隐藏前矩形），顺序钉死在上层接管序列里，这里不替它决定。
+pub fn shift_and_verify(hwnd: RawHandle, snap: &TaskbarSnapshot) -> bool {
+    shift_offscreen(hwnd, snap);
+    probe_visible_on_screen(hwnd)
 }
 
-/// 接管处置（顺序钉死，不许回潮）：
-/// 1. 先尝试屏外移位；
-/// 2. 复核（`probe_visible_on_screen`）是否被 explorer 吸回；
-/// 3. **只有被吸回**才回退 `SW_HIDE`——没吸回就不要 hide，少一次隐藏少一分风险。
-pub fn conceal(hwnd: RawHandle, snap: &TaskbarSnapshot) -> ConcealOutcome {
-    shift_offscreen(hwnd, snap);
-    let pulled_back = probe_visible_on_screen(hwnd);
-    let hidden = if pulled_back { hide(hwnd) } else { false };
-    let visible_after = probe_visible_on_screen(hwnd);
-    ConcealOutcome {
-        shifted: true,
-        hidden,
-        visible_after,
+/// 任务栏当前矩形（还原 / 账本 `pre_hide_rect` 取证用）；读不到返回 `None`。
+pub fn current_rect(hwnd: RawHandle) -> Option<RECT> {
+    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd as HWND, &mut rect) } == 0 {
+        None
+    } else {
+        Some(rect)
     }
 }
 
