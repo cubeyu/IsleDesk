@@ -35,13 +35,12 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, GetForegroundWindow, PostMessageW, RegisterClassW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, UnregisterClassW,
-    HTTRANSPARENT, HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetForegroundWindow, PostMessageW, RegisterClassW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, TrackPopupMenu, UnregisterClassW, HTTRANSPARENT, HWND_TOPMOST,
+    MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_HIDE,
+    SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 // `WM_MOUSELEAVE` 只在 Controls 里导出，不在 WindowsAndMessaging（踩过一次）。
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -1881,10 +1880,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // 而帧循环在静止时会停摆，于是"真鼠标不动、FORCE_HOVER 能动"。
             if let Some(mut guard) = dock_lock() {
                 if let Some(d) = guard.as_mut() {
-                    if let Some(ev) =
-                        d.input
-                            .handle(hwnd as isize, msg, wparam, lparam)
-                    {
+                    if let Some(ev) = d.input.handle(hwnd as isize, msg, wparam, lparam) {
                         apply_input_event(d, ev);
                     }
                 }

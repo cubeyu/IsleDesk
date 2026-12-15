@@ -1241,7 +1241,10 @@ lon = 114.0
     #[test]
     fn dock_icon_size_default_and_roundtrip() {
         let cfg = Config::default();
-        assert_eq!(cfg.dock.icon_size_dip, 40, "默认图标尺寸应是 tokens icon=40");
+        assert_eq!(
+            cfg.dock.icon_size_dip, 40,
+            "默认图标尺寸应是 tokens icon=40"
+        );
         let text = cfg.to_toml().unwrap();
         let (back, issues) = Config::parse(&text).unwrap();
         assert!(issues.is_empty(), "{issues:?}");

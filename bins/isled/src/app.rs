@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::Args;
 use crate::tray;
+use crate::Args;
 
 use isle_appearance::{Decision, Theme, ThemeScheduler};
 use isle_core::config::LoadedConfig;

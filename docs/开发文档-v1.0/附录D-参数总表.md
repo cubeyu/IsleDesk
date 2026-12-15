@@ -93,3 +93,83 @@
 | 共存姿势 | 我方路径：分层表面提交自有位图（含 shape_mask 与形变缓存），acrylic / blur 只用于窗口背后桌面内容的取样；位图内部的磨砂观感由我方 shader / 缓存负责，不指望 DWM 给位图做模糊 | 【公开语义推导】 | 待填 |
 
 > 复测要求：上表所有【公开语义推导】项，以及标「待复测」的星数 / 构建号，必须在目标 Windows 构建号上造分层窗口对照截图（套材质 / 不套材质各取中心像素），把构建号、日期、对照结果记进测试记录后，再把取值填回「我们的取值」列。
+
+## 设计底座 v0.1 落地值（本机实测，2026-12-15）
+
+> 取值分两类标注：「token」来自 `design/tokens.json`（生成物 `crates/isle-core/src/tokens.rs`，`gen_tokens.py --check` 复核）；「本机实测」来自本次运行日志与探针，采集口径见 §10.5。未在本机留存原始输出的实测项标「待复测」。
+
+### A. tokens 当前生效的 Dock 相关值（来源：token）
+
+**几何（`geometry.dock`，单位 DIP，96 DIP 为基准）**
+
+| 键 | 值 | 备注 |
+| --- | --- | --- |
+| `geometry.dock.thickness` | 64 | 面板厚度（底边吸附时为高度） |
+| `geometry.dock.icon` | 40 | 图标基础尺寸 |
+| `geometry.dock.icon_hover` | 60 | 图标悬停尺寸（1.5×） |
+| `geometry.dock.gap` | 10 | 图标间距 |
+| `geometry.dock.pad` | 8 | 面板内边距 |
+| `geometry.dock.indicator` | 8 | 指示点直径 |
+| `geometry.dock.edge_margin` | 16 | 面板与工作区边缘距离 |
+| `geometry.dock.radius` | 16 | 默认圆角（acrylic） |
+| `geometry.dock.shadow_margin` | 12 | 图层外扩给阴影 / 放大的余量 |
+| `geometry.dock.dot_gap` | 3 | 指示点与图标底边间隙 |
+| `geometry.dock.hot_zone` | 4 | 自动隐藏触发区高度 |
+
+**圆角按材质（`material.<kind>.radius`，单位 DIP）**
+
+| 材质 | 圆角 |
+| --- | --- |
+| acrylic | 16 |
+| liquid_glass | 18 |
+| neumorph | 20 |
+| pixel | 0 |
+
+**动效（`motion.*`）**
+
+| 键 | 值 | 单位 | 备注 |
+| --- | --- | --- | --- |
+| `motion.hover_ms` | 180 | ms | 悬停放大过渡 |
+| `motion.hide_ms` | 180 | ms | 收起过渡 |
+| `motion.spring.omega` | 22.0 | rad/s | 弹簧角频率 |
+| `motion.spring.zeta` | 0.80 | — | 弹簧阻尼比 |
+| `motion.auto_hide_delay_ms` | 320 | ms | 离开去抖 |
+| `motion.auto_hide_poll_ms` | 120 | ms | 轮询周期 |
+| `motion.neighbor_weight` | 0.34 | — | 相邻格带动权重（一格 0.34、两格 0.116、三格归零） |
+| `motion.step_hz` | 240 | Hz | 帧步长频率 |
+| `motion.frame.budget_ms` | 16.6 | ms | 帧预算兜底 |
+
+**透明度（`opacity.*`）**
+
+| 键 | 值 | 单位 | 备注 |
+| --- | --- | --- | --- |
+| `opacity.indicator_idle` | 0.70 | — | 指示点未悬停 alpha |
+| `opacity.indicator_hover` | 1.00 | — | 指示点悬停 alpha |
+| `opacity.indicator_glow` | 1.60 | — | 指示点外发光半径倍率 |
+| ~~`opacity.hover_pill`~~ | **已移除** | — | v0.0.4 删除悬停灰贴片，`Palette.hover` 不再消费该值 |
+| `opacity.sheen_band_ratio` | 0.34 | — | 高光带高宽比 |
+| `opacity.collapsed_sliver_dip` | 6 | DIP | 收起窄条高度 |
+| `opacity.backdrop_blur_dip` | 12 | DIP | 玻璃模糊半径 |
+| `opacity.icon_pill_ratio` | 0.20 | — | 悬停背板圆角比例 |
+
+**亮度曲线锚点（`luminance.curve`）**
+
+| 键 | 锚点 | 备注 |
+| --- | --- | --- |
+| `sun_alt_deg` | 20.0° / 0.0° / −20.0° | 正午 / 日落 / 夜间 |
+| `luminance` | 0.00 / 0.50 / 1.00 | 对应亮度输出 |
+
+### B. 与本机实测的对照（2026-12-15，DPI 144）
+
+| 项 | 实测值 | 来源 / 判据 | 标注 |
+| --- | --- | --- | --- |
+| 面板窗口 rect | `1032,1207-1527,1362`（495×155） | `isled.log` 的 `present ok 1032,1207 495x155`；1032 + 495 = 1527，1207 + 155 = 1362 | 本机实测（DPI 144 见日志 `DPI 144`） |
+| 任务栏顶边 | 1438 | 探针 `above_taskbar` 读 `Shell_TrayWnd` 矩形 | 本机实测；本次 probe 输出未留存于克隆，坐标待复测 |
+| Dock 可用底边 | 1392 | `work_rect_for` / `work_area` 工作区底边 | 本机实测；待复测 |
+| 首帧像素延迟 | 419–580 ms | 探针 `visible_within_2s`，判据 ≤2000 ms | 本机实测；本次范围待复测 |
+| 与基线像素差 | 68.6%–76.1% | 探针 `diff_ratio_gt_30pct`，阈值 30% | 本机实测；本次比例待复测 |
+| 空闲 CPU | 16 ms / 3 s | `Get-Counter` 口径见 §10.5 | 本机实测；待复测 |
+| 工作集 | 25 MB | `Get-Process` 的 `WorkingSet64`；预算 ≤40 MB 见 §10.5 | 本机实测；待复测 |
+| 外观凭证 | `app=85c44dd1` | `surface` 行与 `present` 行 `app=` 一致 | 本机实测（`isled.log` 取证样例） |
+
+> 备注：`shadow_margin` 按 token 取 12 DIP 后，144 DPI 下窗口外扩余量随之缩小；上表 495×155 为 v0.0.4 实测读数（改造前的旧读数是 501×161，已作废）。

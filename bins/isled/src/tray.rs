@@ -26,12 +26,11 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, EnumWindows, GetClassNameW, GetCursorPos, LoadIconW,
-    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW,
-    SetForegroundWindow, TrackPopupMenu, UnregisterClassW, CW_USEDEFAULT, HICON, HMENU,
-    ICONINFO, IDI_APPLICATION, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, EnumWindows, GetClassNameW, GetCursorPos, LoadIconW, PostMessageW,
+    RegisterClassW, SetForegroundWindow, TrackPopupMenu, UnregisterClassW, CW_USEDEFAULT, HICON,
+    HMENU, ICONINFO, IDI_APPLICATION, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_NULL, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::app::KernelState;
@@ -67,12 +66,7 @@ pub fn notify_reload() {
 /// 必须走 `EnumWindows` + `GetClassNameW`。
 fn find_dock_window() -> Option<HWND> {
     let mut found: HWND = std::ptr::null_mut();
-    let _ = unsafe {
-        EnumWindows(
-            Some(enum_dock_proc),
-            &mut found as *mut HWND as LPARAM,
-        )
-    };
+    let _ = unsafe { EnumWindows(Some(enum_dock_proc), &mut found as *mut HWND as LPARAM) };
     if found.is_null() {
         None
     } else {
@@ -228,7 +222,11 @@ pub fn update_tooltip(hwnd: HWND, theme: Theme) {
     data.hWnd = hwnd;
     data.uID = TRAY_ID;
     data.uFlags = NIF_TIP;
-    let label = if theme == Theme::Light { "浅色" } else { "深色" };
+    let label = if theme == Theme::Light {
+        "浅色"
+    } else {
+        "深色"
+    };
     let tip = format!("IsleDesk · {label}");
     copy_wide(&tip, &mut data.szTip);
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
@@ -274,7 +272,8 @@ fn create_icon() -> Option<(HICON, bool)> {
     }
 
     // 填充 BGRA：岛外透明，岛内绿色渐变。
-    let pixels = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (SIDE * SIDE) as usize) };
+    let pixels =
+        unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (SIDE * SIDE) as usize) };
     for y in 0..SIDE {
         for x in 0..SIDE {
             let idx = (y * SIDE + x) as usize;
@@ -414,14 +413,22 @@ fn append_material(menu: HMENU, model: TrayMenuModel) {
         (DockMaterial::Pixel, MENU_MATERIAL_PIXEL, "像素方块"),
     ];
     for (m, id, label) in items {
-        let flags = if model.material_checked(m) { MF_CHECKED } else { MF_STRING };
+        let flags = if model.material_checked(m) {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        };
         append_item(menu, flags, id, label);
     }
 }
 
 fn append_size(menu: HMENU, model: TrayMenuModel) {
     for tier in IconSizeTier::ALL {
-        let flags = if model.size_checked(tier) { MF_CHECKED } else { MF_STRING };
+        let flags = if model.size_checked(tier) {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        };
         let id = match tier {
             IconSizeTier::Small => MENU_SIZE_SMALL,
             IconSizeTier::Medium => MENU_SIZE_MEDIUM,
@@ -439,7 +446,11 @@ fn append_edge(menu: HMENU, model: TrayMenuModel) {
         (DockEdge::Right, MENU_EDGE_RIGHT, "右"),
     ];
     for (edge, id, label) in items {
-        let flags = if model.edge_checked(edge) { MF_CHECKED } else { MF_STRING };
+        let flags = if model.edge_checked(edge) {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        };
         append_item(menu, flags, id, label);
     }
 }

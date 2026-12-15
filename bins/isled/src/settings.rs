@@ -12,13 +12,12 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BS_CHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL,
-    CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, EnumWindows, GetClassNameW, GetDlgItem, GetWindowLongPtrW, LoadIconW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-    WM_COMMAND, WM_CREATE, WM_CLOSE, WM_DESTROY, WM_SETFONT,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL, CW_USEDEFAULT, IDI_APPLICATION, SW_RESTORE,
-    SW_SHOW, WINDOW_STYLE, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, GetClassNameW, GetDlgItem,
+    GetWindowLongPtrW, LoadIconW, RegisterClassW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_CHECKBOX, BS_PUSHBUTTON,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CW_USEDEFAULT,
+    IDI_APPLICATION, SW_RESTORE, SW_SHOW, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
 };
 
 use crate::tray::notify_reload;
@@ -50,9 +49,18 @@ const MATERIALS: [DockMaterial; 4] = [
 ];
 const MATERIAL_LABELS: [&str; 4] = ["亚克力", "液态玻璃", "轻拟物", "像素方块"];
 
-const TIERS: [IconSizeTier; 3] = [IconSizeTier::Small, IconSizeTier::Medium, IconSizeTier::Large];
+const TIERS: [IconSizeTier; 3] = [
+    IconSizeTier::Small,
+    IconSizeTier::Medium,
+    IconSizeTier::Large,
+];
 
-const EDGES: [DockEdge; 4] = [DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
+const EDGES: [DockEdge; 4] = [
+    DockEdge::Top,
+    DockEdge::Bottom,
+    DockEdge::Left,
+    DockEdge::Right,
+];
 const EDGE_LABELS: [&str; 4] = ["上", "下", "左", "右"];
 
 fn material_index(m: DockMaterial) -> usize {
@@ -182,12 +190,32 @@ fn build_controls(hwnd: HWND) {
     make_label(hwnd, "图标大小：", 20, 60, 90, 24, font, hinst);
     make_combo(hwnd, IDC_SIZE, 120, 56, 220, font, hinst);
 
-    make_checkbox(hwnd, IDC_AUTOHIDE, "自动隐藏", 120, 96, 220, 24, font, hinst);
+    make_checkbox(
+        hwnd,
+        IDC_AUTOHIDE,
+        "自动隐藏",
+        120,
+        96,
+        220,
+        24,
+        font,
+        hinst,
+    );
 
     make_label(hwnd, "贴边方向：", 20, 120, 90, 24, font, hinst);
     make_combo(hwnd, IDC_EDGE, 120, 116, 220, font, hinst);
 
-    make_checkbox(hwnd, IDC_AUTOSTART, "开机自启", 120, 152, 220, 24, font, hinst);
+    make_checkbox(
+        hwnd,
+        IDC_AUTOSTART,
+        "开机自启",
+        120,
+        152,
+        220,
+        24,
+        font,
+        hinst,
+    );
 
     make_button(hwnd, IDC_SAVE, "保存并应用", 120, 210, 110, 28, font, hinst);
     make_button(hwnd, IDC_RESET, "恢复默认", 240, 210, 110, 28, font, hinst);
@@ -206,7 +234,10 @@ fn populate(hwnd: HWND) {
             );
         }
     }
-    combo_set_sel(dlg(hwnd, IDC_MATERIAL), material_index(cfg.dock.material) as i32);
+    combo_set_sel(
+        dlg(hwnd, IDC_MATERIAL),
+        material_index(cfg.dock.material) as i32,
+    );
 
     for tier in TIERS {
         unsafe {
@@ -218,7 +249,10 @@ fn populate(hwnd: HWND) {
             );
         }
     }
-    combo_set_sel(dlg(hwnd, IDC_SIZE), tier_index(cfg.dock.icon_size_tier()) as i32);
+    combo_set_sel(
+        dlg(hwnd, IDC_SIZE),
+        tier_index(cfg.dock.icon_size_tier()) as i32,
+    );
 
     for label in EDGE_LABELS {
         unsafe {
@@ -367,16 +401,7 @@ fn apply_font(hwnd: HWND, font: isize) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_label(
-    parent: HWND,
-    text: &str,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    font: isize,
-    hinst: isize,
-) {
+fn make_label(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32, font: isize, hinst: isize) {
     let hwnd = unsafe {
         CreateWindowExW(
             0,
@@ -397,15 +422,7 @@ fn make_label(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_combo(
-    parent: HWND,
-    id: i32,
-    x: i32,
-    y: i32,
-    w: i32,
-    font: isize,
-    hinst: isize,
-) {
+fn make_combo(parent: HWND, id: i32, x: i32, y: i32, w: i32, font: isize, hinst: isize) {
     let style: WINDOW_STYLE = CBS_DROPDOWNLIST as u32 | WS_TABSTOP | WS_VSCROLL;
     let hwnd = unsafe {
         CreateWindowExW(

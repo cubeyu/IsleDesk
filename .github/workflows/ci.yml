@@ -13,6 +13,11 @@ on:
       - 'docs/**'
       - 'apps/**'
       - '**/*.md'
+  # PR 上必须跑：只监听 push 到 main 的话，分支推上来的代码在合并前一次都没被编译过，
+  # 上一轮所有"绿"都是在合并后才第一次见真章（这是那次 cp1252 事故能漏进来的直接原因）。
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 concurrency:
@@ -208,6 +213,9 @@ jobs:
   release:
     name: Release 打包
     needs: [linux-tests, windows-build]
+    # 只有打 tag 才发版：加了 pull_request 触发之后，这一条不能省，
+    # 否则每个 PR 都会去建 Release（tag 之外一律跳过）。
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -333,7 +341,8 @@ jobs:
   report:
     name: CI 结果回写
     needs: [linux-tests, windows-build, release]
-    if: always()
+    # 只在 main 的 push 上回写：PR 事件的 ref 是 refs/pull/N/merge，往它上面提交既没意义也写不进去。
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
