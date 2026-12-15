@@ -45,6 +45,9 @@ pub const ISLAND_COLLAPSED: Rect = Rect::new(1184, 8, 192, 72);
 /// 展开态 480×72，x=1040，y=8，rx=36。
 pub const ISLAND_OPEN: Rect = Rect::new(1040, 8, 480, 72);
 pub const ISLAND_RADIUS: i32 = 36;
+/// 收起态：小封面 28×28，右侧电量圆点半径 5。
+pub const ISLAND_COVER_SM: i32 = 28;
+pub const ISLAND_DOT_R: i32 = 5;
 /// 封面 56×56 rx14。
 pub const ISLAND_ART: Rect = Rect::new(1056, 16, 56, 56);
 pub const ISLAND_TITLE_X: i32 = 1126;
@@ -106,8 +109,8 @@ pub enum Glyph {
     Window,
     /// 卡片 + 圆点。
     Card,
-    /// 幽灵空槽。
-    Ghost,
+    /// 2×2 网格（Finder 一类浅色图标）。
+    Grid,
 }
 
 /// 一枚 Dock 图标：几何 + 渐变上下色 + 字形。
@@ -127,7 +130,7 @@ pub const DOCK_HOVER: [DockSlot; 8] = [
     DockSlot { rect: Rect::new(1310, 1294, 113, 113), top: (142, 230, 148), bottom: (38, 163, 79), glyph: Glyph::Heart },
     DockSlot { rect: Rect::new(1438, 1307, 100, 100), top: (170, 184, 202), bottom: (108, 123, 145), glyph: Glyph::Window },
     DockSlot { rect: Rect::new(1553, 1317, 90, 90), top: (240, 196, 137), bottom: (201, 144, 63), glyph: Glyph::Card },
-    DockSlot { rect: Rect::new(1658, 1317, 90, 90), top: (255, 255, 255), bottom: (255, 255, 255), glyph: Glyph::Ghost },
+    DockSlot { rect: Rect::new(1658, 1317, 90, 90), top: (232, 238, 247), bottom: (198, 212, 230), glyph: Glyph::Grid },
 ];
 
 // ---- 窗口预览弹窗（悬停第 4 枚图标正上方）----

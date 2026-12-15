@@ -197,30 +197,45 @@ impl<'a> Scene<'a> {
     fn paint_island(&mut self, sink: &mut dyn TextSink) {
         let open = self.pose == Pose::IslandOpen;
         let panel = if open { layout::ISLAND_OPEN } else { layout::ISLAND_COLLAPSED };
-        self.canvas.soft_shadow(
-            Rect::new(panel.x, panel.y + 18, panel.w, panel.h),
-            layout::ISLAND_RADIUS,
-            24,
-            Rgba::rgb(10, 23, 48, 0.30),
-        );
+        // 收起态不画外投影，避免面板下方多出一截深色圆弧凸起。
+        if open {
+            self.canvas.soft_shadow(
+                Rect::new(panel.x, panel.y + 18, panel.w, panel.h),
+                layout::ISLAND_RADIUS,
+                24,
+                Rgba::rgb(10, 23, 48, 0.30),
+            );
+        }
         self.canvas
             .round_rect(panel, layout::ISLAND_RADIUS, Rgba::rgb(4, 6, 10, 1.0));
         self.canvas.stroke_round_rect(panel, layout::ISLAND_RADIUS, 2, Rgba::white(0.12));
 
         if !open {
-            // 收起态：封面 + 标题。
-            let art = Rect::new(panel.x + 16, panel.y + 16, 40, 40);
+            // 收起态：只显示 28×28 小封面 + 一行时间/状态 + 右侧电量圆点；
+            // 曲名 / 波形 / 播放键 / 进度条一律不画，子元素全部收在胶囊圆角内。
+            let art = Rect::new(
+                panel.x + 14,
+                panel.y + (panel.h - layout::ISLAND_COVER_SM) / 2,
+                layout::ISLAND_COVER_SM,
+                layout::ISLAND_COVER_SM,
+            );
             icons::draw_island_cover(&mut self.canvas, art);
             sink.draw(
                 &mut self.canvas.px,
                 PHYS_W,
                 PHYS_H,
                 art.right() + 14,
-                panel.y + 42,
-                "夜航西飞",
+                panel.y + 44,
+                "12:48",
                 13,
-                Rgba::white(0.95),
+                Rgba::white(0.92),
                 Align::Left,
+            );
+            self.canvas.circle(
+                (panel.right() - 20) as f32,
+                (panel.y + panel.h / 2) as f32,
+                layout::ISLAND_DOT_R as f32,
+                Rgba::white(0.80),
             );
             return;
         }
@@ -280,8 +295,8 @@ impl<'a> Scene<'a> {
             Rgba::white(0.9),
         );
 
-        // 面板外沿下方进度条：轨道 + 已播 188/480。
-        self.canvas.round_rect(layout::ISLAND_PROGRESS_TRACK, 2, Rgba::white(0.12));
+        // 面板外沿下方进度条：轨道 + 已播 188/480（#f2c48a 85%，加粗到肉眼可见）。
+        self.canvas.round_rect(layout::ISLAND_PROGRESS_TRACK, 2, Rgba::white(0.18));
         self.canvas.round_rect(
             Rect::new(
                 layout::ISLAND_PROGRESS_TRACK.x,
@@ -290,7 +305,7 @@ impl<'a> Scene<'a> {
                 layout::ISLAND_PROGRESS_TRACK.h,
             ),
             2,
-            accent(0.85),
+            accent(0.95),
         );
     }
 
@@ -305,7 +320,7 @@ impl<'a> Scene<'a> {
             layout::STAGE_TITLE_Y,
             "台前调度 · 4 窗",
             14,
-            ink(0.60),
+            ink(0.78),
             Align::Left,
         );
 
@@ -320,7 +335,7 @@ impl<'a> Scene<'a> {
             Rect::new(card.x, card.y + 18, card.w, card.h),
             14,
             24,
-            Rgba::rgb(10, 23, 48, 0.30),
+            Rgba::rgb(10, 23, 48, 0.18),
         );
         self.canvas
             .round_rect(card, 14, Rgba::rgb(248, 250, 253, 1.0));
@@ -336,7 +351,7 @@ impl<'a> Scene<'a> {
             395,
             "Finder — IsleDesk",
             11,
-            Rgba::rgb(90, 107, 130, 1.0),
+            ink(0.85),
             Align::Left,
         );
         // 图标格 + 右侧大块。
@@ -361,7 +376,7 @@ impl<'a> Scene<'a> {
             Rect::new(card.x, card.y + 8, card.w, card.h),
             14,
             12,
-            Rgba::rgb(10, 23, 48, 0.24),
+            Rgba::rgb(10, 23, 48, 0.18),
         );
         self.canvas
             .round_rect(card, 14, Rgba::rgb(255, 255, 255, 0.94));
@@ -376,7 +391,7 @@ impl<'a> Scene<'a> {
             605,
             "Safari",
             11,
-            Rgba::rgb(90, 107, 130, 1.0),
+            ink(0.85),
             Align::Left,
         );
         let bar = Rgba::rgb(219, 228, 240, 1.0);
@@ -396,7 +411,7 @@ impl<'a> Scene<'a> {
             Rect::new(card.x, card.y + 8, card.w, card.h),
             14,
             12,
-            Rgba::rgb(10, 23, 48, 0.24),
+            Rgba::rgb(10, 23, 48, 0.18),
         );
         self.canvas
             .round_rect(card, 14, Rgba::rgb(32, 38, 47, 1.0));
@@ -478,7 +493,7 @@ impl<'a> Scene<'a> {
             462,
             "最高 26° 最低 11° · 空气 良",
             13,
-            ink(0.50),
+            ink(0.62),
             Align::Left,
         );
         let hours: [(i32, &str, i32); 5] = [
@@ -537,7 +552,7 @@ impl<'a> Scene<'a> {
             648,
             "14:00 – 15:00 · 线上",
             12,
-            ink(0.55),
+            ink(0.62),
             Align::Left,
         );
         self.canvas
@@ -561,7 +576,7 @@ impl<'a> Scene<'a> {
             706,
             "16:30 · 本机",
             12,
-            ink(0.55),
+            ink(0.62),
             Align::Left,
         );
     }

@@ -43,17 +43,10 @@ fn rgba(c: (u8, u8, u8), a: f32) -> Rgba {
 pub fn draw_dock_icon(canvas: &mut Canvas, slot: &DockSlot) {
     let r = (slot.rect.w as f32 * 0.24).round() as i32;
 
-    match slot.glyph {
-        Glyph::Ghost => {
-            canvas.round_rect(slot.rect, r, Rgba::white(0.14));
-            canvas.stroke_round_rect(slot.rect, r, 2, Rgba::white(0.35));
-            return;
-        }
-        _ => {
-            let top = rgba(slot.top, 1.0);
-            let bottom = rgba(slot.bottom, 1.0);
-            canvas.round_rect_band(slot.rect, r, top, bottom);
-        }
+    {
+        let top = rgba(slot.top, 1.0);
+        let bottom = rgba(slot.bottom, 1.0);
+        canvas.round_rect_band(slot.rect, r, top, bottom);
     }
 
     let cx = slot.rect.x + slot.rect.w / 2;
@@ -150,6 +143,22 @@ pub fn draw_dock_icon(canvas: &mut Canvas, slot: &DockSlot) {
             canvas.stroke_round_rect(inner, (s * 0.05) as i32, 3, white.fade(0.9));
             canvas.circle(cx as f32, cy as f32 + s * 0.05, s * 0.055, white.fade(0.9));
         }
-        Glyph::Ghost => unreachable!(),
+        Glyph::Grid => {
+            // 浅色 tile 上的 2×2 深色网格（Finder 一类）。
+            let ink = Rgba::rgb(27, 36, 48, 0.82);
+            let cell = (s * 0.22).round() as i32;
+            let gap = (s * 0.10).round() as i32;
+            let x0 = cx - (cell + gap / 2);
+            let y0 = cy - (cell + gap / 2);
+            canvas.round_rect(Rect::new(x0, y0, cell, cell), (s * 0.06) as i32, ink);
+            canvas.round_rect(Rect::new(x0 + cell + gap, y0, cell, cell), (s * 0.06) as i32, ink);
+            canvas.round_rect(Rect::new(x0, y0 + cell + gap, cell, cell), (s * 0.06) as i32, ink);
+            canvas.round_rect(Rect::new(
+                x0 + cell + gap,
+                y0 + cell + gap,
+                cell,
+                cell,
+            ), (s * 0.06) as i32, ink);
+        }
     }
 }
