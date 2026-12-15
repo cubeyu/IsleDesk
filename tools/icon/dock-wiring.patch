@@ -1,0 +1,91 @@
+diff --git a/bins/isled/src/dock.rs b/bins/isled/src/dock.rs
+index e21cab1..4844f60 100644
+--- a/bins/isled/src/dock.rs
++++ b/bins/isled/src/dock.rs
+@@ -1015,8 +1015,8 @@ fn dump_bmp(path: &Path, dib: &mut Dib) {
+     let _ = std::fs::write(path, out);
+ }
+ 
+-fn icon_bitmap(d: &mut Dock, icon: isize, size: i32) -> Option<(Vec<u32>, i32)> {
+-    if icon == 0 || size <= 0 {
++fn icon_bitmap(d: &mut Dock, icon: isize, target: &str, size: i32) -> Option<(Vec<u32>, i32)> {
++    if size <= 0 {
+         return None;
+     }
+     let key = (icon, size);
+@@ -1024,58 +1024,13 @@ fn icon_bitmap(d: &mut Dock, icon: isize, size: i32) -> Option<(Vec<u32>, i32)>
+         return Some(hit.clone());
+     }
+ 
+-    // **双底采样求 alpha**：`DrawIconEx` 只对自带 alpha 通道的 32bpp 图标写 alpha，
+-    // 老式图标（图标 + AND 掩码）画进 32bpp DIB 时 alpha 全是 0，直接提交就是
+-    // 一片"看不见"或者（被上层当成不透明时）纯黑方块——用户 2 倍截图里第 3 枚
+-    // 图标正是纯黑方块。
+-    //
+-    // 解法：同一枚图标分别画在纯白底与纯黑底上，设原色 c、alpha a：
+-    //   白底结果 = c·a + 255·(1−a)      黑底结果 = c·a
+-    // 于是 a = 255 − (白 − 黑)（逐通道取最大估计），预乘色 = 黑底结果。
+-    // 纯 GDI、无额外依赖，对半透明边缘和纯黑字形都成立。
+-    let mut white = Dib::new(size, size)?;
+-    let mut black = Dib::new(size, size)?;
+-    for px in white.pixels() {
+-        *px = 0xFFFF_FFFF;
+-    }
+-    for px in black.pixels() {
+-        *px = 0xFF00_0000;
+-    }
+-    unsafe {
+-        for dib in [&white, &black] {
+-            let _ = DrawIconEx(
+-                dib.hdc() as HDC,
+-                0,
+-                0,
+-                icon as HICON,
+-                size,
+-                size,
+-                0,
+-                std::ptr::null_mut(),
+-                DI_NORMAL,
+-            );
+-        }
+-    }
+-
+-    let wpx = white.pixels().to_vec();
+-    let bpx = black.pixels().to_vec();
+-    let mut out = Vec::with_capacity(bpx.len());
+-    for (w, b) in wpx.iter().zip(bpx.iter()) {
+-        let (wr, wg, wb) = ((w >> 16) & 0xFF, (w >> 8) & 0xFF, w & 0xFF);
+-        let (br, bg, bb) = ((b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF);
+-        let a = (255 - wr.saturating_sub(br))
+-            .max(255 - wg.saturating_sub(bg))
+-            .max(255 - wb.saturating_sub(bb))
+-            .min(255);
+-        // 预乘色直接取黑底结果（正好是 c·a）；alpha 为 0 时整像素清零
+-        out.push(if a == 0 {
+-            0
+-        } else {
+-            (a << 24) | (br << 16) | (bg << 8) | bb
+-        });
+-    }
+-
+-    let entry = (out, size);
++    // 交给 `isle-win32::apps` 的图标管线：按目标边长取**原生尺寸帧**（缺档才在
++    // 预乘空间做 box / 双线性重采样），alpha 由图标自己的 32bpp 位图给出，
++    // 不再走"白底黑底画两次解方程"的近似。旧路径有两处系统性损失：
++    // ① `DrawIconEx` 从 256 px 硬拉到 60/90 px，细笔画被抽掉；② 双底反解对
++    // 半透明边缘只能给出逐通道最大值估计，混到玻璃底上就是那圈白边。
++    let frame = apps::icon_frame_from_path(target, size)?;
++    let entry = (frame.px, frame.w);
+     d.icon_cache.insert(key, entry.clone());
+     Some(entry)
+ }
+@@ -1124,7 +1079,8 @@ fn paint(canvas: &mut Canvas, d: &mut Dock) {
+ 
+         if let Some(item) = d.items.get(i) {
+             let icon = item.icon;
+-            if let Some((px, size)) = icon_bitmap(d, icon, tile.w) {
++            let target = item.target.clone();
++            if let Some((px, size)) = icon_bitmap(d, icon, &target, tile.w) {
+                 canvas.composite(&px, size, tile.x, tile.y, tile.w);
+             }
+         }
