@@ -1,26 +1,19 @@
-//! 任务栏接管接线（ADR-012 D1–D4）。
+//! 任务栏接管接线（ADR-012 D1 降级版：直接 `SW_HIDE`）。
 //!
-//! 启动序列：找 `Shell_TrayWnd` → 捕获快照 → 探针旧账本 → AppBar 注册
-//! （失败则完整回退：还原任务栏 + 清账本 + 记日志，保持旧形态"叠在任务栏之上"，不硬顶）
-//! → **先落账本** → 起守护线程：Dock 首帧像素自检通过 → 稳定观察 → 先移位复核，
-//! 被吸回才走 `SW_HIDE` 兜底 → 回写账本 hide 字段 → 起心跳线程。
+//! v0.0.5 起只做三件事，不再做边缘仲裁：
+//! 1. **启动**：Dock（与岛）画出来 → 首帧像素落屏确认 → `ShowWindow(Shell_TrayWnd, SW_HIDE)`；
+//! 2. **退出 / 崩溃**：自己的进程没了必须立刻 `SW_SHOW` 回去（守护进程 `isled-guard` 兜底）；
+//! 3. **explorer 重启**：监听 `TaskbarCreated` 广播 → 重新探针 → 再次隐藏。
 //!
-//! ## hide 兜底的钉死顺序（拍板方案，不许回潮）
-//! 1. 接管成功且自检通过之后才允许 hide：AppBar 注册成功 → Dock 首帧真正落屏
-//!    （像素判据，不是窗口创建）→ 稳定 10 s → 才允许动任务栏；
-//! 2. 先移位 → 再复核 → 最后 hide：移位后复核仍被吸回才 `SW_HIDE`，没吸回就不 hide；
-//! 3. 任何 hide 之前账本必须已落盘；账本记 `hidden` 与 `pre_hide_rect`；
-//!    还原先 `SW_SHOW` 再 `SetWindowPos` 回原矩形；
-//! 4. 守护 / 手动兜底都要覆盖"账本说 hidden 但 hwnd 已失效"（explorer 重启换句柄）：
-//!    找当前 `Shell_TrayWnd`，不可见先 show，位置不对贴屏幕底边默认位；
-//! 5. `--diagnose` 输出 AppBar 结果、账本 `hidden` 字段、原矩形 / 当前矩形 / `IsWindowVisible`。
+//! 已删除：`ABM_NEW` / `ABM_QUERYPOS` / `ABM_SETPOS` 让位协商、AppBar 身份记账、
+//! 账本里的 `hidden` / `pre_hide_rect` / hwnd 变更分支、屏外移位后复核再 hide 的两段式。
 //!
-//! 退出路径（`WM_ISLEDESK_QUIT` / Ctrl-C / 正常 drop）：停守护线程与心跳 →
-//! `ABM_REMOVE` → 按账本还原任务栏 → 清账本。
-//!
-//! ## 硬禁止（与 `isle_win32::taskbar` 一致，不许回潮）
+//! ## 硬禁止（不许回潮）
 //! 不写注册表、不改 `HideIcons` / 任何 explorer 状态位、不注入 explorer、
 //! 不改用户"任务栏自动隐藏"设置。`TaskbarCreated` 走 `RegisterWindowMessageW` 动态 id。
+//!
+//! 账本 `takeover.json` 仍保留但只记还原必需项（原矩形 / ex_style / z_above）：
+//! 它是"进程整个消失后守护进程也能把任务栏放回原处"的唯一依据。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,43 +26,28 @@ use isle_core::takeover::{
     self, heartbeat_path, ledger_path, probe, restore_cmd_path, Ledger, LedgerError, Probe,
     RectI32, HEARTBEAT_FILE_NAME,
 };
-use isle_win32::appbar::{self, AppBar};
 use isle_win32::apps;
 use isle_win32::taskbar::{self, TaskbarSnapshot};
 
 use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::UI::Shell::ABE_BOTTOM;
 
-/// Dock 首帧落屏后的稳定观察时长（毫秒）：自检通过再允许动任务栏（顺序第 1 条）。
-const STABLE_MS: u64 = 10_000;
-/// 等待 Dock 首帧落屏上限（毫秒）；超时即放弃接管、完整回退。
-const FIRST_FRAME_TIMEOUT_MS: u64 = 30_000;
-/// 重接管场景下 Dock 早已在跑，稳定观察缩短到 2 s。
-const REGRACE_MS: u64 = 2_000;
+/// 等 Dock 首帧落屏上限（毫秒）；超时即放弃接管、任务栏保持可见。
+const FIRST_FRAME_TIMEOUT_MS: u64 = 20_000;
+/// 首帧确认后再等几帧，避免"画了一帧就崩"的情况把任务栏藏了。
+const SETTLE_MS: u64 = 300;
 /// 自检轮询间隔。
 const POLL_MS: u64 = 100;
 
-/// 接管运行态。
-///
-/// 注意：不把 `AppBar` 句柄对象存进静态状态（其内部 HWND 不是 `Send`/`Sync`），
-/// 这里只记"是否已注册 + 注册到哪个窗口"，注销走 [`AppBar::remove_by_handle`]。
 struct TakeoverState {
-    /// 本次启动是否走了接管路径（启用且 AppBar 已注册 / 账本已落盘）。
+    /// 本次启动是否已把任务栏藏起来。
     active: bool,
-    /// 捕获到的原生任务栏快照（还原用）。
+    /// 藏起来时的快照（还原用）。
     snapshot: Option<TaskbarSnapshot>,
-    /// AppBar 注册到的窗口句柄（0 = 未注册）。
-    appbar_hwnd: isize,
-    /// 是否已有 AppBar 身份在跑。
-    appbar_registered: bool,
     /// `TaskbarCreated` 动态消息号（0 = 尚未注册）。
     created_msg: u32,
-    /// 心跳线程句柄与停止标志。
     heartbeat_handle: Option<JoinHandle<()>>,
     heartbeat_stop: Arc<AtomicBool>,
-    /// 延迟藏匿守护线程句柄（首帧自检 + 稳定观察之后才动任务栏）。
     conceal_handle: Option<JoinHandle<()>>,
-    /// 退出 / 回退共用的停止标志，守护线程每轮询一次检查。
     stop: Arc<AtomicBool>,
 }
 
@@ -80,8 +58,6 @@ fn state() -> &'static Mutex<TakeoverState> {
         Mutex::new(TakeoverState {
             active: false,
             snapshot: None,
-            appbar_hwnd: 0,
-            appbar_registered: false,
             created_msg: 0,
             heartbeat_handle: None,
             heartbeat_stop: Arc::new(AtomicBool::new(false)),
@@ -113,12 +89,12 @@ fn headless_display() -> bool {
     w <= 1280 && h <= 800
 }
 
-/// 启动入口：按开关决定是否接管；任何失败路径都回退到旧形态，不留半接管。
-pub fn maybe_start(kernel_hwnd: isize, cfg: &Config) {
+/// 启动入口：开关关闭 / 无头环境 / 任何失败都保持"任务栏可见"，不留半接管。
+pub fn maybe_start(cfg: &Config) {
     if !takeover_enabled(cfg) {
         log(
             "info",
-            "接管已关闭（环境变量 ISLEDESK_NO_TAKEOVER=1 或配置 takeover=false），保持旧形态",
+            "接管已关闭（ISLEDESK_NO_TAKEOVER=1 或 takeover=false），任务栏保持原样",
         );
         return;
     }
@@ -129,226 +105,118 @@ pub fn maybe_start(kernel_hwnd: isize, cfg: &Config) {
         );
         return;
     }
-    if let Err(e) = start(kernel_hwnd) {
-        log("warn", &format!("接管未完成，保持旧形态运行：{e}"));
+    if let Err(e) = start() {
+        log("warn", &format!("接管未完成，任务栏保持可见：{e}"));
     }
 }
 
-/// 完整接管序列；失败时内部已做完整回退，返回错误供上层记日志。
-fn start(kernel_hwnd: isize) -> Result<(), String> {
-    // 1. 旧账本探针：任务栏已回到原位 → 清掉旧账本，重新捕获。
+/// 接管序列：清理旧账本 → 捕获快照 → 落账本 → 起心跳 → 等首帧 → hide。
+fn start() -> Result<(), String> {
+    // 1. 旧账本：任务栏已经可见就只清账本；不可见说明上次没还原，先还原回来再重新接管。
     if let Ok(ledger) = Ledger::load(&ledger_path()) {
-        let hwnd_now = taskbar::find();
-        let visible = hwnd_now
+        let visible = taskbar::find()
             .map(taskbar::probe_visible_on_screen)
             .unwrap_or(false);
-        let matches = hwnd_now
-            .map(|h| h as i64 == ledger.taskbar_hwnd)
-            .unwrap_or(false);
-        match probe(Some(&ledger), visible, matches) {
-            Probe::StaleLedger => {
+        match probe(Some(&ledger), visible) {
+            Probe::StaleLedger | Probe::NothingToDo => {
                 let _ = Ledger::clear(&ledger_path());
-                log("info", "旧账本已过期（任务栏在原位），清理后重新接管");
+                log("info", "旧账本已过期（任务栏在屏上），清理后重新接管");
             }
             Probe::NeedsRestore => {
-                // 上次异常退出留下账本：先按账本还原，再重新捕获。
-                log("warn", "发现未清账本（上次未正常退出），先还原原生任务栏");
+                log(
+                    "warn",
+                    "发现未清账本（上次未正常退出），先把原生任务栏还原回来",
+                );
                 restore_taskbar(&ledger);
                 let _ = Ledger::clear(&ledger_path());
             }
-            Probe::NothingToDo => {}
         }
     }
 
-    // 2. 找任务栏；找不到（无 shell）不硬接管。
-    let hwnd = match taskbar::find() {
-        Some(h) => h,
-        None => {
-            return Err("找不到 Shell_TrayWnd（explorer 未就绪），跳过接管".into());
-        }
-    };
+    // 2. 找任务栏；找不到（explorer 未就绪）不硬接管。
+    let hwnd = taskbar::find()
+        .ok_or_else(|| "找不到 Shell_TrayWnd（explorer 未就绪），跳过接管".to_string())?;
+    let snapshot = taskbar::capture(hwnd)
+        .ok_or_else(|| "捕获任务栏快照失败（GetWindowRect / GWL_EXSTYLE 读不到）".to_string())?;
 
-    // 3. 捕获原始快照。
-    let snapshot = match taskbar::capture(hwnd) {
-        Some(s) => s,
-        None => return Err("捕获任务栏快照失败（GetWindowRect / GWL_EXSTYLE 读不到）".into()),
-    };
-
-    // 4. AppBar 注册：失败必须完整回退，不硬顶半条边。
-    let desired = snapshot.rect;
-    let appbar = match AppBar::register(kernel_hwnd, ABE_BOTTOM, desired) {
-        Ok(ab) => ab,
-        Err(e) => {
-            // 回退：还原任务栏 + 清账本，保持旧形态叠在任务栏之上。
-            taskbar::restore(hwnd, Some(&snapshot));
-            let _ = Ledger::clear(&ledger_path());
-            return Err(format!("AppBar 注册失败 → 已回退原生任务栏：{e}"));
-        }
-    };
-
-    // 5. 落账本（先记账再动窗口；此时 hidden=false，尚未藏匿）。
-    let ledger = build_ledger(hwnd, &snapshot, Some(&appbar));
+    // 3. 落账本（守护进程唯一的还原依据）+ 手动还原脚本 + 心跳。
+    let ledger = build_ledger(hwnd, &snapshot);
     if let Err(e) = ledger.atomic_save(&ledger_path()) {
-        log(
-            "warn",
-            &format!("账本落盘失败：{e}（仍保持接管，守护进程将按缺失账本兜底）"),
-        );
+        return Err(format!("账本落盘失败，拒绝隐藏任务栏：{e}"));
     }
-
-    // 6. 写手动还原脚本 + 起心跳线程。
     write_restore_cmd();
     start_heartbeat();
 
-    // 7. 延迟藏匿守护线程：首帧像素自检 → 稳定观察 → 移位复核 → 必要时 hide。
-    spawn_conceal_worker(kernel_hwnd, hwnd, snapshot, ledger, STABLE_MS);
+    // 4. 等 Dock 首帧像素落屏后才 hide（没画出来就藏任务栏 = 用户桌面裸奔）。
+    spawn_conceal_worker(hwnd, snapshot);
 
-    let mut st = state().lock().map_err(|_| "状态锁失败")?;
-    st.active = true;
-    st.snapshot = Some(snapshot);
-    st.appbar_hwnd = kernel_hwnd;
-    st.appbar_registered = true;
-    st.created_msg = taskbar::taskbar_created_message();
-
+    if let Ok(mut st) = state().lock() {
+        st.created_msg = taskbar::taskbar_created_message();
+    }
     log(
         "info",
         &format!(
-            "任务栏接管序列就绪：hwnd={}，原矩形 ({},{})-({},{})，AppBar 已注册；\
-             待 Dock 首帧自检 + 稳定 {}s 后处置任务栏",
-            hwnd,
-            snapshot.rect.left,
-            snapshot.rect.top,
-            snapshot.rect.right,
-            snapshot.rect.bottom,
-            STABLE_MS / 1000
+            "接管序列就绪：hwnd={}，原矩形 ({},{})-({},{})；待 Dock 首帧像素落屏后隐藏任务栏",
+            hwnd, snapshot.rect.left, snapshot.rect.top, snapshot.rect.right, snapshot.rect.bottom
         ),
     );
     Ok(())
 }
 
-/// 由快照 + AppBar 身份构造账本（hidden 初始 false，pre_hide_rect 空）。
-fn build_ledger(hwnd: isize, snapshot: &TaskbarSnapshot, appbar: Option<&AppBar>) -> Ledger {
-    let rect = RectI32 {
-        x: snapshot.rect.left,
-        y: snapshot.rect.top,
-        w: snapshot.rect.right - snapshot.rect.left,
-        h: snapshot.rect.bottom - snapshot.rect.top,
-    };
-    let appbar_record = appbar.map(|ab| isle_core::takeover::AppBarRecord {
-        edge: ABE_BOTTOM,
-        rect: RectI32 {
-            x: ab.rect().left,
-            y: ab.rect().top,
-            w: ab.rect().right - ab.rect().left,
-            h: ab.rect().bottom - ab.rect().top,
-        },
-        registered: true,
-    });
+fn build_ledger(hwnd: isize, snapshot: &TaskbarSnapshot) -> Ledger {
     Ledger::new(
         hwnd as i64,
-        rect,
+        RectI32 {
+            x: snapshot.rect.left,
+            y: snapshot.rect.top,
+            w: snapshot.rect.right - snapshot.rect.left,
+            h: snapshot.rect.bottom - snapshot.rect.top,
+        },
         snapshot.ex_style,
         snapshot.z_above as i64,
-        appbar_record,
         isle_win32::clock::now_unix(),
         restore_cmd_path().to_string_lossy().to_string(),
     )
 }
 
-/// 启动延迟藏匿线程：自检通过 + 稳定观察结束后才移位 / hide；任一前置不满足就完整回退。
-fn spawn_conceal_worker(
-    kernel_hwnd: isize,
-    hwnd: isize,
-    snapshot: TaskbarSnapshot,
-    ledger: Ledger,
-    grace_ms: u64,
-) {
+/// 延迟隐藏线程：首帧像素确认 → 稳定几百毫秒 → `SW_HIDE` → 复核。
+fn spawn_conceal_worker(hwnd: isize, snapshot: TaskbarSnapshot) {
     let stop = state()
         .lock()
         .map(|st| st.stop.clone())
         .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
 
     let handle = std::thread::spawn(move || {
+        if !wait_first_frame(&stop) {
+            log(
+                "warn",
+                "Dock 首帧自检未通过（或进程正在退出），任务栏保持可见，不隐藏",
+            );
+            return;
+        }
         if stop.load(Ordering::SeqCst) {
             return;
         }
 
-        // 前置 1：Dock 首帧真正落屏（像素判据），不是窗口创建成功。
-        if !wait_first_frame(&stop, grace_ms) {
-            rollback(
-                kernel_hwnd,
-                hwnd,
-                &snapshot,
-                "Dock 首帧自检超时，未处置任务栏，保持旧形态",
-            );
-            return;
-        }
-
-        // 前置 2：先移位 → 复核是否被 explorer 吸回；没吸回就不 hide。
-        let pulled_back = taskbar::shift_and_verify(hwnd, &snapshot);
-        if !pulled_back {
-            log(
-                "info",
-                "屏外移位站住，未走 SW_HIDE 兜底（任务栏仍在可视区外）",
-            );
-            if let Ok(mut st) = state().lock() {
-                st.snapshot = Some(snapshot);
-            }
-            return;
-        }
-
-        // 前置 3：任何 hide 之前，账本必须先落盘 `hidden: true` + 隐藏前矩形。
-        // 落盘失败就**拒绝 hide**——宁可完整回退，也不留一个"藏了但没记账"的状态。
-        let pre_hide = taskbar::current_rect(hwnd)
-            .map(|r| RectI32 {
-                x: r.left,
-                y: r.top,
-                w: r.right - r.left,
-                h: r.bottom - r.top,
-            })
-            .unwrap_or(RectI32 {
-                x: snapshot.rect.left,
-                y: snapshot.rect.top,
-                w: snapshot.rect.right - snapshot.rect.left,
-                h: snapshot.rect.bottom - snapshot.rect.top,
-            });
-        let mut updated = ledger;
-        updated.mark_hidden(pre_hide);
-        if let Err(e) = updated.atomic_save(&ledger_path()) {
-            rollback(
-                kernel_hwnd,
-                hwnd,
-                &snapshot,
-                &format!("hide 前账本落盘失败（{e}），拒绝 SW_HIDE 兜底，已完整回退"),
-            );
-            return;
-        }
-        log(
-            "info",
-            &format!(
-                "账本已记为 hidden（隐藏前矩形 ({},{}) {}x{}），开始 SW_HIDE 兜底",
-                pre_hide.x, pre_hide.y, pre_hide.w, pre_hide.h
-            ),
-        );
-
-        // 最后一步：hide。仍可见说明连 hide 都没生效 → 完整回退。
+        // 账本已在 hide 之前落盘（start() 第 3 步），这里只负责藏 + 复核。
         let hidden = taskbar::hide(hwnd);
-        if taskbar::probe_visible_on_screen(hwnd) {
-            rollback(
-                kernel_hwnd,
-                hwnd,
-                &snapshot,
-                "任务栏 hide 后仍可见，藏匿失败，已完整回退",
+        let still_visible = taskbar::probe_visible_on_screen(hwnd);
+        if still_visible {
+            log(
+                "warn",
+                &format!("SW_HIDE 未生效（ShowWindow 返回 {hidden}），任务栏仍可见"),
             );
             return;
         }
         if let Ok(mut st) = state().lock() {
+            st.active = true;
             st.snapshot = Some(snapshot);
         }
         log(
             "info",
             &format!(
-                "任务栏处置完成：hwnd={}，移位后被吸回，SW_HIDE 兜底={}",
-                hwnd, hidden
+                "原生任务栏已隐藏：hwnd={}，SW_HIDE={hidden}（账本已落盘）",
+                hwnd
             ),
         );
     });
@@ -358,10 +226,9 @@ fn spawn_conceal_worker(
     }
 }
 
-/// 等 Dock 首帧像素自检通过，并完成 `grace_ms` 稳定观察；超时 / 退出标志置位返回 false。
-fn wait_first_frame(stop: &Arc<AtomicBool>, grace_ms: u64) -> bool {
+/// 等 Dock 首帧真正落屏（像素判据）并稳定 [`SETTLE_MS`]。
+fn wait_first_frame(stop: &Arc<AtomicBool>) -> bool {
     let started = Instant::now();
-    // 1. 等首帧落屏。
     loop {
         if stop.load(Ordering::SeqCst) {
             return false;
@@ -374,25 +241,21 @@ fn wait_first_frame(stop: &Arc<AtomicBool>, grace_ms: u64) -> bool {
         }
         std::thread::sleep(Duration::from_millis(POLL_MS));
     }
-    // 2. 稳定观察期：期间界面掉了就重新等首帧。
-    let stable = Instant::now();
-    while stable.elapsed().as_millis() < grace_ms as u128 {
+
+    let settle = Instant::now();
+    while settle.elapsed().as_millis() < SETTLE_MS as u128 {
         if stop.load(Ordering::SeqCst) {
             return false;
         }
         if crate::dock::present_count() == 0 || !dock_pixel_ready() {
-            if !wait_first_frame(stop, grace_ms) {
-                return false;
-            }
-            break;
+            return false;
         }
         std::thread::sleep(Duration::from_millis(POLL_MS));
     }
     crate::dock::present_count() > 0 && dock_pixel_ready()
 }
 
-/// 像素自检：抓 Dock 窗口区域，中心与四角 / 四角彼此有色差，判定面板真的画出了内容
-/// （不是空白桌面）。抓不到画面一律不算通过。
+/// 像素自检：抓 Dock 窗口区域，中心与四角有色差即判定面板真的画出了内容（不是空桌面）。
 fn dock_pixel_ready() -> bool {
     let Some((x, y, w, h)) = crate::dock::window_rect() else {
         return false;
@@ -422,36 +285,15 @@ fn dock_pixel_ready() -> bool {
     corner.iter().any(|&c| diff(center, c) > 24) || corner.windows(2).any(|p| diff(p[0], p[1]) > 12)
 }
 
-/// 完整回退：撤 AppBar 身份 → 还原任务栏 → 清账本 → 状态复位。
-fn rollback(kernel_hwnd: isize, hwnd: isize, snapshot: &TaskbarSnapshot, reason: &str) {
-    AppBar::remove_by_handle(kernel_hwnd);
-    taskbar::restore(hwnd, Some(snapshot));
-    let _ = Ledger::clear(&ledger_path());
-    let _ = std::fs::remove_file(heartbeat_path());
-    if let Ok(mut st) = state().lock() {
-        st.active = false;
-        st.appbar_registered = false;
-        st.snapshot = None;
-    }
-    log("warn", reason);
-}
-
 /// `TaskbarCreated` 动态消息号（内核窗口过程据此分发重接管）。
 pub fn created_message() -> u32 {
     state().lock().map(|st| st.created_msg).unwrap_or(0)
 }
 
-/// explorer 重启重建任务栏后重接管：句柄变了就作废旧账本条目再记新的；
-/// 重接管失败保持"原生任务栏可见"，不许出现两边都没有的黑洞态。
+/// explorer 重启重建任务栏后重新隐藏：按新窗口重新记账；失败就让它可见，
+/// 绝不出现"两边都没有"的黑洞态。
 pub fn on_taskbar_created() {
-    let st = match state().lock() {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    if !st.active {
-        return;
-    }
-    log("info", "收到 TaskbarCreated，准备重接管任务栏");
+    log("info", "收到 TaskbarCreated，准备重新隐藏任务栏");
 
     let hwnd = match taskbar::find() {
         Some(h) => h,
@@ -460,122 +302,83 @@ pub fn on_taskbar_created() {
             return;
         }
     };
-    let snapshot = match taskbar::capture(hwnd) {
-        Some(s) => s,
-        None => {
-            log("warn", "重接管：捕获快照失败，保持原生任务栏可见");
-            return;
-        }
+
+    let visible_before = taskbar::probe_visible_on_screen(hwnd);
+    log(
+        "info",
+        &format!(
+            "新 Shell_TrayWnd hwnd={}，当前{}；重新接管",
+            hwnd,
+            if visible_before {
+                "可见"
+            } else {
+                "不可见（系统已自带隐藏）"
+            }
+        ),
+    );
+
+    let Some(snapshot) = taskbar::capture(hwnd) else {
+        log("warn", "重接管：捕获快照失败，任务栏保持系统默认状态");
+        return;
     };
-
-    // 旧句柄作废：先把旧账本清掉，新快照落新账本。
     let _ = Ledger::clear(&ledger_path());
-
-    let kernel_hwnd = st.appbar_hwnd;
-    let ledger = build_ledger(hwnd, &snapshot, None);
+    let ledger = build_ledger(hwnd, &snapshot);
     if let Err(e) = ledger.atomic_save(&ledger_path()) {
         log("warn", &format!("重接管账本落盘失败：{e}"));
+        return;
     }
-    drop(st);
-
-    // 重接管时 Dock 早已在跑，稳定观察缩短到 REGRACE_MS；仍走同一套前置自检。
-    spawn_conceal_worker(kernel_hwnd, hwnd, snapshot, ledger, REGRACE_MS);
-    log("info", &format!("重接管序列就绪：新 hwnd={}", hwnd));
+    spawn_conceal_worker(hwnd, snapshot);
 }
 
-/// 退出清理：停守护 / 心跳线程 → 删心跳文件 → AppBar 注销 → 按账本还原任务栏 → 清账本。
+/// 退出清理：停线程 → 删心跳 → `SW_SHOW` 回原矩形 → 清账本。
 pub fn shutdown() {
     let mut st = match state().lock() {
         Ok(s) => s,
         Err(_) => return,
     };
 
-    // 0. 置停止标志并 join 延迟藏匿线程，避免退出后线程还在动窗口。
     st.stop.store(true, Ordering::SeqCst);
     if let Some(handle) = st.conceal_handle.take() {
         let _ = handle.join();
     }
-
-    // 1. 停心跳线程。
     st.heartbeat_stop.store(true, Ordering::SeqCst);
     if let Some(handle) = st.heartbeat_handle.take() {
         let _ = handle.join();
     }
     let _ = std::fs::remove_file(heartbeat_path());
 
-    // 2. AppBar 注销（Drop 同路径兜底，这里显式打点）。
-    if st.appbar_registered {
-        AppBar::remove_by_handle(st.appbar_hwnd);
-        st.appbar_registered = false;
-        log("info", "[quit] AppBar 身份已注销");
-    }
-
-    // 3. 按账本 / 快照还原任务栏。
-    if let Some(snapshot) = st.snapshot.take() {
-        if let Some(hwnd) = taskbar::find() {
-            if taskbar::restore(hwnd, Some(&snapshot)) {
-                log("info", "[quit] 原生任务栏已按账本还原");
+    // 按账本（有则用快照，无则贴屏幕底边默认位）把任务栏放回来：先 SW_SHOW 再复位矩形。
+    let snapshot = st.snapshot.take().or_else(|| {
+        Ledger::load(&ledger_path())
+            .ok()
+            .map(|l| snapshot_from_ledger(&l))
+    });
+    match taskbar::find() {
+        Some(hwnd) => {
+            if taskbar::restore(hwnd, snapshot.as_ref()) {
+                log("info", "[quit] 原生任务栏已恢复显示");
+            } else if taskbar::probe_visible_on_screen(hwnd) {
+                log(
+                    "info",
+                    "[quit] 任务栏已可见（SetWindowPos 返回 FALSE，位置已就位）",
+                );
             } else {
-                log("warn", "[quit] 任务栏还原 SetWindowPos 返回 FALSE");
+                log("warn", "[quit] 任务栏恢复失败：仍不可见");
             }
-        } else {
-            log("warn", "[quit] 退出时找不到 Shell_TrayWnd，跳过还原");
         }
+        None => log("warn", "[quit] 退出时找不到 Shell_TrayWnd，跳过恢复"),
     }
 
-    // 4. 清账本。
-    if let Err(e) = Ledger::clear(&ledger_path()) {
-        log("warn", &format!("[quit] 清账本失败：{e}"));
-    } else {
+    if Ledger::clear(&ledger_path()).is_ok() {
         log("info", "[quit] 接管账本已清除");
     }
-
     st.active = false;
 }
 
-/// 按指定账本还原任务栏（守护 / 启动回退共用）。
-///
-/// 三种情形分开处理，**绝不拿旧句柄操作**：
-/// 1. 账本句柄与当前 `Shell_TrayWnd` 一致：直接按账本矩形还原；
-/// 2. 句柄已变（explorer 重启重建了任务栏）：旧条目作废 → 重新探针 →
-///    任务栏已可见且在原位就只清账本，不额外动窗口；否则按"当前窗口 + 账本矩形"还原；
-/// 3. 找不到窗口：只记日志，不 panic、不写注册表。
-fn restore_taskbar(ledger: &Ledger) {
-    let hwnd = match taskbar::find() {
-        Some(h) => h,
-        None => {
-            log(
-                "warn",
-                "还原时找不到 Shell_TrayWnd（explorer 未就绪？），账本保留待守护处理",
-            );
-            return;
-        }
-    };
-
-    let hwnd_changed = ledger.taskbar_hwnd != 0 && ledger.taskbar_hwnd as isize != hwnd;
-    let visible = taskbar::probe_visible_on_screen(hwnd);
-    match probe(Some(ledger), visible, !hwnd_changed) {
-        Probe::StaleLedger => {
-            // 任务栏已在屏上且句柄一致：只需清账本，不必再动窗口。
-            let _ = Ledger::clear(&ledger_path());
-            log("info", "任务栏已回到原位，账本作废并清除");
-            return;
-        }
-        Probe::NeedsRestore | Probe::NothingToDo => {}
-    }
-
-    if hwnd_changed {
-        log(
-            "info",
-            &format!(
-                "账本句柄 {} 已失效（explorer 重启换了 hwnd），旧条目作废，按当前 hwnd {} 与账本矩形还原",
-                ledger.taskbar_hwnd, hwnd
-            ),
-        );
-    }
-
-    let snapshot = TaskbarSnapshot::new(
-        hwnd,
+/// 账本 → 快照（还原用；句柄以当前找到的为准，别拿旧句柄操作）。
+fn snapshot_from_ledger(ledger: &Ledger) -> TaskbarSnapshot {
+    TaskbarSnapshot::new(
+        ledger.taskbar_hwnd as isize,
         RECT {
             left: ledger.original_rect.x,
             top: ledger.original_rect.y,
@@ -584,8 +387,16 @@ fn restore_taskbar(ledger: &Ledger) {
         },
         ledger.original_ex_style,
         ledger.z_above as isize,
-    );
-    // restore 内部先 ShowWindow(SW_SHOW) 再 SetWindowPos：顺序反了会得到"可见但位置错"的任务栏。
+    )
+}
+
+/// 按账本还原任务栏（启动回退用）。
+fn restore_taskbar(ledger: &Ledger) {
+    let Some(hwnd) = taskbar::find() else {
+        log("warn", "还原时找不到 Shell_TrayWnd，账本保留待守护处理");
+        return;
+    };
+    let snapshot = snapshot_from_ledger(ledger);
     if taskbar::restore(hwnd, Some(&snapshot)) {
         log("info", "原生任务栏已按账本还原（先 SW_SHOW 再复位矩形）");
     } else if taskbar::probe_visible_on_screen(hwnd) {
@@ -631,7 +442,7 @@ fn write_restore_cmd() {
         Err(_) => PathBuf::from("isled-guard.exe"),
     };
     let cmd = format!(
-        "@echo off\r\nrem IsleDesk 手动还原原生任务栏（由 isled 接管时生成，ADR-012 D3）\r\npowershell -NoProfile -Command \"& '{guard}' --restore-only\"\r\n",
+        "@echo off\r\nrem IsleDesk 手动还原原生任务栏（ADR-012 D2）\r\npowershell -NoProfile -Command \"& '{guard}' --restore-only\"\r\n",
         guard = guard_exe.display()
     );
     let _ = std::fs::write(restore_cmd_path(), cmd);
@@ -641,19 +452,17 @@ fn write_restore_cmd() {
 // --diagnose 附加段（只读系统状态，不改任何东西）
 // ---------------------------------------------------------------------------
 
-/// 组装诊断文本：AppBar 注册结果（来自账本）、账本路径与 `hidden` 字段、
-/// 任务栏原矩形 / 当前矩形 / `IsWindowVisible`、守护心跳状态。
+/// 诊断文本：账本路径与内容、`Shell_TrayWnd` 当前矩形 / `IsWindowVisible`、心跳状态。
 pub fn diagnose_lines() -> String {
     let mut out = String::new();
     let path = ledger_path();
     out.push_str(&format!("接管账本路径: {}\n", path.display()));
 
-    let ledger = Ledger::load(&path);
-    match &ledger {
+    match Ledger::load(&path) {
         Ok(l) => {
             out.push_str(&format!(
-                "账本存在: 是（schema={}, hwnd={}, hidden={}）\n",
-                l.schema, l.taskbar_hwnd, l.hidden
+                "账本存在: 是（schema={}, hwnd={}）\n",
+                l.schema, l.taskbar_hwnd
             ));
             out.push_str(&format!(
                 "账本原矩形: ({},{}) {}x{}，ex_style={:#010x}，z_above={}\n",
@@ -664,81 +473,48 @@ pub fn diagnose_lines() -> String {
                 l.original_ex_style,
                 l.z_above
             ));
-            match l.pre_hide_rect {
-                Some(r) => {
-                    out.push_str(&format!("隐藏前矩形: ({},{}) {}x{}\n", r.x, r.y, r.w, r.h))
-                }
-                None => out.push_str("隐藏前矩形: 无（未走 SW_HIDE 兜底）\n"),
-            }
-            match &l.appbar {
-                Some(ab) => out.push_str(&format!(
-                    "AppBar 记录: edge={}，registered={}，rect ({},{}) {}x{}\n",
-                    ab.edge, ab.registered, ab.rect.x, ab.rect.y, ab.rect.w, ab.rect.h
-                )),
-                None => out.push_str("AppBar 记录: 无\n"),
-            }
             out.push_str(&format!(
                 "账本保存时间: {}，还原脚本: {}\n",
                 l.saved_at_unix, l.restore_cmd
             ));
-            match std::fs::read_to_string(&path) {
-                Ok(text) => out.push_str(&format!("账本内容:\n{text}\n")),
-                Err(e) => out.push_str(&format!("账本内容读取失败: {e}\n")),
-            }
         }
-        Err(LedgerError::Io(_)) => out.push_str("账本存在: 否（当前未处于接管态）\n"),
+        Err(LedgerError::Io(_)) => out.push_str("账本存在: 否（当前未接管任务栏）\n"),
         Err(e) => out.push_str(&format!("账本存在: 读取异常 {e}\n")),
     }
 
-    // 当前任务栏矩形 + 可见性（IsWindowVisible 与屏上交集两个口径都给）。
     match taskbar::find() {
         Some(hwnd) => {
             let visible = taskbar::probe_visible_on_screen(hwnd);
             let is_visible = taskbar::is_window_visible(hwnd);
-            if let Some(snap) = taskbar::capture(hwnd) {
-                out.push_str(&format!(
+            match taskbar::current_rect(hwnd) {
+                Some(rc) => out.push_str(&format!(
                     "Shell_TrayWnd: hwnd={}，当前矩形 ({},{})-({},{})，IsWindowVisible={}，屏上可见={}\n",
-                    hwnd, snap.rect.left, snap.rect.top, snap.rect.right, snap.rect.bottom, is_visible, visible
-                ));
-            } else {
-                out.push_str(&format!(
+                    hwnd, rc.left, rc.top, rc.right, rc.bottom, is_visible, visible
+                )),
+                None => out.push_str(&format!(
                     "Shell_TrayWnd: hwnd={}，矩形读取失败，IsWindowVisible={}\n",
                     hwnd, is_visible
-                ));
+                )),
             }
         }
         None => out.push_str("Shell_TrayWnd: 未找到\n"),
     }
 
-    // 守护心跳状态。
     match std::fs::read_to_string(heartbeat_path()) {
         Ok(text) => {
-            let beat: Option<i64> = text.trim().parse().ok();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            match beat {
-                Some(ms) => {
-                    let age = (now - ms).max(0);
-                    out.push_str(&format!(
-                        "心跳文件: {HEARTBEAT_FILE_NAME}，最后心跳 {ms}（{} ms 前）\n",
-                        age
-                    ));
-                }
-                None => out.push_str(&format!("心跳文件: 内容脏数据（{text:?}）\n")),
+            match text.trim().parse::<i64>() {
+                Ok(ms) => out.push_str(&format!(
+                    "心跳文件: {HEARTBEAT_FILE_NAME}，最后心跳 {} ms 前\n",
+                    (now - ms).max(0)
+                )),
+                Err(_) => out.push_str(&format!("心跳文件: 内容脏数据（{text:?}）\n")),
             }
         }
         Err(_) => out.push_str(&format!("心跳文件: 不存在（{HEARTBEAT_FILE_NAME}）\n")),
-    }
-
-    // AppBar 工作区自证（§D7 第 1 条）。
-    match appbar::query_workarea_rect() {
-        Some(rc) => out.push_str(&format!(
-            "桌面工作区: ({},{})-({},{})\n",
-            rc.left, rc.top, rc.right, rc.bottom
-        )),
-        None => out.push_str("桌面工作区: SystemParametersInfo 读取失败\n"),
     }
 
     out

@@ -274,7 +274,7 @@ fn run_kernel(
     }
 
     // 5.8 任务栏接管（ADR-012）：开关关闭 / 无头环境 / 注册失败都会回退旧形态，不硬顶。
-    crate::takeover::maybe_start(hwnd as isize, &loaded.config);
+    crate::takeover::maybe_start(&loaded.config);
 
     // 6. 开机自启。
     sync_autostart(&loaded.config, verbose);

@@ -159,6 +159,8 @@ struct Dock {
     input: PointerInput,
     /// 桌面样本缓存（`#3` 的 `isle_win32::glass`）：自排除捕获 + 过期/节流判定都在里面。
     glass: glassw::Backdrop,
+    /// 悬停预览：源窗口经 DWM 缩略图贴进分层置顶小窗（移植自 Muelle，MIT）。
+    preview: crate::preview::Preview,
     verbose: bool,
 }
 
@@ -281,6 +283,7 @@ pub fn create(cfg: &Config, kernel: isize, theme: Theme, verbose: bool) -> Resul
         last_fg: 0,
         input: PointerInput::new(),
         glass: glassw::Backdrop::new(),
+        preview: crate::preview::Preview::new(),
         verbose,
     };
     DOCK.get_or_init(|| Mutex::new(None));
@@ -332,6 +335,7 @@ pub fn apply(cfg: &Config, theme: Theme) {
     d.hover_index = None;
     d.hover_spring.settle(0.0);
     d.hover_target = None;
+    d.preview.hide();
     d.layout = Layout::compute(d.items.len(), &d.metrics, None);
 
     if d.cfg.enabled {
@@ -430,6 +434,7 @@ pub fn destroy() {
         log("[quit] Dock 状态为空，跳过", false);
         return;
     };
+    d.preview.shutdown();
     let joined = stop_frame_thread();
     log(
         &format!(
@@ -602,6 +607,7 @@ fn frame_loop_deadline(hwnd: isize, period: u64) {
 }
 
 fn hide(d: &mut Dock) {
+    d.preview.hide();
     unsafe {
         ShowWindow(d.hwnd as HWND, SW_HIDE);
     }
@@ -1540,6 +1546,7 @@ fn apply_input_event(d: &mut Dock, ev: InputEvent) {
 
 fn advance(d: &mut Dock) {
     if d.user_hidden {
+        d.preview.hide();
         return;
     }
     let now = d.started.elapsed().as_millis() as i64;
@@ -1574,6 +1581,7 @@ fn advance(d: &mut Dock) {
         }
     }
     if d.fs_hidden {
+        d.preview.hide();
         return;
     }
 
@@ -1595,6 +1603,7 @@ fn advance(d: &mut Dock) {
             d.autohide = AutoHide::new(false, now);
             repaint(d);
         }
+        d.preview.hide();
         return;
     }
 
@@ -1638,6 +1647,20 @@ fn advance(d: &mut Dock) {
             d.verbose,
         );
     }
+
+    // 悬停预览：同一格 ≥300 ms 弹出，离开 / 换图标 150 ms 后收；源窗口关闭 / 最小化即收起。
+    let targets: Vec<String> = d.items.iter().map(|it| it.target.clone()).collect();
+    let now_instant = Instant::now();
+    d.preview.update(
+        target,
+        &targets,
+        &d.layout,
+        d.win_x,
+        d.win_y,
+        &d.app,
+        now_instant,
+    );
+    d.preview.tick(now_instant);
 
     // 弹簧推进（§6.1.2）：换目标只改 target，位置与速度延续，不重置、不重新起。
     // 跨格时先让当前格收到 0 再切到新格，避免一个格子瞬间接管另一个格子的位移。

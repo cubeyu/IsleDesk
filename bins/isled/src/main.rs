@@ -17,6 +17,10 @@ mod app;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]
+mod genie;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod takeover;

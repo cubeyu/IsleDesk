@@ -14,6 +14,7 @@ pub mod apps;
 pub mod autostart;
 pub mod clock;
 pub mod error;
+pub mod genie_anim;
 pub mod glass;
 pub mod hotkey;
 pub mod iconcache;
@@ -22,6 +23,7 @@ pub mod instance;
 pub mod registry;
 pub mod surface;
 pub mod taskbar;
+pub mod thumbnail;
 pub mod vblank;
 pub mod wallpaper;
 

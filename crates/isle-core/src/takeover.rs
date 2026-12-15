@@ -41,22 +41,15 @@ pub struct RectI32 {
     pub h: i32,
 }
 
-/// 接管时登记的 AppBar 身份记录（Dock 与顶栏共用一条边缘消费身份）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppBarRecord {
-    /// 注册到的边（`ABE_LEFT/TOP/RIGHT/BOTTOM` 的原值，这里以 u32 透传，避免 core 依赖 Win32 常量）。
-    pub edge: u32,
-    pub rect: RectI32,
-    /// `ABM_NEW` / `ABM_SETPOS` 是否成功落定。
-    pub registered: bool,
-}
-
-/// 接管账本：移位原生任务栏之前记下的全部还原所需信息。
+/// 接管账本：把原生任务栏藏起来之前记下的还原所需信息。
+///
+/// v0.0.5 起接管降级为"直接 `SW_HIDE`"（ADR-012 D1 降级修订）：不做 AppBar 仲裁、
+/// 不记 `hidden` / `pre_hide_rect`——隐藏就是隐藏，恢复就是 `SW_SHOW` 回原矩形。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
     /// schema 版本（写出固定为 [`LEDGER_SCHEMA`]）。
     pub schema: u32,
-    /// 被移走的 `Shell_TrayWnd` 句柄（0 = 未记录到有效句柄）。
+    /// 被藏起来的 `Shell_TrayWnd` 句柄（0 = 未记录到有效句柄）。
     pub taskbar_hwnd: i64,
     /// 任务栏原始矩形。
     pub original_rect: RectI32,
@@ -64,31 +57,19 @@ pub struct Ledger {
     pub original_ex_style: u32,
     /// 原始 z 序参照（`GetWindow(GW_HWNDPREV)` 句柄；0 = 无参照）。
     pub z_above: i64,
-    /// AppBar 注册记录；未注册成功时为 `None`。
-    pub appbar: Option<AppBarRecord>,
     /// 账本落盘的 unix 秒时间戳。
     pub saved_at_unix: i64,
     /// `restore-taskbar.cmd` 的绝对路径。
     pub restore_cmd: String,
-    /// 是否最终走了 `SW_HIDE` 兜底（false = 屏外移位站住；true = 被 explorer 吸回后才隐藏）。
-    ///
-    /// 还原路径据此先 `SW_SHOW` 再复位矩形；旧账本缺此键时按 `false` 处理（向后兼容）。
-    pub hidden: bool,
-    /// 隐藏前矩形（仅 `hidden = true` 时有效）：记录 hide 那一刻任务栏还在的位置。
-    pub pre_hide_rect: Option<RectI32>,
 }
 
 impl Ledger {
     /// 用当前快照构造一份账本（`saved_at_unix` 由调用方传入，便于单测固定时间）。
-    ///
-    /// 新账本默认 `hidden = false`、`pre_hide_rect = None`；只有移位被吸回、真的走了
-    /// `SW_HIDE` 兜底之后，才由 [`mark_hidden`](Self::mark_hidden) 回写账本。
     pub fn new(
         taskbar_hwnd: i64,
         original_rect: RectI32,
         original_ex_style: u32,
         z_above: i64,
-        appbar: Option<AppBarRecord>,
         saved_at_unix: i64,
         restore_cmd: String,
     ) -> Self {
@@ -98,21 +79,9 @@ impl Ledger {
             original_rect,
             original_ex_style,
             z_above,
-            appbar,
             saved_at_unix,
             restore_cmd,
-            hidden: false,
-            pre_hide_rect: None,
         }
-    }
-
-    /// 标记已走 `SW_HIDE` 兜底，并记录隐藏前矩形。
-    ///
-    /// 调用时机：自检通过、稳定观察结束、屏外移位复核确认被吸回，hide 之前先回写账本
-    /// （任何 hide 之前账本必须已落盘）。
-    pub fn mark_hidden(&mut self, pre_hide: RectI32) {
-        self.hidden = true;
-        self.pre_hide_rect = Some(pre_hide);
     }
 }
 
@@ -221,26 +190,11 @@ impl Ledger {
             self.original_ex_style
         ));
         out.push_str(&format!("  \"z_above\": {},\n", self.z_above));
-        match &self.appbar {
-            Some(ab) => out.push_str(&format!(
-                "  \"appbar\": {{\"edge\": {}, \"rect\": {{\"x\": {}, \"y\": {}, \"w\": {}, \"h\": {}}}, \"registered\": {}}},\n",
-                ab.edge, ab.rect.x, ab.rect.y, ab.rect.w, ab.rect.h, ab.registered
-            )),
-            None => out.push_str("  \"appbar\": null,\n"),
-        }
         out.push_str(&format!("  \"saved_at_unix\": {},\n", self.saved_at_unix));
         out.push_str(&format!(
-            "  \"restore_cmd\": \"{}\",\n",
+            "  \"restore_cmd\": \"{}\"\n",
             escape_json(&self.restore_cmd)
         ));
-        out.push_str(&format!("  \"hidden\": {},\n", self.hidden));
-        match &self.pre_hide_rect {
-            Some(r) => out.push_str(&format!(
-                "  \"pre_hide_rect\": {{\"x\": {}, \"y\": {}, \"w\": {}, \"h\": {}}}\n",
-                r.x, r.y, r.w, r.h
-            )),
-            None => out.push_str("  \"pre_hide_rect\": null\n"),
-        }
         out.push_str("}\n");
         out
     }
@@ -293,13 +247,6 @@ impl JsonValue {
     fn as_i64(&self) -> Option<i64> {
         match self {
             JsonValue::Number(n) => Some(*n),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            JsonValue::Bool(b) => Some(*b),
             _ => None,
         }
     }
@@ -532,50 +479,16 @@ impl Ledger {
             .ok_or_else(|| LedgerError::Parse("缺字段 restore_cmd".into()))?
             .to_string();
 
-        let appbar = match root.get("appbar") {
-            None | Some(JsonValue::Null) => None,
-            Some(value) => {
-                let edge = value
-                    .get("edge")
-                    .and_then(JsonValue::as_i64)
-                    .ok_or_else(|| LedgerError::Parse("appbar.edge 缺失".into()))?
-                    .try_into()
-                    .map_err(|_| LedgerError::Parse("appbar.edge 越界".into()))?;
-                let rect = parse_rect(value.get("rect"), "appbar.rect")?;
-                let registered = value
-                    .get("registered")
-                    .and_then(JsonValue::as_bool)
-                    .ok_or_else(|| LedgerError::Parse("appbar.registered 缺失".into()))?;
-                Some(AppBarRecord {
-                    edge,
-                    rect,
-                    registered,
-                })
-            }
-        };
-
-        // `hidden` / `pre_hide_rect` 为可选键：旧版本账本没有这两个字段，
-        // 按"未走 hide 兜底"处理，保证旧账本仍能被读回。
-        let hidden = root
-            .get("hidden")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false);
-        let pre_hide_rect = match root.get("pre_hide_rect") {
-            None | Some(JsonValue::Null) => None,
-            Some(value) => Some(parse_rect(Some(value), "pre_hide_rect")?),
-        };
-
+        // v0.0.5 起账本不再有 appbar / hidden / pre_hide_rect 字段：
+        // 旧的（v0.0.4 时代）账本里多出来的键一律忽略，保证升级后仍能读回。
         Ok(Self {
             schema: LEDGER_SCHEMA,
             taskbar_hwnd,
             original_rect,
             original_ex_style,
             z_above,
-            appbar,
             saved_at_unix,
             restore_cmd,
-            hidden,
-            pre_hide_rect,
         })
     }
 }
@@ -617,16 +530,11 @@ pub enum Probe {
 ///
 /// - `ledger`：当前账本（`None` = 没有接管记录）。
 /// - `taskbar_visible_on_screen`：任务栏可见区域与显示器矩形相交非空。
-/// - `taskbar_hwnd_matches`：当前 `Shell_TrayWnd` 句柄与账本记录一致。
-pub fn probe(
-    ledger: Option<&Ledger>,
-    taskbar_visible_on_screen: bool,
-    taskbar_hwnd_matches: bool,
-) -> Probe {
+pub fn probe(ledger: Option<&Ledger>, taskbar_visible_on_screen: bool) -> Probe {
     match ledger {
         None => Probe::NothingToDo,
         Some(_) => {
-            if taskbar_visible_on_screen && taskbar_hwnd_matches {
+            if taskbar_visible_on_screen {
                 Probe::StaleLedger
             } else {
                 Probe::NeedsRestore
@@ -715,16 +623,6 @@ mod tests {
             },
             0x0000_0080,
             987_654,
-            Some(AppBarRecord {
-                edge: 3,
-                rect: RectI32 {
-                    x: 0,
-                    y: 1040,
-                    w: 1920,
-                    h: 40,
-                },
-                registered: true,
-            }),
             1_734_200_000,
             r"C:\Users\test\AppData\Roaming\IsleDesk\restore-taskbar.cmd".to_string(),
         )
@@ -743,52 +641,26 @@ mod tests {
         let back = Ledger::from_json(&text).expect("合法 JSON 应解析成功");
         assert_eq!(ledger, back);
         assert_eq!(back.schema, LEDGER_SCHEMA);
-        assert!(back.appbar.unwrap().registered);
     }
 
     #[test]
-    fn json_roundtrip_without_appbar() {
-        let mut ledger = sample_ledger();
-        ledger.appbar = None;
-        let back = Ledger::from_json(&ledger.to_json()).expect("解析成功");
-        assert_eq!(ledger, back);
-        assert_eq!(back.appbar, None);
-    }
-
-    #[test]
-    fn hidden_mark_roundtrip() {
-        let mut ledger = sample_ledger();
-        let pre_hide = RectI32 {
-            x: 0,
-            y: 1000,
-            w: 1920,
-            h: 40,
-        };
-        ledger.mark_hidden(pre_hide);
-        assert!(ledger.hidden);
-        assert_eq!(ledger.pre_hide_rect, Some(pre_hide));
-        let back = Ledger::from_json(&ledger.to_json()).expect("解析成功");
-        assert_eq!(ledger, back);
-        assert!(back.hidden);
-        assert_eq!(back.pre_hide_rect, Some(pre_hide));
-    }
-
-    #[test]
-    fn old_ledger_without_hidden_fields_defaults() {
-        // 旧版本账本没有 hidden / pre_hide_rect 键：解析成功，默认 false / None。
+    fn legacy_ledger_with_extra_keys_still_parses() {
+        // v0.0.4 时代的账本带 appbar / hidden / pre_hide_rect：多出来的键一律忽略。
         let text = r#"{
             "schema": 1,
             "taskbar_hwnd": 123,
             "original_rect": {"x": 0, "y": 1040, "w": 1920, "h": 40},
             "original_ex_style": 128,
             "z_above": 9,
-            "appbar": null,
+            "appbar": {"edge": 3, "rect": {"x": 0, "y": 1040, "w": 1920, "h": 40}, "registered": true},
             "saved_at_unix": 1700,
-            "restore_cmd": "C:\\x\\restore-taskbar.cmd"
+            "restore_cmd": "C:\\x\\restore-taskbar.cmd",
+            "hidden": true,
+            "pre_hide_rect": {"x": 0, "y": 1000, "w": 1920, "h": 40}
         }"#;
         let back = Ledger::from_json(text).expect("旧账本应向后兼容");
-        assert!(!back.hidden);
-        assert_eq!(back.pre_hide_rect, None);
+        assert_eq!(back.taskbar_hwnd, 123);
+        assert_eq!(back.original_rect.y, 1040);
     }
 
     #[test]
@@ -864,15 +736,12 @@ mod tests {
     fn probe_states() {
         let ledger = Some(sample_ledger());
         // 无账本 → NothingToDo
-        assert_eq!(probe(None, false, false), Probe::NothingToDo);
-        assert_eq!(probe(None, true, true), Probe::NothingToDo);
-        // 有账本，任务栏在屏且句柄一致 → StaleLedger
-        assert_eq!(probe(ledger.as_ref(), true, true), Probe::StaleLedger);
+        assert_eq!(probe(None, false), Probe::NothingToDo);
+        assert_eq!(probe(None, true), Probe::NothingToDo);
+        // 有账本，任务栏在屏 → StaleLedger（只需清账本）
+        assert_eq!(probe(ledger.as_ref(), true), Probe::StaleLedger);
         // 有账本，任务栏不在屏 → NeedsRestore
-        assert_eq!(probe(ledger.as_ref(), false, true), Probe::NeedsRestore);
-        // 有账本，句柄变了 → NeedsRestore
-        assert_eq!(probe(ledger.as_ref(), true, false), Probe::NeedsRestore);
-        assert_eq!(probe(ledger.as_ref(), false, false), Probe::NeedsRestore);
+        assert_eq!(probe(ledger.as_ref(), false), Probe::NeedsRestore);
     }
 
     #[test]

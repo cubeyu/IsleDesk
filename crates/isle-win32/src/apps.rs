@@ -3,8 +3,10 @@
 //! 句柄统一以 `isize` 暴露，上层不需要 import `windows-sys`。
 
 use core::ffi::c_void;
+use std::path::Path;
 
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, TRUE};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplaySettingsW,
     GetDC, GetDIBits, GetDeviceCaps, GetMonitorInfoW, GetObjectW, MonitorFromWindow, ReleaseDC,
@@ -13,6 +15,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     RGBQUAD, SRCCOPY,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -21,10 +26,12 @@ use windows_sys::Win32::UI::Shell::{
     SHGFI_SHELLICONSIZE, SHGFI_USEFILEATTRIBUTES,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, DrawIconEx, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetIconInfo, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    PrivateExtractIconsW, SystemParametersInfoW, DI_NORMAL, GWL_STYLE, HICON, ICONINFO,
-    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, WS_MAXIMIZE,
+    DestroyIcon, DrawIconEx, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetIconInfo, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    PrivateExtractIconsW, SystemParametersInfoW, DI_NORMAL, GWL_EXSTYLE, GWL_STYLE, HICON,
+    ICONINFO, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
+    WS_MAXIMIZE,
 };
 
 use crate::error::WinError;
@@ -720,6 +727,102 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
         None
     } else {
         Some((pt.x, pt.y))
+    }
+}
+
+/// 找归属可执行文件与 `target` 同名的顶层可见窗口（Dock 悬停预览的源窗口匹配）。
+///
+/// `target` 是 Dock 项：exe 路径取文件名；URI 没有可执行文件名，不参与匹配。
+/// 枚举过滤口径照 Muelle `usage/clients.rs`：窗口可见、非工具窗口、有标题。
+pub fn windows_for_target(target: &str) -> Vec<RawHandle> {
+    let key = exe_file_name(target).to_ascii_lowercase();
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let mut candidates: Vec<RawHandle> = Vec::new();
+    // SAFETY: 回调同步执行，`candidates` 在 `EnumWindows` 返回前一直存活。
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect_candidate),
+            (&mut candidates as *mut Vec<RawHandle>) as LPARAM,
+        );
+    }
+    candidates.retain(|&hwnd| {
+        process_image_name(hwnd).is_some_and(|name| name.to_ascii_lowercase() == key)
+    });
+    candidates
+}
+
+/// 窗口仍在、可见且未最小化（源窗口关闭 / 最小化时预览要注销并收起）。
+pub fn window_is_alive_visible(hwnd: RawHandle) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        let h = hwnd as HWND;
+        IsWindow(h) != 0 && IsWindowVisible(h) != 0 && IsIconic(h) == 0
+    }
+}
+
+/// 枚举回调：收可见、非工具窗口、有标题的顶层窗口句柄。
+unsafe extern "system" fn collect_candidate(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let out = &mut *(lparam as *mut Vec<RawHandle>);
+    if IsWindowVisible(hwnd) != 0
+        && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize) == 0
+        && GetWindowTextLengthW(hwnd) > 0
+        && !is_shell_window(hwnd)
+    {
+        out.push(hwnd as RawHandle);
+    }
+    TRUE
+}
+
+/// 窗口所属进程的映像文件名（含扩展名，小写前保留原样）；取不到返回 `None`。
+fn process_image_name(hwnd: RawHandle) -> Option<String> {
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd as HWND, &mut pid);
+    }
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if proc.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(proc);
+        if ok == 0 {
+            return None;
+        }
+        let image = String::from_utf16_lossy(&buf[..len as usize]);
+        Some(
+            Path::new(&image)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string(),
+        )
+    }
+}
+
+/// 从 Dock 项里取可执行文件名：路径取文件名；裸名字原样返回；URI 视为空。
+fn exe_file_name(target: &str) -> String {
+    let t = target.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.contains('\\') {
+        Path::new(t)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        t.to_string()
     }
 }
 

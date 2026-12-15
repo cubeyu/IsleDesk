@@ -1,0 +1,22 @@
+[package]
+name = "isled-genie-demo"
+description = "Genie 最小化动画真机演示（抓前台窗口朝 Dock 槽位播一次）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "isled-genie-demo"
+path = "src/main.rs"
+
+[dependencies]
+isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
