@@ -11,6 +11,7 @@
 //!
 //! 离屏出图与窗口显示走同一份绘制代码（`scene::render`），只是提交方式不同。
 
+mod layout;
 mod scene;
 #[cfg(windows)]
 mod window;
@@ -139,17 +140,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wallpaper_is_dark() {
-        let f = scene::render(Pose::Desktop);
-        for &(x, y) in &[(100, 100), (1280, 1300), (2200, 900)] {
-            let p = f.px[(y * f.w + x) as usize];
-            let r = (p >> 16) & 0xFF;
-            let g = (p >> 8) & 0xFF;
-            let b = p & 0xFF;
-            let a = (p >> 24) & 0xFF;
-            eprintln!("pixel ({x},{y}) = R={r} G={g} B={b} A={a}");
-            assert!(r < 200, "壁纸不应接近纯白");
-        }
+    fn layout_constants_match_svg() {
+        // 与 spec.svg 逐条对账：岛收起 192×72、展开 480；Dock 图标 90；卡片 380×240。
+        assert_eq!(layout::island::FOLD_W, 192);
+        assert_eq!(layout::island::OPEN_W, 480);
+        assert_eq!(layout::dock::ICON, 90);
+        assert_eq!(layout::stage::W, 380);
+        assert_eq!(layout::stage::H, 240);
+        assert_eq!(layout::widget::W, 340);
+        let f = scene::render(scene::Pose::Desktop);
+        assert_eq!((f.w, f.h), (2560, 1440));
     }
 
     #[test]

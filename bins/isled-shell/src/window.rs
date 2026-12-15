@@ -79,8 +79,8 @@ pub fn run(pose: crate::scene::Pose) -> i32 {
             WS_POPUP,
             0,
             0,
-            scene::PHYS_W,
-            scene::PHYS_H,
+            crate::layout::W,
+            crate::layout::H,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
@@ -95,7 +95,7 @@ pub fn run(pose: crate::scene::Pose) -> i32 {
 
     // 与离屏出图同一份绘制代码。
     let frame = scene::render(pose);
-    let Some(mut dib) = surface::Dib::new(scene::PHYS_W, scene::PHYS_H) else {
+    let Some(mut dib) = surface::Dib::new(crate::layout::W, crate::layout::H) else {
         eprintln!("DIB 创建失败");
         return 4;
     };

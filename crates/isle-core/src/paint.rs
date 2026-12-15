@@ -433,6 +433,76 @@ impl<'a> Canvas<'a> {
         // 外侧 0.5px 暗描边。
         self.stroke_round_rect(rect, radius, 0.5, Rgba::rgba_like(0.0, 0.0, 0.0, 0.28));
     }
+
+    /// 深色玻璃面板（顶栏胶囊 / 岛 / 组件用）：模糊壁纸采样压暗 + 顶部 sheen 白高光 + 白色内描边。
+    ///
+    /// 与 [`Self::glass`] 的区别：底色往深墨色压（`glassDark`），描边为白色半透明。
+    /// `top` / `bot` 为 (r,g,b,alpha) 深色渐变；`stroke_a` 为内描边白透明度。
+    pub fn glass_dark(
+        &mut self,
+        rect: Rect,
+        radius: i32,
+        blurred: &[u32],
+        bw: i32,
+        bh: i32,
+        top: (u8, u8, u8, f32),
+        bot: (u8, u8, u8, f32),
+        stroke_a: f32,
+    ) {
+        // 投影（SVG `drop`：dy18 blur24 #0a1730 0.32）。
+        self.soft_shadow(rect, radius, 24, Rgba::black(0.32));
+
+        let y0 = rect.y.max(0);
+        let y1 = rect.bottom().min(self.h);
+        let x0 = rect.x.max(0);
+        let x1 = rect.right().min(self.w);
+        let r = radius as f32;
+        let sheen_band = (rect.h as f32 * 0.45).ceil() as i32;
+
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, rect, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let sx = x.min(bw - 1).max(0);
+                let sy = y.min(bh - 1).max(0);
+                let Some(&p) = blurred.get((sy * bw + sx) as usize) else { continue };
+                let br = ((p >> 16) & 0xFF) as f32;
+                let bg = ((p >> 8) & 0xFF) as f32;
+                let bb = (p & 0xFF) as f32;
+                // 深色面板渐变（按纵向插值）。
+                let t = ((y - rect.y) as f32 / rect.h.max(1) as f32).clamp(0.0, 1.0);
+                let pr = top.0 as f32 + (bot.0 as f32 - top.0 as f32) * t;
+                let pg = top.1 as f32 + (bot.1 as f32 - top.1 as f32) * t;
+                let pb = top.2 as f32 + (bot.2 as f32 - top.2 as f32) * t;
+                // 壁纸采样与深色面板按面板 alpha 混合。
+                let pa = top.3 + (bot.3 - top.3) * t;
+                let mr = br * (1.0 - pa) + pr * pa;
+                let mg = bg * (1.0 - pa) + pg * pa;
+                let mb = bb * (1.0 - pa) + pb * pa;
+                // 顶部 sheen：白 0.30 → 0（SVG `#sheen`）。
+                let band = (y - rect.y).min(sheen_band) as f32 / sheen_band as f32;
+                let hl = 0.30 * (1.0 - band);
+                let mr = mr + (255.0 - mr) * hl;
+                let mg = mg + (255.0 - mg) * hl;
+                let mb = mb + (255.0 - mb) * hl;
+                self.blend(
+                    x,
+                    y,
+                    Rgba {
+                        r: mr,
+                        g: mg,
+                        b: mb,
+                        a: cov,
+                    },
+                );
+            }
+        }
+        // 白色 1.5px 内描边。
+        self.stroke_round_rect(rect, radius, 1.5, Rgba::rgba_like(255.0, 255.0, 255.0, stroke_a));
+    }
 }
 
 impl Rgba {
