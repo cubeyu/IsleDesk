@@ -33,3 +33,4 @@ pub type RawHandle = isize;
 pub mod wincap;
 pub mod appicons;
 pub mod thumbnail;
+pub mod appbar;
