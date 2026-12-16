@@ -7,6 +7,7 @@ members = [
     "crates/isle-core",
     "crates/isle-dock",
     "crates/isle-island",
+    "crates/isle-stage",
     "crates/isle-win32",
     "crates/isle-selftest",
     "bins/isled",
