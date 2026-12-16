@@ -31,3 +31,4 @@ pub use error::WinError;
 pub type RawHandle = isize;
 
 pub mod wincap;
+pub mod appicons;
