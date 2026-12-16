@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/isle-abi",
     "crates/isle-appearance",
+    "crates/isle-bar",
     "crates/isle-core",
     "crates/isle-dock",
     "crates/isle-island",

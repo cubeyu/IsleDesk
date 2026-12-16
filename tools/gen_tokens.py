@@ -337,6 +337,7 @@ impl MaterialKind {
 
     # 尺寸
     d, b, i = g["dock"], g["bar"], g["island"]
+    st = g["stage"]
     out.append(
         f"""
 // ---- 尺寸（DIP，绘制前统一乘 DPI 缩放）----
@@ -368,6 +369,15 @@ pub mod size {{
     pub const ISLAND_W_MULTI: i32 = {i['w_multi']};
     pub const ISLAND_PAD: i32 = {i['pad']};
     pub const ISLAND_RADIUS: i32 = {i['radius']};
+
+    pub const STAGE_CARD_W: i32 = {st['card_w']};
+    pub const STAGE_CARD_H: i32 = {st['card_h']};
+    pub const STAGE_CARD_GAP: i32 = {st['card_gap']};
+    pub const STAGE_CARD_PAD: i32 = {st['card_pad']};
+    pub const STAGE_CARD_RADIUS: i32 = {st['card_radius']};
+    pub const STAGE_TITLE_H: i32 = {st['title_h']};
+    /// 舞台卡顶边到屏幕顶边的距离（DIP）
+    pub const STAGE_TOP: i32 = {st['top']};
 
     pub const RADIUS_SCALE: [i32; {len(g['radius_scale'])}] = {g['radius_scale']};
     pub const SPACING_SCALE: [i32; {len(g['spacing_scale'])}] = {g['spacing_scale']};
@@ -432,6 +442,20 @@ pub mod motion {{
     /// 每帧预算 16.6 ms；dt 最多按 3 个帧周期截断（掉帧不补帧）
     pub const FRAME_BUDGET_MS: f32 = {mo['frame']['budget_ms']};
     pub const DT_CLAMP_FRAMES: i32 = {mo['frame']['dt_clamp_frames']};
+
+    // ---- 灵动岛（M4，独立岛窗）----
+    /// 岛展开的标称时长（ms）：192 → 480 px 要在这段时间内到位（与 `SPRING_SETTLE_MS` 同量级）。
+    pub const ISLAND_EXPAND_MS: i32 = {mo['island']['expand_ms']};
+    /// 悬停进入延迟（ms）：指针在岛上停这么久才展开（macOS 手感，别做成立即）。
+    pub const ISLAND_HOVER_DELAY_MS: u64 = {mo['island']['hover_delay_ms']};
+    /// 离开延迟（ms）：指针离开后这么久收回，避免边缘抖动来回弹。
+    pub const ISLAND_LEAVE_DELAY_MS: u64 = {mo['island']['leave_delay_ms']};
+    /// 岛窗弹簧的定步长推进频率（Hz）：每帧按 1/480 s 子步推进，帧率再高也不改步长。
+    pub const ISLAND_STEP_HZ: f32 = {float(mo['island']['step_hz']):.1f};
+
+    // ---- 台前调度（M5，独立舞台窗）----
+    /// 舞台卡缩略图的刷新周期（ms）：真缩略图要重抓，但绝不能每帧抓
+    pub const STAGE_REFRESH_MS: u32 = {mo['stage']['refresh_ms']};
 }}
 
 // ---- 透明度与比例（不随主题变，但也不许写死在绘制代码里）----

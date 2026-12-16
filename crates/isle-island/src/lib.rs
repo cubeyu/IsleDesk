@@ -22,9 +22,11 @@
 //! - `WM_PAINT` 一律交 `DefWindowProcW`（本窗口只用 `UpdateLayeredWindow` 出画；
 //!   自己处理 WM_PAINT 会变成 7 秒 4.7 万次重绘、CPU 50%+ 的那个坑）
 //!
-//! 关于 `WS_EX_NOREDIRECTIONBITMAP`：它要求由 DirectComposition 提供内容；本窗口走
-//! `UpdateLayeredWindow`（需要重定向表面来落位图），两者不共存。本版**不设**该位，
-//! 实测证据见 `docs/进度.md` 的 M4「卡点登记」。
+//! 关于 `WS_EX_NOREDIRECTIONBITMAP`：M3 之前的注释写过"它要求由 DirectComposition
+//! 提供内容，和 `UpdateLayeredWindow` 不共存"——这条结论**已被 M4 实测推翻**。本机
+//! （Win11 26200 级）设了该位之后窗口 rect / 可见性 / `WindowFromPoint` / 画面全正常
+//! （对照截图 `review/m4/A-noredir-crop.png` ↔ `B-ulw-crop.png`，岛内 y=40 平均亮度
+//! 都是 80.56）。本版**保留**该位，与 Dock / 顶栏 / 舞台三个表面的扩展样式对齐。
 
 #![cfg(windows)]
 

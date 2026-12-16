@@ -44,6 +44,15 @@ name = "isle-appearance"
 version = "0.0.4"
 
 [[package]]
+name = "isle-bar"
+version = "0.0.4"
+dependencies = [
+ "isle-core",
+ "isle-win32",
+ "windows-sys",
+]
+
+[[package]]
 name = "isle-core"
 version = "0.0.4"
 dependencies = [

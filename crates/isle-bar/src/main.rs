@@ -1,0 +1,32 @@
+//! `isled-bar` —— 顶栏独立表面进程。
+//!
+//! 用法：直接跑（无参数）。它自己建 `IsleDeskBarSurface` 窗口并跑消息泵。
+//! `--help` 打印几何与令牌后退出（参数全部来自 `isle_core::tokens`，别在这里另写一套）。
+
+use isle_bar::BarGeom;
+use isle_core::tokens::size;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        let g = BarGeom::for_screen(2560, 144);
+        println!("isled-bar —— IsleDesk 顶栏独立表面（类名 IsleDeskBarSurface）");
+        println!(
+            "  令牌：高 {} DIP / 内边距·距边 {} DIP / 段间距 {} DIP / 圆角 {} DIP",
+            size::BAR_HEIGHT, size::BAR_PAD_X, size::BAR_SEG_GAP, size::BAR_RADIUS
+        );
+        println!(
+            "  几何 @dpi144 屏宽 2560：窗口 {}×{} @({}, {})，左段 {}px，岛让位 [{}, {})，右段起 {}px",
+            g.win_w, g.win_h, g.win_x, g.win_y, g.left_w, g.island_lo, g.island_hi, g.right_x
+        );
+        println!(
+            "  按钮：{}×{} px，刷新 @x={}，退出 @x={}",
+            g.btn_w,
+            g.height,
+            g.refresh_rect().x,
+            g.exit_rect().x
+        );
+        return;
+    }
+    std::process::exit(isle_bar::run());
+}
