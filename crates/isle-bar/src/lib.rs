@@ -1,0 +1,992 @@
+//! 顶栏表面：**一个独立的分层窗口**，左右两段真玻璃，中间给岛的展开态让位。
+//!
+//! 架构红线（和岛同一条，别滑回去）：表面必须是独立顶层窗口，不许画进全屏叠层。
+//! 没有窗口句柄就没有命中测试，鼠标点到按钮上不会有任何反应，v0.0.5 就是这么死的。
+//!
+//! 本模块的做法：
+//! - 类名 `IsleDeskBarSurface`，`WS_POPUP`；扩展样式
+//!   `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP`
+//! - 几何**全部来自 `isle_core::tokens::size`**（DIP，按 DPI 换算成像素），零硬编码：
+//!   `BAR_HEIGHT=36`（@144 → 54 px）、`BAR_PAD_X=12`（@144 → 18 px，**同时**用作窗口
+//!   到屏幕边缘的距离与段内左右内边距）、`BAR_SEG_GAP=16`（@144 → 24 px）、
+//!   `BAR_RADIUS=12`（@144 → 18 px）
+//! - 中间让位的宽度取 `size::ISLAND_W_EXPANDED`（320 DIP → 480 px）：岛在最宽形态下
+//!   也不会被顶栏压住；这一段 alpha 为 0，命中测试会穿过去（分层窗口按像素 alpha 判定）
+//! - 玻璃是**采集桌面再合成**（`apps::capture_screen` → `isle_core::glass::render_plate`），
+//!   左右两段各采一次；采样只在窗口**不可见**时做（先给自己一帧全透明）
+//! - 交互：左段时钟 + 日期；右段「刷新」「退出」两个按钮。点按钮 → `stdout` 留行 +
+//!   可观察后果（刷新 = 重采样；退出 = `WM_ISLEDESK_QUIT` → 进程消失）
+//! - `WM_PAINT` 一律交 `DefWindowProcW`（本窗口只用 `UpdateLayeredWindow` 出画）
+
+#![cfg(windows)]
+
+use core::ffi::c_void;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+    GetWindowRect, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+    SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, MSG, SM_CXSCREEN,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
+
+use isle_core::dock::Rect;
+use isle_core::glass::{PanelSpec, Params, Plate, Sample};
+use isle_core::paint::{Canvas, Rgba};
+use isle_core::tokens::{MaterialKind, color, size};
+use isle_win32::text::{TextAlign, draw_text, measure_text_px};
+
+/// 顶层窗口类名（验收脚本按这个名字找窗口）。
+pub const CLASS_NAME: &str = "IsleDeskBarSurface";
+
+// ---- 窗口消息 / 定时器 id ----
+/// 后景可能变了（本模块自己投递，不在这里抓屏）。
+const WM_BAR_BACKDROP: u32 = WM_APP + 0x71;
+const TIMER_CLOCK: usize = 1;
+const TIMER_POLL: usize = 2;
+const TIMER_DEBOUNCE: usize = 3;
+
+const CLOCK_MS: u32 = 1000;
+const POLL_MS: u32 = 400;
+const DEBOUNCE_MS: u32 = 200;
+const MIN_RESAMPLE_GAP_MS: u64 = 300;
+
+/// 两个按钮之间留的间隙：直接用段间距令牌，不另造常量。
+fn btn_gap(dpi: u32) -> i32 {
+    scale(size::BAR_SEG_GAP, dpi)
+}
+
+/// DIP → 像素（`tokens` 里全是 DIP，文件头写明"绘制前统一乘 DPI 缩放"）。
+pub fn scale(dip: i32, dpi: u32) -> i32 {
+    ((f64::from(dip) * f64::from(dpi) / 96.0)).round() as i32
+}
+
+fn now_ms() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    let mut v: Vec<u16> = s.encode_utf16().collect();
+    v.push(0);
+    v
+}
+
+/// 鼠标消息 lParam 里的客户区坐标。**不读 `GetCursorPos`**：本机有别的进程在抢鼠标，
+/// 读全局指针会把"别人挪的位置"当成用户位置（M3/M4 踩过）。
+fn get_x_lparam(l: LPARAM) -> i32 {
+    (l as u32 & 0xFFFF) as u16 as i16 as i32
+}
+
+fn get_y_lparam(l: LPARAM) -> i32 {
+    ((l as u32 >> 16) & 0xFFFF) as u16 as i16 as i32
+}
+
+#[repr(C)]
+struct TrackMouseEventIn {
+    cb_size: u32,
+    dw_flags: u32,
+    hwnd_track: HWND,
+    dw_hover_time: u32,
+}
+
+const TME_LEAVE: u32 = 0x0000_0002;
+
+#[link(name = "user32")]
+extern "system" {
+    fn TrackMouseEvent(lpevent: *mut TrackMouseEventIn) -> i32;
+}
+
+fn track_leave(hwnd: HWND) -> bool {
+    let mut t = TrackMouseEventIn {
+        cb_size: std::mem::size_of::<TrackMouseEventIn>() as u32,
+        dw_flags: TME_LEAVE,
+        hwnd_track: hwnd,
+        dw_hover_time: 0,
+    };
+    unsafe { TrackMouseEvent(&mut t) != 0 }
+}
+
+// ---------------------------------------------------------------------------
+// 几何
+// ---------------------------------------------------------------------------
+
+/// 顶栏几何（窗口矩形 + 两段玻璃 + 两个按钮，全在**客户区坐标**里）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarGeom {
+    pub dpi: u32,
+    /// `BAR_PAD_X` 换算后的像素：既是窗口到屏幕边缘的距离，也是段内左右内边距。
+    pub pad: i32,
+    pub height: i32,
+    pub radius: i32,
+    /// `BAR_SEG_GAP` 换算后的像素：段与岛之间、按钮之间的间隙。
+    pub gap: i32,
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+    /// 左段（客户区坐标，`x` 恒为 0）。
+    pub left_w: i32,
+    /// 右段起点（客户区坐标）。
+    pub right_x: i32,
+    pub right_w: i32,
+    /// 岛展开态在本窗口里让出的区间（用于诊断与单测）。
+    pub island_lo: i32,
+    pub island_hi: i32,
+    pub btn_w: i32,
+}
+
+impl BarGeom {
+    /// 按屏幕宽与 DPI 算一遍。`screen_w` 是**物理像素**（本机 2560）。
+    pub fn for_screen(screen_w: i32, dpi: u32) -> Self {
+        let pad = scale(size::BAR_PAD_X, dpi);
+        let height = scale(size::BAR_HEIGHT, dpi);
+        let radius = scale(size::BAR_RADIUS, dpi);
+        let gap = scale(size::BAR_SEG_GAP, dpi);
+        let island_w = scale(size::ISLAND_W_EXPANDED, dpi);
+        let win_x = pad;
+        let win_y = pad;
+        let win_w = screen_w - 2 * pad;
+        let win_h = height;
+        // 岛水平居中于屏幕 → 客户区里也让位于屏幕中心 ± island_w/2，再各让 gap。
+        let center_local = screen_w / 2 - win_x;
+        let island_lo = center_local - island_w / 2;
+        let island_hi = center_local + island_w / 2;
+        let left_w = (island_lo - gap).max(0);
+        let right_x = island_hi + gap;
+        let right_w = (win_w - right_x).max(0);
+        let btn_w = height + pad;
+        Self {
+            dpi,
+            pad,
+            height,
+            radius,
+            gap,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            left_w,
+            right_x,
+            right_w,
+            island_lo,
+            island_hi,
+            btn_w,
+        }
+    }
+
+    pub fn left_rect(&self) -> Rect {
+        Rect::new(0, 0, self.left_w, self.height)
+    }
+
+    pub fn right_rect(&self) -> Rect {
+        Rect::new(self.right_x, 0, self.right_w, self.height)
+    }
+
+    /// 「刷新」按钮（右段内左起）。
+    pub fn refresh_rect(&self) -> Rect {
+        let x = self.right_x + self.right_w - self.pad - 2 * self.btn_w - btn_gap(self.dpi);
+        Rect::new(x, 0, self.btn_w, self.height)
+    }
+
+    /// 「退出」按钮（贴右内边距）。
+    pub fn exit_rect(&self) -> Rect {
+        let x = self.right_x + self.right_w - self.pad - self.btn_w;
+        Rect::new(x, 0, self.btn_w, self.height)
+    }
+
+    /// 点在哪个控件上：0 = 刷新，1 = 退出，`None` = 没命中控件。
+    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        if y < 0 || y >= self.height {
+            return None;
+        }
+        let inside = |r: Rect| x >= r.x && x < r.x + r.w;
+        if inside(self.exit_rect()) {
+            Some(1)
+        } else if inside(self.refresh_rect()) {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// 点在哪个玻璃段上：0 = 左段，1 = 右段，`None` = 中间让岛的那一段（可点穿）。
+    pub fn seg_at(&self, x: i32) -> Option<usize> {
+        if x >= 0 && x < self.left_w {
+            Some(0)
+        } else if x >= self.right_x && x < self.right_x + self.right_w {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
+/// 玻璃折射取样外扩（像素）：`DOCK_SHADOW_MARGIN`（12 DIP）。
+fn sample_band(dpi: u32) -> i32 {
+    scale(size::DOCK_SHADOW_MARGIN, dpi)
+}
+
+// ---------------------------------------------------------------------------
+// 状态
+// ---------------------------------------------------------------------------
+
+struct BarState {
+    hwnd: HWND,
+    geom: BarGeom,
+    dib: isle_win32::surface::Dib,
+    /// [0] 左段、[1] 右段
+    plates: [Option<Plate>; 2],
+    glass_ok: [bool; 2],
+    band: i32,
+    clock: String,
+    date: String,
+    /// 0 = 刷新，1 = 退出
+    hover: Option<usize>,
+    tracking_leave: bool,
+    last_resample_ms: u64,
+    resample_count: u32,
+    repaint_count: u32,
+    click_count: u32,
+    refresh_count: u32,
+    last_sig: (isize, i32, i32, i32, i32),
+    present_errs: u32,
+    clock_font: i32,
+    date_font: i32,
+    btn_font: i32,
+}
+
+fn greet_texts() -> (String, String) {
+    let mut st = SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    let dow = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    let wd = dow
+        .get(st.wDayOfWeek as usize)
+        .copied()
+        .unwrap_or("周?");
+    let clock = format!(
+        "{:02}:{:02}",
+        isle_win32::clock::local_minutes_of_day() / 60,
+        isle_win32::clock::local_minutes_of_day() % 60
+    );
+    let date = format!("{}月{}日 {}", st.wMonth, st.wDay, wd);
+    (clock, date)
+}
+
+impl BarState {
+    fn size(&self) -> (i32, i32) {
+        (self.geom.win_w, self.geom.win_h)
+    }
+
+    /// 采一段并合成玻璃板（覆盖该段 + 折射外扩）。
+    fn capture_seg(&self, seg: Rect) -> Option<Plate> {
+        let band = self.band;
+        let sw = seg.w + 2 * band;
+        let sh = seg.h + 2 * band;
+        let x = self.geom.win_x + seg.x - band;
+        let y = self.geom.win_y - band;
+        let bgra = isle_win32::apps::capture_screen(x, y, sw, sh)?;
+        if bgra.len() != (sw * sh) as usize {
+            return None;
+        }
+        let sample = Sample::new(sw, sh, bgra, now_ms());
+        let params = Params::resolve(MaterialKind::LiquidGlass, false, self.geom.dpi, None);
+        let spec = PanelSpec {
+            inset: band,
+            // `tokens` 里的 `BAR_RADIUS` 本来就是 DIP，不用像岛那样从像素除回来。
+            radius_dip: size::BAR_RADIUS,
+        };
+        isle_core::glass::render_plate(&sample, &params, &spec)
+    }
+
+    fn capture_all(&mut self) {
+        let segs = [self.geom.left_rect(), self.geom.right_rect()];
+        for (i, seg) in segs.iter().enumerate() {
+            if seg.w <= 0 {
+                self.plates[i] = None;
+                self.glass_ok[i] = false;
+                continue;
+            }
+            self.plates[i] = self.capture_seg(*seg);
+            self.glass_ok[i] = self.plates[i].is_some();
+        }
+    }
+
+    /// 重画并提交（`UpdateLayeredWindow`）。玻璃板按段裁切 + 重裁圆角。
+    fn paint(&mut self) {
+        let (dw, dh) = self.size();
+        let geom = self.geom;
+        let segs = [geom.left_rect(), geom.right_rect()];
+        let hover = self.hover;
+
+        {
+            let px = self.dib.pixels();
+            for p in px.iter_mut() {
+                *p = 0;
+            }
+
+            // 1) 贴玻璃
+            let mut painted = [false; 2];
+            for (i, seg) in segs.iter().enumerate() {
+                if let Some(plate) = self.plates[i].as_ref() {
+                    if plate.h == seg.h && plate.w == seg.w {
+                        for y in 0..seg.h {
+                            let src = (y * plate.w) as usize;
+                            let dst = (y * dw + seg.x) as usize;
+                            px[dst..dst + seg.w as usize]
+                                .copy_from_slice(&plate.bgra[src..src + seg.w as usize]);
+                        }
+                        painted[i] = true;
+                    }
+                }
+            }
+
+            // 2) 裁圆角 + 降级板 + 内描边
+            let r = geom.radius as f32;
+            for (i, seg) in segs.iter().enumerate() {
+                if seg.w <= 0 {
+                    continue;
+                }
+                if painted[i] {
+                    for y in 0..seg.h {
+                        for x in 0..seg.w {
+                            if isle_core::paint::sdf_round_rect(
+                                x as f32 + 0.5,
+                                y as f32 + 0.5,
+                                *seg,
+                                r,
+                            ) > 0.5
+                            {
+                                px[(y * dw + seg.x + x) as usize] = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut cv = Canvas {
+                px,
+                w: dw,
+                h: dh,
+            };
+            for (i, seg) in segs.iter().enumerate() {
+                if seg.w <= 0 {
+                    continue;
+                }
+                if !painted[i] {
+                    // 采样失败：半透明深色圆角板。明确是降级，不冒充玻璃。
+                    cv.round_rect(*seg, geom.radius, Rgba::black(0.72));
+                }
+                cv.stroke_round_rect(*seg, geom.radius, 1, Rgba::white(0.10));
+            }
+
+            // 3) 按钮底：悬停才亮，亮的是**真命中区域**，不是装饰
+            let btns = [geom.refresh_rect(), geom.exit_rect()];
+            for (i, b) in btns.iter().enumerate() {
+                if hover == Some(i) {
+                    let a = if i == 1 { 0.22 } else { 0.16 };
+                    cv.round_rect(
+                        Rect::new(b.x + 2, b.y + 4, b.w - 4, b.h - 8),
+                        geom.radius / 2,
+                        Rgba::white(a),
+                    );
+                }
+            }
+        }
+
+        // 4) 文字（GDI 掩码 → 预乘合成）
+        let pad = geom.pad;
+        let h = geom.height;
+        let t1 = color::TEXT_1;
+        let t2 = color::TEXT_2;
+        let clock_w = measure_text_px(&self.clock, self.clock_font, false) + 4;
+        draw_text(
+            &mut self.dib,
+            &self.clock,
+            pad,
+            0,
+            clock_w,
+            h,
+            self.clock_font,
+            (t1.r, t1.g, t1.b),
+            0.96,
+            TextAlign::Left,
+            false,
+        );
+        let date_x = pad + clock_w + geom.gap / 2;
+        draw_text(
+            &mut self.dib,
+            &self.date,
+            date_x,
+            0,
+            geom.left_w - date_x - pad,
+            h,
+            self.date_font,
+            (t2.r, t2.g, t2.b),
+            0.90,
+            TextAlign::Left,
+            true,
+        );
+        let btns = [
+            (geom.refresh_rect(), "刷新", 0usize),
+            (geom.exit_rect(), "退出", 1usize),
+        ];
+        for (b, label, idx) in btns {
+            draw_text(
+                &mut self.dib,
+                label,
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                self.btn_font,
+                (t1.r, t1.g, t1.b),
+                if self.hover == Some(idx) { 1.0 } else { 0.86 },
+                TextAlign::Center,
+                true,
+            );
+        }
+
+        let err = isle_win32::surface::present(
+            self.hwnd as isize,
+            &self.dib,
+            geom.win_x,
+            geom.win_y,
+        );
+        if let Err(e) = err {
+            if self.present_errs == 0 {
+                println!("顶栏: present 失败（{}×{}）：{e}", dw, dh);
+            }
+            self.present_errs = self.present_errs.saturating_add(1);
+        }
+        self.repaint_count = self.repaint_count.saturating_add(1);
+    }
+
+    /// 窗口**不可见**时的首帧：采玻璃 + 出画。
+    fn first_paint(&mut self) {
+        self.capture_all();
+        self.last_resample_ms = now_ms();
+        self.paint();
+    }
+
+    /// 窗口**已经可见**时重采：先交一帧全透明把自己从抓屏里摘掉，再抓、再画回来。
+    fn resample_visible(&mut self) {
+        let t0 = now_ms();
+        if t0.saturating_sub(self.last_resample_ms) < MIN_RESAMPLE_GAP_MS {
+            return;
+        }
+        let (dw, dh) = self.size();
+        {
+            let px = self.dib.pixels();
+            for p in px.iter_mut() {
+                *p = 0;
+            }
+        }
+        let _ = isle_win32::surface::present(
+            self.hwnd as isize,
+            &self.dib,
+            self.geom.win_x,
+            self.geom.win_y,
+        );
+        self.capture_all();
+        let t1 = now_ms();
+        self.paint();
+        let t2 = now_ms();
+        self.resample_count = self.resample_count.saturating_add(1);
+        self.last_resample_ms = t2;
+        println!(
+            "顶栏: 重采样 #{} 窗口 {}×{} 透明帧+抓屏+合成 {}ms 重画 {}ms（左玻璃={} 右玻璃={}）",
+            self.resample_count,
+            dw,
+            dh,
+            t1 - t0,
+            t2 - t1,
+            if self.glass_ok[0] { "成功" } else { "失败" },
+            if self.glass_ok[1] { "成功" } else { "失败" }
+        );
+    }
+
+    /// 1 s 时钟：只有分钟（或日期）变了才重画——**重画≠重采样**。
+    fn tick_clock(&mut self) {
+        let (clock, date) = greet_texts();
+        if clock != self.clock || date != self.date {
+            self.clock = clock;
+            self.date = date;
+            self.paint();
+            println!("顶栏: 时钟 {} {} 重画（不重采样）", self.clock, self.date);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 后景签名（只比句柄 + 矩形，不抓屏）
+// ---------------------------------------------------------------------------
+
+fn backdrop_sig() -> (isize, i32, i32, i32, i32) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return (0, 0, 0, 0, 0);
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(fg, &mut r) == 0 {
+            return (fg as isize, 0, 0, 0, 0);
+        }
+        (fg as isize, r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+}
+
+fn schedule_resample(hwnd: HWND) {
+    unsafe {
+        SetTimer(hwnd, TIMER_DEBOUNCE, DEBOUNCE_MS, None);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 消息处理
+// ---------------------------------------------------------------------------
+
+static mut STATE: *mut BarState = core::ptr::null_mut();
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let st_ptr = STATE;
+    match msg {
+        WM_MOUSEMOVE => {
+            if st_ptr.is_null() {
+                return 0;
+            }
+            let st = &mut *st_ptr;
+            if !st.tracking_leave {
+                st.tracking_leave = track_leave(hwnd);
+            }
+            let (lx, ly) = (get_x_lparam(lparam), get_y_lparam(lparam));
+            let hit = st.geom.hit(lx, ly);
+            if hit != st.hover {
+                st.hover = hit;
+                st.paint();
+                match hit {
+                    Some(0) => println!("顶栏: 指针进入「刷新」按钮 ({lx}, {ly})"),
+                    Some(1) => println!("顶栏: 指针进入「退出」按钮 ({lx}, {ly})"),
+                    _ => println!("顶栏: 指针离开按钮 ({lx}, {ly})"),
+                }
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            if st_ptr.is_null() {
+                return 0;
+            }
+            let st = &mut *st_ptr;
+            st.tracking_leave = false;
+            if st.hover.is_some() {
+                st.hover = None;
+                st.paint();
+                println!("顶栏: 指针离开窗口");
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if st_ptr.is_null() {
+                return 0;
+            }
+            let st = &mut *st_ptr;
+            let (lx, ly) = (get_x_lparam(lparam), get_y_lparam(lparam));
+            st.click_count = st.click_count.saturating_add(1);
+            match st.geom.hit(lx, ly) {
+                Some(1) => {
+                    println!(
+                        "顶栏: 左键 #{} 命中「退出」({lx}, {ly}) → PostMessage WM_ISLEDESK_QUIT",
+                        st.click_count
+                    );
+                    unsafe {
+                        PostMessageW(
+                            hwnd,
+                            isle_win32::instance::WM_ISLEDESK_QUIT,
+                            0 as WPARAM,
+                            0 as LPARAM,
+                        );
+                    }
+                }
+                Some(0) => {
+                    st.refresh_count = st.refresh_count.saturating_add(1);
+                    println!(
+                        "顶栏: 左键 #{} 命中「刷新」({lx}, {ly}) → 立即重采样（第 {} 次）",
+                        st.click_count, st.refresh_count
+                    );
+                    // 刷新是用户显式要求，跳过最小间隔：先把 last 清零再说。
+                    st.last_resample_ms = 0;
+                    st.resample_visible();
+                    st.last_sig = backdrop_sig();
+                }
+                _ => {
+                    println!(
+                        "顶栏: 左键 #{} 落在 ({lx}, {ly}) 无控件（段={:?}）",
+                        st.click_count,
+                        st.geom.seg_at(lx)
+                    );
+                }
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            let menu = unsafe { CreatePopupMenu() };
+            if !menu.is_null() {
+                let text = wide("退出 IsleDesk 顶栏");
+                unsafe {
+                    AppendMenuW(menu, 0, 1, text.as_ptr());
+                    let mut pt = POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut pt);
+                    SetForegroundWindow(hwnd);
+                    let cmd = TrackPopupMenu(
+                        menu,
+                        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                        pt.x,
+                        pt.y,
+                        0,
+                        hwnd,
+                        core::ptr::null(),
+                    );
+                    DestroyMenu(menu);
+                    if cmd == 1 {
+                        println!("顶栏: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT");
+                        PostMessageW(
+                            hwnd,
+                            isle_win32::instance::WM_ISLEDESK_QUIT,
+                            0 as WPARAM,
+                            0 as LPARAM,
+                        );
+                    }
+                }
+            }
+            0
+        }
+        isle_win32::instance::WM_ISLEDESK_QUIT => {
+            unsafe {
+                if !st_ptr.is_null() {
+                    let st = &*st_ptr;
+                    println!(
+                        "顶栏: 收到 WM_ISLEDESK_QUIT → DestroyWindow（统计 重采样 {} 次 / 重画 {} 次 / 点击 {} 次 / 刷新 {} 次）",
+                        st.resample_count, st.repaint_count, st.click_count, st.refresh_count
+                    );
+                }
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        // 本窗口只用 UpdateLayeredWindow 出画；WM_PAINT 必须交回默认处理。
+        WM_PAINT => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+            schedule_resample(hwnd);
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_BAR_BACKDROP => {
+            schedule_resample(hwnd);
+            0
+        }
+        WM_TIMER => {
+            if st_ptr.is_null() {
+                return 0;
+            }
+            match wparam {
+                TIMER_CLOCK => unsafe {
+                    let st = &mut *st_ptr;
+                    st.tick_clock();
+                    0
+                },
+                TIMER_POLL => unsafe {
+                    let st = &mut *st_ptr;
+                    let sig = backdrop_sig();
+                    if sig != st.last_sig {
+                        st.last_sig = sig;
+                        schedule_resample(hwnd);
+                    }
+                    KillTimer(hwnd, TIMER_POLL);
+                    SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
+                    0
+                },
+                TIMER_DEBOUNCE => unsafe {
+                    KillTimer(hwnd, TIMER_DEBOUNCE);
+                    let st = &mut *st_ptr;
+                    st.resample_visible();
+                    st.last_sig = backdrop_sig();
+                    0
+                },
+                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        WM_DESTROY => {
+            unsafe {
+                KillTimer(hwnd, TIMER_CLOCK);
+                KillTimer(hwnd, TIMER_POLL);
+                KillTimer(hwnd, TIMER_DEBOUNCE);
+                if !st_ptr.is_null() {
+                    drop(Box::from_raw(st_ptr));
+                }
+                STATE = core::ptr::null_mut();
+                PostQuitMessage(0);
+            }
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 生命周期
+// ---------------------------------------------------------------------------
+
+/// 创建顶栏独立窗口、采玻璃、出首帧，然后自己跑消息泵。
+pub fn run() -> i32 {
+    isle_win32::apps::enable_dpi_awareness();
+    let hinstance = unsafe { GetModuleHandleW(core::ptr::null_mut()) };
+    let class = wide(CLASS_NAME);
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: core::ptr::null_mut(),
+        hCursor: core::ptr::null_mut(),
+        hbrBackground: core::ptr::null_mut(),
+        lpszMenuName: core::ptr::null(),
+        lpszClassName: class.as_ptr(),
+    };
+    if unsafe { RegisterClassW(&wc) } == 0 {
+        eprintln!("顶栏: RegisterClassW 失败（类 {CLASS_NAME}）");
+        return 1;
+    }
+
+    let title = wide("IsleDesk Bar");
+    // 扩展样式：`WS_EX_NOREDIRECTIONBITMAP`(0x00200000) 按 M4 的实测结论保留——
+    // 它和 `UpdateLayeredWindow` 在本机可以共存（旧结论已推翻，见 docs/进度.md M4）。
+    const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
+    let ex = WS_EX_LAYERED
+        | WS_EX_TOOLWINDOW
+        | WS_EX_NOACTIVATE
+        | WS_EX_TOPMOST
+        | WS_EX_NOREDIRECTIONBITMAP;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            hinstance,
+            core::ptr::null::<c_void>(),
+        )
+    };
+    if hwnd.is_null() {
+        eprintln!("顶栏: CreateWindowExW 失败");
+        return 1;
+    }
+
+    let dpi = isle_win32::apps::window_dpi(hwnd as isize);
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let geom = BarGeom::for_screen(screen_w, dpi);
+    let band = sample_band(dpi);
+
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            core::ptr::null_mut(),
+            geom.win_x,
+            geom.win_y,
+            geom.win_w,
+            geom.win_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+
+    let Some(dib) = isle_win32::surface::Dib::new(geom.win_w, geom.win_h) else {
+        eprintln!("顶栏: DIB 创建失败（{}×{}）", geom.win_w, geom.win_h);
+        return 1;
+    };
+
+    let (clock, date) = greet_texts();
+    let mut state = Box::new(BarState {
+        hwnd,
+        geom,
+        dib,
+        plates: [None, None],
+        glass_ok: [false, false],
+        band,
+        clock,
+        date,
+        hover: None,
+        tracking_leave: false,
+        last_resample_ms: 0,
+        resample_count: 0,
+        repaint_count: 0,
+        click_count: 0,
+        refresh_count: 0,
+        last_sig: (0, 0, 0, 0, 0),
+        present_errs: 0,
+        clock_font: scale(size::FONT_SCALE[3], dpi),
+        date_font: scale(size::FONT_SCALE[2], dpi),
+        btn_font: scale(size::FONT_SCALE[2], dpi),
+    });
+    unsafe {
+        STATE = &mut *state as *mut BarState;
+    }
+
+    // 首帧在窗口不可见时采（玻璃里不会出现自己）。
+    state.first_paint();
+
+    let l = geom.left_rect();
+    let r = geom.right_rect();
+    let rb = geom.refresh_rect();
+    let eb = geom.exit_rect();
+    println!(
+        "顶栏: 窗口 0x{:X} 类={} 缓冲 {}×{} 屏宽 {} dpi={} 高 {}px 圆角 {}px",
+        hwnd as usize,
+        CLASS_NAME,
+        geom.win_w,
+        geom.win_h,
+        screen_w,
+        dpi,
+        geom.height,
+        geom.radius
+    );
+    println!(
+        "顶栏: 几何 距边 {}px(BAR_PAD_X 12 DIP) 段间距 {}px(BAR_SEG_GAP 16 DIP) 左段 {}×{} @({},0) 岛让位 [{},{}) 右段 {}×{} @({},0)",
+        geom.pad, geom.gap, l.w, l.h, l.x, geom.island_lo, geom.island_hi, r.w, r.h, r.x
+    );
+    println!(
+        "顶栏: 按钮 刷新 {}×{} @({},0) 退出 {}×{} @({},0) 字体 时钟 {}px 日期 {}px 按钮 {}px",
+        rb.w, rb.h, rb.x, eb.w, eb.h, eb.x, state.clock_font, state.date_font, state.btn_font
+    );
+    println!(
+        "顶栏: 玻璃 左={} 右={}（采样外扩 {}px）/ 后景轮询 {}ms / 去抖 {}ms / 最小间隔 {}ms / WM_PAINT→DefWindowProcW",
+        if state.glass_ok[0] { "采样成功" } else { "采样失败→降级深色板" },
+        if state.glass_ok[1] { "采样成功" } else { "采样失败→降级深色板" },
+        band,
+        POLL_MS,
+        DEBOUNCE_MS,
+        MIN_RESAMPLE_GAP_MS
+    );
+
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    state.paint();
+    state.last_sig = backdrop_sig();
+    unsafe {
+        SetTimer(hwnd, TIMER_CLOCK, CLOCK_MS, None);
+        SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
+    }
+
+    unsafe {
+        let mut msg: MSG = core::mem::zeroed();
+        while GetMessageW(&mut msg, core::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        STATE = core::ptr::null_mut();
+    }
+    0
+}
+
+/// 窗口是否在（诊断用）。
+pub fn is_open() -> bool {
+    unsafe { !STATE.is_null() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g() -> BarGeom {
+        BarGeom::for_screen(2560, 144)
+    }
+
+    #[test]
+    fn 几何全部来自令牌且与冻结几何一致() {
+        let g = g();
+        assert_eq!(g.height, 54, "顶栏高 = BAR_HEIGHT 36 DIP × 1.5");
+        assert_eq!(g.pad, 18, "距边/内边距 = BAR_PAD_X 12 DIP × 1.5");
+        assert_eq!(g.radius, 18, "圆角 = BAR_RADIUS 12 DIP × 1.5");
+        assert_eq!(g.gap, 24, "段间距 = BAR_SEG_GAP 16 DIP × 1.5");
+        assert_eq!(g.win_x, 18);
+        assert_eq!(g.win_y, 18);
+        assert_eq!(g.win_w, 2524, "窗口宽 = 2560 - 2×18");
+        assert_eq!(g.win_h, 54);
+    }
+
+    #[test]
+    fn 中间让开的正是岛展开宽度() {
+        let g = g();
+        assert_eq!(g.island_hi - g.island_lo, 480, "让位宽度 = ISLAND_W_EXPANDED 320 DIP × 1.5");
+        assert_eq!(g.island_lo, 1022, "屏幕 1040 - 窗口原点 18");
+        assert_eq!(g.island_hi, 1502);
+        assert_eq!(g.left_w, 998, "左段 = 1022 - 24");
+        assert_eq!(g.right_x, 1526, "右段起点 = 1502 + 24");
+        assert_eq!(g.right_w, 998, "右段 = 2524 - 1526");
+        assert_eq!(g.left_w, g.right_w, "两段等宽（对称让位）");
+    }
+
+    #[test]
+    fn 按钮落在右段内且互不重叠() {
+        let g = g();
+        let rb = g.refresh_rect();
+        let eb = g.exit_rect();
+        assert_eq!(eb.w, 72, "按钮宽 = 高 54 + 内边距 18");
+        assert!(rb.x > g.right_x, "刷新在右段内");
+        assert!(rb.x + rb.w < eb.x, "刷新与退出不重叠");
+        assert_eq!(eb.x + eb.w, g.right_x + g.right_w - g.pad, "退出贴右内边距");
+        assert_eq!(g.hit(eb.x + 1, 10), Some(1));
+        assert_eq!(g.hit(rb.x + 1, 10), Some(0));
+        assert_eq!(g.hit(g.right_x + 2, 10), None, "段内空白不是控件");
+        assert_eq!(g.hit(0, 10), None, "左段时钟区不是控件");
+    }
+
+    #[test]
+    fn 命中测试不越界() {
+        let g = g();
+        let eb = g.exit_rect();
+        assert_eq!(g.hit(eb.x, g.height), None, "下边界外不算命中");
+        assert_eq!(g.hit(-1, 10), None);
+        assert_eq!(g.hit(10_000, 10), None);
+        assert_eq!(g.seg_at(0), Some(0));
+        assert_eq!(g.seg_at(g.left_w + 1), None, "让位区不属任何段（可点穿）");
+        assert_eq!(g.seg_at(g.right_x), Some(1));
+    }
+
+    #[test]
+    fn 不同_dpi_按比例缩放() {
+        let g96 = BarGeom::for_screen(1280, 96);
+        assert_eq!(g96.height, 36);
+        assert_eq!(g96.pad, 12);
+        assert_eq!(g96.island_hi - g96.island_lo, 320);
+    }
+}

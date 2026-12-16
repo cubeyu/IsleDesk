@@ -1,0 +1,39 @@
+# isle-bar —— 顶栏交互表面（M5）
+#
+# 为什么单独一个 crate：顶栏必须是**独立分层窗口**（`IsleDeskBarSurface`），
+# 不是一个画在全屏叠层上的长条。v0.0.5 把顶栏画进全屏图，结果没有窗口句柄 →
+# 鼠标移过去不理人 → 没有独立玻璃 → 只能靠定时器轮转姿态冒充"交互"。
+#
+# 顶栏和岛的关系：岛在中间上下浮动（收起 192 px / 展开 480 px），顶栏**左右分成两段
+# 玻璃**，中间按岛的展开宽度 + `BAR_SEG_GAP` 让开——那一段 alpha 置 0，
+# 分层窗口的命中测试按像素 alpha 走，所以点击会穿过去落到岛或桌面，绝不抢岛的命中。
+#
+# 依赖只有 `isle-core`（令牌 / 玻璃合成 / 画布）和 `isle-win32`
+# （分层窗口、抓屏、DPI、GDI 文字），保证这个表面能独立编译、独立验证、独立回滚。
+
+[package]
+name = "isle-bar"
+description = "IsleDesk 顶栏交互表面：独立分层窗口 + 左右两段真玻璃 + 时钟 + 刷新/退出按钮"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "isled-bar"
+path = "src/main.rs"
+
+[dependencies]
+isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }

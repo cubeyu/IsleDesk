@@ -124,6 +124,15 @@ pub mod size {
     pub const ISLAND_PAD: i32 = 10;
     pub const ISLAND_RADIUS: i32 = 24;
 
+    pub const STAGE_CARD_W: i32 = 300;
+    pub const STAGE_CARD_H: i32 = 190;
+    pub const STAGE_CARD_GAP: i32 = 22;
+    pub const STAGE_CARD_PAD: i32 = 10;
+    pub const STAGE_CARD_RADIUS: i32 = 16;
+    pub const STAGE_TITLE_H: i32 = 24;
+    /// 舞台卡顶边到屏幕顶边的距离（DIP）
+    pub const STAGE_TOP: i32 = 132;
+
     pub const RADIUS_SCALE: [i32; 13] = [0, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28];
     pub const SPACING_SCALE: [i32; 13] = [2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 56, 72];
     pub const FONT_SCALE: [i32; 7] = [11, 12, 13, 15, 18, 24, 28];
@@ -541,6 +550,10 @@ pub mod motion {
     pub const SPRING_SETTLE_MS: i32 = 350;
     pub const SPRING_OVERSHOOT_PCT: f32 = 1.5;
 
+    /// 每帧预算 16.6 ms；dt 最多按 3 个帧周期截断（掉帧不补帧）
+    pub const FRAME_BUDGET_MS: f32 = 16.6;
+    pub const DT_CLAMP_FRAMES: i32 = 3;
+
     // ---- 灵动岛（M4，独立岛窗）----
     /// 岛展开的标称时长（ms）：192 → 480 px 要在这段时间内到位（与 `SPRING_SETTLE_MS` 同量级）。
     pub const ISLAND_EXPAND_MS: i32 = 340;
@@ -551,9 +564,9 @@ pub mod motion {
     /// 岛窗弹簧的定步长推进频率（Hz）：每帧按 1/480 s 子步推进，帧率再高也不改步长。
     pub const ISLAND_STEP_HZ: f32 = 480.0;
 
-    /// 每帧预算 16.6 ms；dt 最多按 3 个帧周期截断（掉帧不补帧）
-    pub const FRAME_BUDGET_MS: f32 = 16.6;
-    pub const DT_CLAMP_FRAMES: i32 = 3;
+    // ---- 台前调度（M5，独立舞台窗）----
+    /// 舞台卡缩略图的刷新周期（ms）：真缩略图要重抓，但绝不能每帧抓
+    pub const STAGE_REFRESH_MS: u32 = 2000;
 }
 
 // ---- 透明度与比例（不随主题变，但也不许写死在绘制代码里）----
