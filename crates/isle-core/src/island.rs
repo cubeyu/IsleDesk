@@ -42,6 +42,50 @@ const MIN_EXPANDED_H_DIP: i32 = 96;
 /// 卡片里按钮的边长（DIP）。
 const BUTTON_DIP: i32 = 28;
 
+/// 形态切换用的引擎。默认 `Daozai`（岛仔弹簧），见 `tokens::motion::SPRING_*`。
+///
+/// 为什么要有这个枚举：`reduced_motion` 只是"要不要动画"的布尔，"用哪套弹簧"
+/// 是产品可选项（配置里的 `engine`）。两者分开，配置才能写成 `engine = "daozai"`。
+/// 这里只做**参数选择**，推进由调用方按 `tokens::motion::ISLAND_STEP_HZ` 定步长做。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineKind {
+    /// 岛仔（默认）：`x'' = -k(x - target) - c·x'`，`k = ω²`、`c = 2ζω`。
+    #[default]
+    Daozai,
+    /// 无动画：直接落到目标（无障碍"减少动态"或低配机）。
+    Instant,
+}
+
+impl EngineKind {
+    pub const NAMES: [&'static str; 2] = ["daozai", "instant"];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Daozai => "daozai",
+            Self::Instant => "instant",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "daozai" => Some(Self::Daozai),
+            "instant" => Some(Self::Instant),
+            _ => None,
+        }
+    }
+
+    /// 返回 `(omega, zeta)`；`Instant` 给一组"立刻收敛"的值（调用方仍应直接 settle）。
+    pub fn spring_params(self) -> (f32, f32) {
+        match self {
+            Self::Daozai => (
+                crate::tokens::motion::SPRING_OMEGA,
+                crate::tokens::motion::SPRING_ZETA,
+            ),
+            Self::Instant => (0.0, 1.0),
+        }
+    }
+}
+
 /// 岛的三种形态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {

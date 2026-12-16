@@ -541,6 +541,16 @@ pub mod motion {
     pub const SPRING_SETTLE_MS: i32 = 350;
     pub const SPRING_OVERSHOOT_PCT: f32 = 1.5;
 
+    // ---- 灵动岛（M4，独立岛窗）----
+    /// 岛展开的标称时长（ms）：192 → 480 px 要在这段时间内到位（与 `SPRING_SETTLE_MS` 同量级）。
+    pub const ISLAND_EXPAND_MS: i32 = 340;
+    /// 悬停进入延迟（ms）：指针在岛上停这么久才展开（macOS 手感，别做成立即）。
+    pub const ISLAND_HOVER_DELAY_MS: u64 = 200;
+    /// 离开延迟（ms）：指针离开后这么久收回，避免边缘抖动来回弹。
+    pub const ISLAND_LEAVE_DELAY_MS: u64 = 120;
+    /// 岛窗弹簧的定步长推进频率（Hz）：每帧按 1/480 s 子步推进，帧率再高也不改步长。
+    pub const ISLAND_STEP_HZ: f32 = 480.0;
+
     /// 每帧预算 16.6 ms；dt 最多按 3 个帧周期截断（掉帧不补帧）
     pub const FRAME_BUDGET_MS: f32 = 16.6;
     pub const DT_CLAMP_FRAMES: i32 = 3;

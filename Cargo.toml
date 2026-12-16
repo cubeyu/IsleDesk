@@ -5,6 +5,7 @@ members = [
     "crates/isle-appearance",
     "crates/isle-core",
     "crates/isle-dock",
+    "crates/isle-island",
     "crates/isle-win32",
     "crates/isle-selftest",
     "bins/isled",
