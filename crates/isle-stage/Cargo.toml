@@ -1,0 +1,41 @@
+# isle-stage —— 台前调度（舞台）交互表面（M5）
+#
+# 为什么单独一个 crate：舞台卡必须是**独立分层窗口**（`IsleDeskStageSurface`），
+# 不许画进全屏叠层。v0.0.5 把台前调度画成全屏图上的一排方块，没有窗口句柄 →
+# 点不到 → 没有命中测试；卡片里也没有真缩略图，只是画框写标题。
+#
+# 本 crate 的三条硬约束：
+# 1. 独立顶层窗口（类名 `IsleDeskStageSurface`），`WM_PAINT` 交 `DefWindowProcW`；
+# 2. 卡片里的缩略图必须是**真窗口缩略图**，走 `isle_win32::wincap`（PrintWindow →
+#    DWM 边界 + BitBlt 回退），抓不到就降级并明确打日志，绝不画框写标题冒充；
+# 3. 点击卡片真的把目标窗口切到前台（`SetForegroundWindow`），stdout 留行。
+#
+# 依赖只有 `isle-core`（令牌 / 玻璃合成 / 画布）和 `isle-win32`（分层窗口、抓屏、
+# 窗口枚举、真缩略图、GDI 文字），保证这个表面能独立编译、独立验证、独立回滚。
+
+[package]
+name = "isle-stage"
+description = "IsleDesk 台前调度表面：独立分层窗口 + 真窗口缩略图卡片 + 点卡切前台"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "isled-stage"
+path = "src/main.rs"
+
+[dependencies]
+isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }
