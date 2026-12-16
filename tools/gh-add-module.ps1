@@ -10,7 +10,11 @@
 #     -Files crates/isle-win32/src/appicons.rs `
 #     -AppendTo crates/isle-win32/src/lib.rs -AppendLine "pub mod appicons;"
 #
-#   -Files / -AppendTo 都可省略；-Delete 传要删的路径。
+#   -Files / -AppendTo 都可省略；-Delete 传要删的路径，**必须**再加 -AllowDelete 才会真的删。
+#
+#   ！！不要用 `pwsh -NoProfile -File tools/gh-add-module.ps1 -Files @('a','b')`：`-File` 的 argv
+#   解析会把数组拆开错绑，第二个路径可能落进 -Delete 直接把文件删掉（PR #21 就这么删了 docs/进度.md）。
+#   一律在当前会话里 `& tools/gh-add-module.ps1 -Files @('a','b')`。
 
 [CmdletBinding()]
 param(
@@ -18,6 +22,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Message,
     [string[]]$Files = @(),
     [string[]]$Delete = @(),
+    [switch]$AllowDelete,
     [string]$AppendTo = "",
     [string]$AppendLine = "",
     [string]$Repo = "cubeyu/IsleDesk"
@@ -63,6 +68,12 @@ if ($AppendTo -ne "" -and $AppendLine -ne "") {
 }
 
 foreach ($d in $Delete) {
+    # 闸门：删除必须显式带 -AllowDelete。
+    # 血案：`pwsh -File ... -Files @('a.rs','docs/进度.md')` 会把第二个值错绑到 -Delete，
+    # 打印成一堆 "  - path"，合并后 docs/进度.md 从 main 上消失（PR #21 干过这事）。
+    if (-not $AllowDelete) {
+        throw ("拒绝删除 {0}：没有 -AllowDelete。若是想改文件，请直接在当前会话里用 & tools/gh-add-module.ps1 -Files @('a','b')，不要用 pwsh -File 传数组。" -f $d)
+    }
     $entries += [pscustomobject]@{ path = ($d -replace '\\','/'); mode = "100644"; type = "blob"; sha = $null }
     Write-Host "  - $d"
 }
