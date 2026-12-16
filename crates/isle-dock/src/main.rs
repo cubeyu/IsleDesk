@@ -4,6 +4,11 @@
 
 #[cfg(windows)]
 fn main() {
+    // `isled-dock.exe --dump-icons <目录>`：只把三格真图标落成 BMP 然后退出（取证用，不开窗）。
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--dump-icons" {
+        std::process::exit(isle_dock::dump_icons(&args[2]));
+    }
     std::process::exit(isle_dock::run());
 }
 
