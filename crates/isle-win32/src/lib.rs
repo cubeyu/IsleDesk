@@ -34,3 +34,4 @@ pub mod wincap;
 pub mod appicons;
 pub mod thumbnail;
 pub mod appbar;
+pub mod taskbar;
