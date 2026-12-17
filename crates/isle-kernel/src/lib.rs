@@ -295,7 +295,7 @@ impl Kernel {
     }
 
     fn pad_px(&self) -> i32 {
-        isle_stage::scale(isle_core::tokens::size::BAR_PAD_X, self.dpi)
+        isle_stage::scale(isle_core::tokens::size::BAR_SCREEN_MARGIN_X, self.dpi)
     }
 
     /// 基准几何：四个表面**各自 crate 里的规范几何函数**，与开关无关。

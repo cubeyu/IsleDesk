@@ -13,8 +13,9 @@ fn main() {
         let g = BarGeom::for_screen(2560, 144);
         println!("isled-bar —— IsleDesk 顶栏独立表面（类名 IsleDeskBarSurface）");
         println!(
-            "  令牌：高 {} DIP / 内边距·距边 {} DIP / 段间距 {} DIP / 圆角 {} DIP",
+            "  令牌：高 {} DIP / 屏幕边距 {} DIP / 段内内边距 {} DIP / 段间距 {} DIP / 圆角 {} DIP",
             size::BAR_HEIGHT,
+            size::BAR_SCREEN_MARGIN_X,
             size::BAR_PAD_X,
             size::BAR_SEG_GAP,
             size::BAR_RADIUS

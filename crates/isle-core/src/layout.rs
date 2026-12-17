@@ -111,7 +111,7 @@ pub struct Placement {
 
 /// 按当前开关算可用垂直带。
 ///
-/// `pad_px` 是屏幕边距，取 `tokens::bar::BAR_PAD_X` 乘 DPI 后的像素值（144 DPI 下为 18）。
+/// `pad_px` 是屏幕边距，取 `tokens::bar::BAR_SCREEN_MARGIN_X` 乘 DPI 后的像素值（144 DPI 下为 18）。
 pub fn available_band(screen: Size, bar: Option<Rect>, dock: Option<Rect>, pad_px: i32) -> Band {
     let top = match bar {
         Some(r) => r.bottom(),
@@ -180,7 +180,7 @@ mod tests {
     }
 
     const SCREEN: Size = Size::new(2560, 1440);
-    /// `BAR_PAD_X` = 12 DIP × 1.5 = 18 px。
+    /// `BAR_SCREEN_MARGIN_X` = 12 DIP × 1.5 = 18 px。
     const PAD: i32 = 18;
 
     fn all_off_except(keep: &[Surface]) -> Components {
