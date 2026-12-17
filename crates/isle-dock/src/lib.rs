@@ -1145,7 +1145,12 @@ unsafe extern "system" fn wnd_proc(
                 );
                 DestroyMenu(menu);
                 if cmd == 1 {
-                    DestroyWindow(hwnd);
+                    // 统一入口：先投自己，再向内核控制窗补一枪。以前这里直接
+                    // `DestroyWindow`，内核模式下会只剩 Dock 消失、另外三面还在。
+                    let (own, kernel) = isle_win32::instance::request_quit(hwnd as isize);
+                    println!(
+                        "dock: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT（自己={own} 内核={kernel}）"
+                    );
                 }
             }
             0

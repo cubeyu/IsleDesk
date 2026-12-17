@@ -108,7 +108,7 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
     }
 
     if args.quit {
-        return match isle_win32::instance::request_quit() {
+        return match isle_win32::instance::request_quit_running() {
             Ok(()) => {
                 println!("已请求运行中的 IsleDesk 退出。");
                 Ok(crate::exit_code::OK)

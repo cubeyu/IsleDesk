@@ -29,12 +29,12 @@ use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-    GetWindowRect, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, MSG, SM_CXSCREEN,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GetWindowRect, KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, MSG, SM_CXSCREEN, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use isle_core::dock::Rect;
@@ -666,17 +666,9 @@ unsafe extern "system" fn wnd_proc(
             st.click_count = st.click_count.saturating_add(1);
             match st.geom.hit(lx, ly) {
                 Some(1) => {
-                    // 先投给自己（单表面 exe 就是整进程退出），再向内核控制窗补一枪：
-                    // 内核模式下只投给自己的话，另外三个表面会留在屏幕上。
-                    let own = unsafe {
-                        PostMessageW(
-                            hwnd,
-                            isle_win32::instance::WM_ISLEDESK_QUIT,
-                            0 as WPARAM,
-                            0 as LPARAM,
-                        )
-                    };
-                    let kernel = isle_win32::instance::request_kernel_quit();
+                    // 统一入口：先投自己（单表面 exe 就是整进程退出），再向内核控制窗补一枪
+                    // —— 内核模式下只投给自己的话，另外三个表面会留在屏幕上。
+                    let (own, kernel) = isle_win32::instance::request_quit(hwnd as isize);
                     println!(
                         "顶栏: 左键 #{} 命中「退出」({lx}, {ly}) → PostMessage WM_ISLEDESK_QUIT（自己={own} 内核={kernel}）",
                         st.click_count
@@ -723,15 +715,9 @@ unsafe extern "system" fn wnd_proc(
                     );
                     DestroyMenu(menu);
                     if cmd == 1 {
-                        PostMessageW(
-                            hwnd,
-                            isle_win32::instance::WM_ISLEDESK_QUIT,
-                            0 as WPARAM,
-                            0 as LPARAM,
-                        );
-                        let kernel = isle_win32::instance::request_kernel_quit();
+                        let (own, kernel) = isle_win32::instance::request_quit(hwnd as isize);
                         println!(
-                            "顶栏: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT（内核={kernel}）"
+                            "顶栏: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT（自己={own} 内核={kernel}）"
                         );
                     }
                 }

@@ -816,7 +816,7 @@ fn check_dock_live_window() -> Check {
 
     // 先收掉已在跑的同名实例：只发退出信号，兜底不强杀别人的会话。
     if isle_win32::instance::running() {
-        let _ = isle_win32::instance::request_quit();
+        let _ = isle_win32::instance::request_quit_running();
         let deadline = Instant::now() + WAIT_OLD_EXIT;
         while isle_win32::instance::running() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -881,7 +881,7 @@ fn check_dock_live_window() -> Check {
 
     let Some(hwnd) = hwnd else {
         // 收尾：找不到窗口也尝试请求退出，避免孤儿进程。
-        let _ = isle_win32::instance::request_quit();
+        let _ = isle_win32::instance::request_quit_running();
         let exit_deadline = Instant::now() + WAIT_EXIT;
         while Instant::now() < exit_deadline {
             match child.try_wait() {
@@ -1004,7 +1004,7 @@ fn check_dock_live_window() -> Check {
     }
 
     // 收尾：--quit 收掉子进程，3 秒内等它消失；不强杀。
-    let _ = isle_win32::instance::request_quit();
+    let _ = isle_win32::instance::request_quit_running();
     let exit_deadline = Instant::now() + WAIT_EXIT;
     let mut exited = false;
     while Instant::now() < exit_deadline {
