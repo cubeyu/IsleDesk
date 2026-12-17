@@ -32,6 +32,7 @@
 
 use core::ffi::c_void;
 
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
@@ -41,17 +42,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
     GetWindowRect, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
     SetTimer, ShowWindow, TrackPopupMenu, TranslateMessage, MSG, SM_CXSCREEN, SW_SHOWNOACTIVATE,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows_sys::Win32::Foundation::RECT;
 
 use isle_core::dock::{Rect, Spring};
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
 use isle_core::island::{EngineKind, Metrics};
 use isle_core::paint::{Canvas, Rgba};
-use isle_core::tokens::{MaterialKind, motion, size};
+use isle_core::tokens::{motion, size, MaterialKind};
 
 /// 顶层窗口类名（验收脚本按这个名字找窗口）。
 pub const CLASS_NAME: &str = "IsleDeskIslandSurface";
@@ -296,10 +296,7 @@ impl IslandState {
             &self.dib,
             ox,
             oy,
-            0,
-            0,
-            w,
-            h,
+            isle_win32::surface::SrcRect { x: 0, y: 0, w, h },
         );
         if let Err(e) = err {
             // 出画失败只有第一次值得喊（每帧喊会刷屏），但绝不许静默——静默会让
@@ -339,10 +336,7 @@ impl IslandState {
             &self.dib,
             ox,
             oy,
-            0,
-            0,
-            w,
-            h,
+            isle_win32::surface::SrcRect { x: 0, y: 0, w, h },
         );
         self.plate = self.capture_plate();
         self.glass_ok = self.plate.is_some();
@@ -405,7 +399,13 @@ fn backdrop_sig() -> (isize, i32, i32, i32, i32) {
         if GetWindowRect(fg, &mut r) == 0 {
             return (fg as isize, 0, 0, 0, 0);
         }
-        (fg as isize, r.left, r.top, r.right - r.left, r.bottom - r.top)
+        (
+            fg as isize,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+        )
     }
 }
 
@@ -444,7 +444,12 @@ unsafe extern "system" fn wnd_proc(
                 st.hover_count += 1;
                 unsafe {
                     KillTimer(hwnd, TIMER_LEAVE);
-                    SetTimer(hwnd, TIMER_HOVER, motion::ISLAND_HOVER_DELAY_MS as u32, None);
+                    SetTimer(
+                        hwnd,
+                        TIMER_HOVER,
+                        motion::ISLAND_HOVER_DELAY_MS as u32,
+                        None,
+                    );
                 }
                 println!(
                     "岛: 指针进入 ({lx}, {ly}) 宽={}px 悬停延迟 {}ms",
@@ -465,7 +470,12 @@ unsafe extern "system" fn wnd_proc(
             unsafe {
                 KillTimer(hwnd, TIMER_HOVER);
                 if !st.pinned {
-                    SetTimer(hwnd, TIMER_LEAVE, motion::ISLAND_LEAVE_DELAY_MS as u32, None);
+                    SetTimer(
+                        hwnd,
+                        TIMER_LEAVE,
+                        motion::ISLAND_LEAVE_DELAY_MS as u32,
+                        None,
+                    );
                 }
             }
             println!(
@@ -579,7 +589,8 @@ unsafe extern "system" fn wnd_proc(
                         st.expanded = true;
                         println!(
                             "岛: 悬停 {}ms 到期 → 展开（目标 {}px）",
-                            motion::ISLAND_HOVER_DELAY_MS, st.target_w()
+                            motion::ISLAND_HOVER_DELAY_MS,
+                            st.target_w()
                         );
                         start_anim(hwnd);
                     }
@@ -592,7 +603,8 @@ unsafe extern "system" fn wnd_proc(
                         st.expanded = false;
                         println!(
                             "岛: 离开 {}ms 到期 → 收回（目标 {}px）",
-                            motion::ISLAND_LEAVE_DELAY_MS, st.target_w()
+                            motion::ISLAND_LEAVE_DELAY_MS,
+                            st.target_w()
                         );
                         start_anim(hwnd);
                     }
@@ -616,7 +628,11 @@ unsafe extern "system" fn wnd_proc(
                             st.anim_reason,
                             st.width(),
                             elapsed,
-                            if st.glass_ok { "玻璃=真" } else { "玻璃=降级" }
+                            if st.glass_ok {
+                                "玻璃=真"
+                            } else {
+                                "玻璃=降级"
+                            }
                         );
                     }
                     0

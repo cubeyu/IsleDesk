@@ -42,9 +42,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use isle_core::dock::Rect;
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
 use isle_core::paint::{Canvas, Rgba};
-use isle_core::tokens::{MaterialKind, color, motion, size};
-use isle_win32::text::{TextAlign, draw_text};
-use isle_win32::wincap::{StageWindow, capture_thumbnail, list_stage_windows};
+use isle_core::tokens::{color, motion, size, MaterialKind};
+use isle_win32::text::{draw_text, TextAlign};
+use isle_win32::wincap::{capture_thumbnail, list_stage_windows, StageWindow};
 
 /// 顶层窗口类名（验收脚本按这个名字找窗口）。
 pub const CLASS_NAME: &str = "IsleDeskStageSurface";
@@ -64,7 +64,7 @@ const MIN_RESAMPLE_GAP_MS: u64 = 300;
 
 /// DIP → 像素（`tokens` 里全是 DIP）。
 pub fn scale(dip: i32, dpi: u32) -> i32 {
-    ((f64::from(dip) * f64::from(dpi) / 96.0)).round() as i32
+    (f64::from(dip) * f64::from(dpi) / 96.0).round() as i32
 }
 
 fn now_ms() -> u64 {
@@ -160,7 +160,12 @@ impl StageGeom {
 
     /// 第 `i` 张卡（客户区坐标）。
     pub fn card_rect(&self, i: usize) -> Rect {
-        Rect::new(i as i32 * (self.card_w + self.gap), 0, self.card_w, self.card_h)
+        Rect::new(
+            i as i32 * (self.card_w + self.gap),
+            0,
+            self.card_w,
+            self.card_h,
+        )
     }
 
     /// 第 `i` 张卡的缩略图内框（客户区坐标）：标题之下、内边距之上。
@@ -351,7 +356,11 @@ impl StageState {
                 w.hwnd,
                 w.title,
                 w.pid,
-                if thumb.is_some() { "真" } else { "抓不到→降级" },
+                if thumb.is_some() {
+                    "真"
+                } else {
+                    "抓不到→降级"
+                },
                 mean,
                 colors,
                 fp
@@ -359,7 +368,12 @@ impl StageState {
             self.cards.push(Card { win: w, thumb });
         }
         let failed = (0..self.cards.len())
-            .filter(|i| self.cards.get(*i).map(|c| c.thumb.is_none()).unwrap_or(false))
+            .filter(|i| {
+                self.cards
+                    .get(*i)
+                    .map(|c| c.thumb.is_none())
+                    .unwrap_or(false)
+            })
             .count();
         let empty = SLOTS.saturating_sub(self.cards.len());
         println!(
@@ -472,19 +486,15 @@ impl StageState {
 
             // 裁圆角
             let r = geom.radius as f32;
-            for i in 0..SLOTS {
-                if !painted[i] {
+            for (i, &ok) in painted.iter().enumerate() {
+                if !ok {
                     continue;
                 }
                 let card = geom.card_rect(i);
                 for y in 0..card.h {
                     for x in 0..card.w {
-                        if isle_core::paint::sdf_round_rect(
-                            x as f32 + 0.5,
-                            y as f32 + 0.5,
-                            card,
-                            r,
-                        ) > 0.5
+                        if isle_core::paint::sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, card, r)
+                            > 0.5
                         {
                             px[(y * dw + card.x + x) as usize] = 0;
                         }
@@ -493,9 +503,9 @@ impl StageState {
             }
 
             let mut cv = Canvas { px, w: dw, h: dh };
-            for i in 0..SLOTS {
+            for (i, &ok) in painted.iter().enumerate() {
                 let card = geom.card_rect(i);
-                if !painted[i] {
+                if !ok {
                     // 采样失败：半透明深色圆角板（明确降级，不冒充玻璃）。
                     cv.round_rect(card, geom.radius, Rgba::black(0.72));
                 }
@@ -553,7 +563,12 @@ impl StageState {
                 TextAlign::Left,
                 true,
             );
-            if self.cards.get(i).map(|c| c.thumb.is_none()).unwrap_or(false) {
+            if self
+                .cards
+                .get(i)
+                .map(|c| c.thumb.is_none())
+                .unwrap_or(false)
+            {
                 let th = geom.thumb_rect(i);
                 draw_text(
                     &mut self.dib,
@@ -571,12 +586,8 @@ impl StageState {
             }
         }
 
-        let err = isle_win32::surface::present(
-            self.hwnd as isize,
-            &self.dib,
-            geom.win_x,
-            geom.win_y,
-        );
+        let err =
+            isle_win32::surface::present(self.hwnd as isize, &self.dib, geom.win_x, geom.win_y);
         if let Err(e) = err {
             if self.present_errs == 0 {
                 println!("舞台: present 失败（{}×{}）：{e}", dw, dh);
@@ -649,7 +660,13 @@ fn backdrop_sig() -> (isize, i32, i32, i32, i32) {
         if GetWindowRect(fg, &mut r) == 0 {
             return (fg as isize, 0, 0, 0, 0);
         }
-        (fg as isize, r.left, r.top, r.right - r.left, r.bottom - r.top)
+        (
+            fg as isize,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+        )
     }
 }
 
@@ -731,10 +748,7 @@ unsafe extern "system" fn wnd_proc(
                         println!("舞台: 左键 #{} 命中空位 {} ({lx}, {ly})", st.click_count, i);
                     }
                 }
-                None => println!(
-                    "舞台: 左键 #{} 落在卡外 ({lx}, {ly})",
-                    st.click_count
-                ),
+                None => println!("舞台: 左键 #{} 落在卡外 ({lx}, {ly})", st.click_count),
             }
             0
         }
@@ -1026,11 +1040,7 @@ mod tests {
         for i in 0..SLOTS {
             let c = g.card_rect(i);
             let t = g.thumb_rect(i);
-            assert_eq!(
-                c.x,
-                i as i32 * (g.card_w + g.gap),
-                "第 {i} 张卡的左边界"
-            );
+            assert_eq!(c.x, i as i32 * (g.card_w + g.gap), "第 {i} 张卡的左边界");
             assert!(t.x >= c.x + g.pad, "缩略图在内边距之内");
             assert!(t.x + t.w <= c.x + c.w - g.pad, "缩略图右侧不越界");
             assert!(t.y >= c.y + g.title_h, "缩略图在标题之下");
@@ -1048,7 +1058,11 @@ mod tests {
         let g = g();
         assert_eq!(g.hit(5, 5), Some(0));
         assert_eq!(g.hit(g.card_w + g.gap + 5, 5), Some(1));
-        assert_eq!(g.hit(g.card_w + 1, 5), None, "卡之间的间距不是控件（不空手激活隔壁卡）");
+        assert_eq!(
+            g.hit(g.card_w + 1, 5),
+            None,
+            "卡之间的间距不是控件（不空手激活隔壁卡）"
+        );
         assert_eq!(g.hit(-1, 5), None);
         assert_eq!(g.hit(5, -1), None);
         assert_eq!(g.hit(5, g.card_h), None);
@@ -1061,7 +1075,10 @@ mod tests {
         let h = 16;
         let white = vec![0x00FF_FFFFu32; (w * h) as usize];
         let (mean, colors, fp) = thumb_stats(&white, w, h);
-        assert!((mean - 100.0).abs() < 0.01, "全白平均亮度应为 100，实际 {mean}");
+        assert!(
+            (mean - 100.0).abs() < 0.01,
+            "全白平均亮度应为 100，实际 {mean}"
+        );
         assert_eq!(colors, 1, "纯色只有一种颜色");
         assert_eq!(fp, u64::MAX, "全白 8×8 指纹全 1");
 

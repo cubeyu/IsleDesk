@@ -3,17 +3,21 @@
 //! 用法：直接跑（无参数）。它自己建 `IsleDeskBarSurface` 窗口并跑消息泵。
 //! `--help` 打印几何与令牌后退出（参数全部来自 `isle_core::tokens`，别在这里另写一套）。
 
-use isle_bar::BarGeom;
-use isle_core::tokens::size;
-
+#[cfg(windows)]
 fn main() {
+    use isle_bar::BarGeom;
+    use isle_core::tokens::size;
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         let g = BarGeom::for_screen(2560, 144);
         println!("isled-bar —— IsleDesk 顶栏独立表面（类名 IsleDeskBarSurface）");
         println!(
             "  令牌：高 {} DIP / 内边距·距边 {} DIP / 段间距 {} DIP / 圆角 {} DIP",
-            size::BAR_HEIGHT, size::BAR_PAD_X, size::BAR_SEG_GAP, size::BAR_RADIUS
+            size::BAR_HEIGHT,
+            size::BAR_PAD_X,
+            size::BAR_SEG_GAP,
+            size::BAR_RADIUS
         );
         println!(
             "  几何 @dpi144 屏宽 2560：窗口 {}×{} @({}, {})，左段 {}px，岛让位 [{}, {})，右段起 {}px",
@@ -29,4 +33,12 @@ fn main() {
         return;
     }
     std::process::exit(isle_bar::run());
+}
+
+// 整个 crate 是 `#![cfg(windows)]`，非 Windows 编出来是空壳，`run`/`BarGeom` 之类都不存在。
+// 不给这个分支，`cargo clippy --workspace` 会在 Linux 上 E0425/E0432 把 CI 打红。
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("isled-bar 只支持 Windows");
+    std::process::exit(1);
 }

@@ -15,22 +15,20 @@ use std::path::Path;
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
-use windows_sys::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS,
-};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject,
-    GetWindowDC, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, RGBQUAD, SRCCOPY, CAPTUREBLT,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetWindowDC, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    RGBQUAD, SRCCOPY,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 /// `PrintWindow` 标志：让浏览器 / UWP 走硬件合成内容而不是只画客户区背景。
@@ -84,10 +82,7 @@ pub fn list_stage_windows(max: usize) -> Vec<StageWindow> {
     };
     // SAFETY: 回调同步执行，`ctx` 在 `EnumWindows` 返回前一直存活。
     unsafe {
-        let _ = EnumWindows(
-            Some(enum_callback),
-            (&mut ctx as *mut EnumCtx) as LPARAM,
-        );
+        let _ = EnumWindows(Some(enum_callback), (&mut ctx as *mut EnumCtx) as LPARAM);
     }
     ctx.items
 }
@@ -216,12 +211,7 @@ fn exe_file_name(pid: u32) -> String {
         }
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            proc,
-            PROCESS_NAME_WIN32,
-            buf.as_mut_ptr(),
-            &mut len,
-        );
+        let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
         CloseHandle(proc);
         if ok == 0 {
             return String::new();
@@ -246,24 +236,11 @@ fn frame_bounds(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
             std::mem::size_of::<RECT>() as u32,
         );
         if hr >= 0 && rc.right > rc.left && rc.bottom > rc.top {
-            return Some((
-                rc.left,
-                rc.top,
-                rc.right - rc.left,
-                rc.bottom - rc.top,
-            ));
+            return Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
         }
         let mut wr: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut wr) != 0
-            && wr.right > wr.left
-            && wr.bottom > wr.top
-        {
-            Some((
-                wr.left,
-                wr.top,
-                wr.right - wr.left,
-                wr.bottom - wr.top,
-            ))
+        if GetWindowRect(hwnd, &mut wr) != 0 && wr.right > wr.left && wr.bottom > wr.top {
+            Some((wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top))
         } else {
             None
         }
@@ -319,14 +296,8 @@ impl Dib {
                 bmiColors: [RGBQUAD::default(); 1],
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let bmp = CreateDIBSection(
-                dc,
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
-                0,
-            );
+            let bmp =
+                CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
             if bmp.is_null() || bits.is_null() {
                 DeleteDC(dc);
                 return None;
@@ -377,17 +348,7 @@ fn blt_window(hwnd: HWND, w: i32, h: i32) -> Option<Vec<u32>> {
             return None;
         }
         let dib = Dib::new(w, h)?;
-        let ok = BitBlt(
-            dib.dc,
-            0,
-            0,
-            w,
-            h,
-            win_dc,
-            0,
-            0,
-            SRCCOPY | CAPTUREBLT,
-        );
+        let ok = BitBlt(dib.dc, 0, 0, w, h, win_dc, 0, 0, SRCCOPY | CAPTUREBLT);
         ReleaseDC(hwnd, win_dc);
         if ok == 0 {
             return None;
@@ -436,13 +397,7 @@ fn looks_empty(px: &[u32], sw: i32, sh: i32) -> bool {
 // ---------------------------------------------------------------------------
 
 /// 等比裁切铺满：先按目标宽高比居中裁掉两边，再重采样到 `dw×dh`。
-fn resize_cover(
-    src: &[u32],
-    sw: i32,
-    sh: i32,
-    dw: i32,
-    dh: i32,
-) -> Option<Vec<u32>> {
+fn resize_cover(src: &[u32], sw: i32, sh: i32, dw: i32, dh: i32) -> Option<Vec<u32>> {
     if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
         return None;
     }
@@ -540,9 +495,7 @@ fn sample_axis(line: &[f32], src: i32, dst: i32) -> Vec<f32> {
             if weight_sum > 0.0 {
                 acc / weight_sum
             } else {
-                let nearest = center
-                    .round()
-                    .clamp(0.0, (src - 1) as f32) as usize;
+                let nearest = center.round().clamp(0.0, (src - 1) as f32) as usize;
                 line[nearest]
             }
         } else {

@@ -13,9 +13,9 @@
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, DeleteObject, DrawTextW, SelectObject, SetBkMode, SetTextColor,
-    ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HDC, HGDIOBJ,
-    OUT_TT_PRECIS, TRANSPARENT,
+    ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HDC, HGDIOBJ, OUT_TT_PRECIS,
+    TRANSPARENT,
 };
 
 use crate::surface::Dib;
@@ -168,9 +168,7 @@ pub fn draw_text(
 
 fn pack(a: f32, r: f32, g: f32, b: f32) -> u32 {
     let q = |v: f32| -> u32 {
-        if !v.is_finite() {
-            0
-        } else if v <= 0.0 {
+        if !v.is_finite() || v <= 0.0 {
             0
         } else if v >= 255.0 {
             255
