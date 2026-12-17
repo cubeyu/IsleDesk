@@ -305,6 +305,15 @@ struct StageState {
     pending: bool,
 }
 
+/// 卡内圆角裁剪：`x`/`y` 是**卡内局部坐标**，圆角矩形也必须按卡内坐标建。
+///
+/// 用局部坐标去比绝对矩形（卡 0 的 `card.x = 0` 侥幸无事，卡 1/2 依次 +483 px）时
+/// 整张卡都会被判成"在圆角外"而抹成透明 —— 与顶栏右段同一处错位，这里一并锁死。
+fn corner_outside(card: Rect, x: i32, y: i32, radius: f32) -> bool {
+    let local = Rect::new(0, 0, card.w, card.h);
+    isle_core::paint::sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, local, radius) > 0.5
+}
+
 impl StageState {
     /// 采一张卡并合成玻璃板。
     fn capture_card(&self, card: Rect) -> Option<Plate> {
@@ -493,9 +502,7 @@ impl StageState {
                 let card = geom.card_rect(i);
                 for y in 0..card.h {
                     for x in 0..card.w {
-                        if isle_core::paint::sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, card, r)
-                            > 0.5
-                        {
+                        if corner_outside(card, x, y, r) {
                             px[(y * dw + card.x + x) as usize] = 0;
                         }
                     }
@@ -1157,5 +1164,25 @@ mod tests {
             }
         }
         assert!(thumb_usable(&px, w, h), "有结构的帧必须可用");
+    }
+
+    #[test]
+    fn 卡圆角裁剪不整卡抹零() {
+        let geom = StageGeom::for_screen(2560, 144);
+        assert!(
+            geom.card_rect(1).x > 0,
+            "卡 1/2 必须带 x 偏移，否则这条单测测不到回归"
+        );
+        for i in 0..SLOTS {
+            let card = geom.card_rect(i);
+            assert!(
+                !corner_outside(card, card.w / 2, card.h / 2, geom.radius as f32),
+                "卡中心不能被圆角裁掉（整卡抹零 = 卡不显示也点不中），第 {i} 张"
+            );
+            assert!(
+                corner_outside(card, 0, 0, geom.radius as f32),
+                "卡左上角必须裁成圆角，第 {i} 张"
+            );
+        }
     }
 }

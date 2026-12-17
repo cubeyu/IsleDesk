@@ -301,6 +301,15 @@ fn greet_texts() -> (String, String) {
     (clock, date)
 }
 
+/// 段内圆角裁剪：`x`/`y` 是**段内局部坐标**，圆角矩形也必须按段内坐标建。
+///
+/// 拿局部坐标去比绝对矩形（`seg.x = 1526`）时，整段都会被判成"在圆角外"，
+/// 于是右段（含「刷新」「退出」）被整块抹成透明 —— 既不显示也点不中。
+fn corner_outside(seg: Rect, x: i32, y: i32, radius: f32) -> bool {
+    let local = Rect::new(0, 0, seg.w, seg.h);
+    isle_core::paint::sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, local, radius) > 0.5
+}
+
 impl BarState {
     fn size(&self) -> (i32, i32) {
         (self.geom.win_w, self.geom.win_h)
@@ -379,13 +388,7 @@ impl BarState {
                 if painted[i] {
                     for y in 0..seg.h {
                         for x in 0..seg.w {
-                            if isle_core::paint::sdf_round_rect(
-                                x as f32 + 0.5,
-                                y as f32 + 0.5,
-                                *seg,
-                                r,
-                            ) > 0.5
-                            {
+                            if corner_outside(*seg, x, y, r) {
                                 px[(y * dw + seg.x + x) as usize] = 0;
                             }
                         }
@@ -1079,5 +1082,21 @@ mod tests {
         assert_eq!(g96.height, 36);
         assert_eq!(g96.pad, 12);
         assert_eq!(g96.island_hi - g96.island_lo, 320);
+    }
+
+    #[test]
+    fn 右段圆角裁剪不整段抹零() {
+        let g = g();
+        let segs = g.segments(true);
+        let right = *segs.last().unwrap();
+        assert!(right.x > 0, "右段必须带 x 偏移，否则这条单测测不到回归");
+        assert!(
+            !corner_outside(right, right.w / 2, right.h / 2, g.radius as f32),
+            "段中心不能被圆角裁掉（整段抹零 = 右段既不显示也点不中）"
+        );
+        assert!(
+            corner_outside(right, 0, 0, g.radius as f32),
+            "段左上角必须裁成圆角"
+        );
     }
 }
