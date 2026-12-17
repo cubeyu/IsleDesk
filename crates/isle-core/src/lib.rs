@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anim;
 pub mod components;
 pub mod config;
 pub mod dock;

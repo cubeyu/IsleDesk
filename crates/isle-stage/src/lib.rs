@@ -57,6 +57,9 @@ const WM_STAGE_BACKDROP: u32 = WM_APP + 0x81;
 const TIMER_POLL: usize = 1;
 const TIMER_DEBOUNCE: usize = 2;
 const TIMER_REFRESH: usize = 3;
+/// 悬停缓动帧定时器（16 ms 一帧）。
+const TIMER_HOVER: usize = 4;
+const HOVER_FRAME_MS: u32 = 16;
 
 const POLL_MS: u32 = 400;
 const DEBOUNCE_MS: u32 = 200;
@@ -289,6 +292,11 @@ struct StageState {
     cards: Vec<Card>,
     band: i32,
     hover: Option<usize>,
+    /// 悬停缓动幅度（0 = 静止态描边，1 = 悬停态描边）；只乘在"那一份加强"上。
+    hover_amp: f32,
+    hover_from: f32,
+    hover_to: f32,
+    hover_t0: u64,
     tracking_leave: bool,
     last_resample_ms: u64,
     resample_count: u32,
@@ -492,11 +500,26 @@ impl StageState {
         }
     }
 
+    /// 悬停缓动：把"轮廓那一份加强"按 0→1 的幅度在 `motion::HOVER_MS` 内 ease-out 走完。
+    ///
+    /// 与 Dock 同一套口径：进度按真实流逝时间算（16 ms 一帧只是驱动），到 1 时逐像素等于
+    /// 缓动前的悬停态，所以"接了缓动"和"没接"的稳态画面完全一样。
+    fn start_hover_ease(&mut self, hwnd: HWND) {
+        let target = if self.hover.is_some() { 1.0 } else { 0.0 };
+        if (target - self.hover_amp).abs() > f32::EPSILON {
+            self.hover_from = self.hover_amp;
+            self.hover_to = target;
+            self.hover_t0 = isle_win32::glass::monotonic_ms();
+            unsafe { SetTimer(hwnd, TIMER_HOVER, HOVER_FRAME_MS, None) };
+        }
+    }
+
     /// 重画并提交（`UpdateLayeredWindow`）。
     fn paint(&mut self) {
         let (dw, dh) = (self.geom.win_w.max(1), self.geom.win_h.max(1));
         let geom = self.geom;
         let hover = self.hover;
+        let hover_amp = self.hover_amp;
 
         // 1) 玻璃 + 圆角 + 描边 + 缩略图降级底板
         {
@@ -544,9 +567,17 @@ impl StageState {
                     // 采样失败：半透明深色圆角板（明确降级，不冒充玻璃）。
                     cv.round_rect(card, geom.radius, Rgba::black(0.72));
                 }
-                // 悬停：卡片轮廓亮一点（真命中区域，不是装饰）
+                // 悬停：卡片轮廓亮一点（真命中区域，不是装饰）。
+                // 强度按缓动幅度插值：`amp == 0` 逐像素等于静止态（1px / 0.10），
+                // `amp == 1` 逐像素等于缓动前的悬停态（2px / 0.42）。
                 if hover == Some(i) {
-                    cv.stroke_round_rect(card, geom.radius, 2, Rgba::white(0.42));
+                    let w = if hover_amp >= 0.5 { 2 } else { 1 };
+                    cv.stroke_round_rect(
+                        card,
+                        geom.radius,
+                        w,
+                        Rgba::white(0.10 + 0.32 * hover_amp),
+                    );
                 } else {
                     cv.stroke_round_rect(card, geom.radius, 1, Rgba::white(0.10));
                 }
@@ -737,6 +768,7 @@ unsafe extern "system" fn wnd_proc(
             let hit = st.geom.hit(lx, ly);
             if hit != st.hover {
                 st.hover = hit;
+                st.start_hover_ease(hwnd);
                 st.paint();
                 match hit {
                     Some(i) => println!("舞台: 指针进入卡 {} ({lx}, {ly})", i),
@@ -753,6 +785,7 @@ unsafe extern "system" fn wnd_proc(
             st.tracking_leave = false;
             if st.hover.is_some() {
                 st.hover = None;
+                st.start_hover_ease(hwnd);
                 st.paint();
                 println!("舞台: 指针离开窗口");
             }
@@ -872,6 +905,22 @@ unsafe extern "system" fn wnd_proc(
                     st.spawn_refresh();
                     0
                 },
+                TIMER_HOVER => unsafe {
+                    let st = &mut *st_ptr;
+                    let elapsed = isle_win32::glass::monotonic_ms().saturating_sub(st.hover_t0);
+                    let p = isle_core::anim::progress(elapsed, motion::HOVER_MS) as f32;
+                    st.hover_amp = st.hover_from + (st.hover_to - st.hover_from) * p;
+                    if p >= 1.0 {
+                        st.hover_amp = st.hover_to;
+                        KillTimer(hwnd, TIMER_HOVER);
+                    }
+                    st.paint();
+                    println!(
+                        "舞台: 缓动 t={}ms amp={:.2} 悬停={:?}",
+                        elapsed, st.hover_amp, st.hover
+                    );
+                    0
+                },
                 _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
         }
@@ -880,6 +929,7 @@ unsafe extern "system" fn wnd_proc(
                 KillTimer(hwnd, TIMER_POLL);
                 KillTimer(hwnd, TIMER_DEBOUNCE);
                 KillTimer(hwnd, TIMER_REFRESH);
+                KillTimer(hwnd, TIMER_HOVER);
                 if !st_ptr.is_null() {
                     drop(Box::from_raw(st_ptr));
                 }
@@ -1000,6 +1050,10 @@ pub fn run_at(place: Option<(i32, i32)>) -> i32 {
         cards: Vec::new(),
         band,
         hover: None,
+        hover_amp: 0.0,
+        hover_from: 0.0,
+        hover_to: 0.0,
+        hover_t0: 0,
         tracking_leave: false,
         last_resample_ms: 0,
         resample_count: 0,
