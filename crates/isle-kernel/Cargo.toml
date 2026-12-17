@@ -1,0 +1,45 @@
+# isle-kernel —— 宿主（`isled-kernel.exe`）：**一个进程跑四个表面**
+#
+# 规范原文是 `docs/ADR-013-表面插件化.md`（D1–D7）。本 crate 只做四件事：
+# 1. 读 `%APPDATA%\IsleDesk\components.toml` 决定哪些表面要跑（缺文件/缺键 = 全开，
+#    解析失败保留上次有效值）；
+# 2. 每个表面在**自己的线程**上建**自己的顶层窗**（直接复用四个 crate 的 `run`），
+#    停用 = 停线程，**PID 不变**；
+# 3. `ReadDirectoryChangesW` 守 `%APPDATA%\IsleDesk`，200 ms 去抖后 diff，只重建变化的表面；
+# 4. 按 `isle_core::layout` 把停用后的重排落到真实窗口（R1–R4）。
+#
+# 为什么不是把四个表面编成动态库插件：v0.0.x 的验收全靠单表面 exe 跑，砍掉调试入口
+# 等于自断手脚；且 ABI 版本化在只有四个内置表面的阶段是纯成本。ADR-013 D2 已裁定
+# "插件化 = 开关级、同进程"，所以这里是**线程级启停**，不是加载器。
+
+[package]
+name = "isle-kernel"
+description = "IsleDesk 宿主：一进程四表面，components.toml 驱动启停 + 200 ms 去抖热重建"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "isled-kernel"
+path = "src/main.rs"
+
+[dependencies]
+isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+isle-win32 = { workspace = true }
+isle-bar = { workspace = true }
+isle-dock = { workspace = true }
+isle-island = { workspace = true }
+isle-stage = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -82,6 +82,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "isle-kernel"
+version = "0.0.4"
+dependencies = [
+ "isle-bar",
+ "isle-core",
+ "isle-dock",
+ "isle-island",
+ "isle-stage",
+ "isle-win32",
+ "windows-sys",
+]
+
+[[package]]
 name = "isle-selftest"
 version = "0.0.4"
 dependencies = [

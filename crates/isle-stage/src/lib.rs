@@ -861,8 +861,16 @@ unsafe extern "system" fn wnd_proc(
 // 生命周期
 // ---------------------------------------------------------------------------
 
-/// 创建舞台独立窗口、列真窗口、抓真缩略图、采玻璃、出首帧，然后跑消息泵。
+/// 单表面调试入口：位置按规范几何算（M5 行为，一字不改）。
 pub fn run() -> i32 {
+    run_at(None)
+}
+
+/// 宿主（`isled-kernel`）入口：`place` 由 `isle_core::layout::reflow` 算好后传进来。
+///
+/// 只改**窗口位置**，不改卡片布局：卡片全在客户区坐标里，挪窗口不影响命中测试。
+/// 全开组合下宿主传的就是规范几何，与 `run()` 逐值相同。
+pub fn run_at(place: Option<(i32, i32)>) -> i32 {
     isle_win32::apps::enable_dpi_awareness();
     let hinstance = unsafe { GetModuleHandleW(core::ptr::null_mut()) };
     let class = wide(CLASS_NAME);
@@ -879,8 +887,15 @@ pub fn run() -> i32 {
         lpszClassName: class.as_ptr(),
     };
     if unsafe { RegisterClassW(&wc) } == 0 {
-        eprintln!("舞台: RegisterClassW 失败（类 {CLASS_NAME}）");
-        return 1;
+        // 同进程内热重建（停线程再起）第二次起会走到这里：类已经注册过（1410）。
+        // 类注册是进程级的、线程退出不会撤销它，所以"已存在"该复用，不是失败。
+        const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        if err != ERROR_CLASS_ALREADY_EXISTS {
+            eprintln!("舞台: RegisterClassW 失败（类 {CLASS_NAME}）err={err}");
+            return 1;
+        }
+        println!("舞台: 类 {CLASS_NAME} 已注册→复用（热重建）");
     }
 
     // 扩展样式：`WS_EX_NOREDIRECTIONBITMAP`(0x00200000) 按 M4 实测结论保留（与 ULW 可共存）。
@@ -914,7 +929,14 @@ pub fn run() -> i32 {
 
     let dpi = isle_win32::apps::window_dpi(hwnd as isize);
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let geom = StageGeom::for_screen(screen_w, dpi);
+    let geom = {
+        let mut g = StageGeom::for_screen(screen_w, dpi);
+        if let Some((x, y)) = place {
+            g.win_x = x;
+            g.win_y = y;
+        }
+        g
+    };
     let band = sample_band(dpi);
 
     unsafe {
@@ -994,6 +1016,11 @@ pub fn run() -> i32 {
         SetTimer(hwnd, TIMER_REFRESH, motion::STAGE_REFRESH_MS, None);
         SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
     }
+
+    // 进消息泵前把 `state` 的所有权交给 `WM_DESTROY`（那边是 `drop(Box::from_raw(..))`）。
+    // 不 forget 的话，`state` 在 run() 结尾会再 free 一次 —— 堆损坏（0xC0000374），
+    // 单表面 exe 只在退进程那一瞬间踩到，一进程多表面时会把整个宿主带走。
+    core::mem::forget(state);
 
     unsafe {
         let mut msg: MSG = core::mem::zeroed();

@@ -49,6 +49,8 @@ pub const CLASS_NAME: &str = "IsleDeskBarSurface";
 // ---- 窗口消息 / 定时器 id ----
 /// 后景可能变了（本模块自己投递，不在这里抓屏）。
 const WM_BAR_BACKDROP: u32 = WM_APP + 0x71;
+/// 宿主（`isled-kernel`）通知"岛还在不在"：wparam=0 岛停用（中段填玻璃），非 0 岛启用（中段让位，可点穿）。
+pub const WM_BAR_ISLAND: u32 = WM_APP + 0x72;
 const TIMER_CLOCK: usize = 1;
 const TIMER_POLL: usize = 2;
 const TIMER_DEBOUNCE: usize = 3;
@@ -181,6 +183,18 @@ impl BarGeom {
         }
     }
 
+    /// 按岛开关给分段：岛启用时左右两段、中间让开；岛停用时是**一整条**（R1）。
+    ///
+    /// 为什么停用岛要连成一条：中间那 480 px 原来是 alpha=0 让点击穿到岛，
+    /// 岛不在时它就是一截空洞——顶栏中间缺一块比"少一个表面"更难解释。
+    pub fn segments(&self, island_gap: bool) -> Vec<Rect> {
+        if island_gap {
+            vec![self.left_rect(), self.right_rect()]
+        } else {
+            vec![Rect::new(0, 0, self.win_w, self.height)]
+        }
+    }
+
     pub fn left_rect(&self) -> Rect {
         Rect::new(0, 0, self.left_w, self.height)
     }
@@ -241,9 +255,11 @@ struct BarState {
     hwnd: HWND,
     geom: BarGeom,
     dib: isle_win32::surface::Dib,
-    /// [0] 左段、[1] 右段
-    plates: [Option<Plate>; 2],
-    glass_ok: [bool; 2],
+    /// 各段玻璃板，长度随 `island_gap` 变化（岛停用时只有一块整条板）
+    plates: Vec<Option<Plate>>,
+    glass_ok: Vec<bool>,
+    /// 中间是否给岛让位（R1）。由宿主（`isled-kernel`）按 `components.toml` 投递。
+    island_gap: bool,
     band: i32,
     clock: String,
     date: String,
@@ -312,11 +328,11 @@ impl BarState {
     }
 
     fn capture_all(&mut self) {
-        let segs = [self.geom.left_rect(), self.geom.right_rect()];
+        let segs = self.geom.segments(self.island_gap);
+        self.plates = vec![None; segs.len()];
+        self.glass_ok = vec![false; segs.len()];
         for (i, seg) in segs.iter().enumerate() {
             if seg.w <= 0 {
-                self.plates[i] = None;
-                self.glass_ok[i] = false;
                 continue;
             }
             self.plates[i] = self.capture_seg(*seg);
@@ -328,7 +344,8 @@ impl BarState {
     fn paint(&mut self) {
         let (dw, dh) = self.size();
         let geom = self.geom;
-        let segs = [geom.left_rect(), geom.right_rect()];
+        let segs = geom.segments(self.island_gap);
+        let seg_n = segs.len();
         let hover = self.hover;
 
         {
@@ -338,9 +355,9 @@ impl BarState {
             }
 
             // 1) 贴玻璃
-            let mut painted = [false; 2];
+            let mut painted = vec![false; seg_n];
             for (i, seg) in segs.iter().enumerate() {
-                if let Some(plate) = self.plates[i].as_ref() {
+                if let Some(plate) = self.plates.get(i).and_then(|p| p.as_ref()) {
                     if plate.h == seg.h && plate.w == seg.w {
                         for y in 0..seg.h {
                             let src = (y * plate.w) as usize;
@@ -472,6 +489,39 @@ impl BarState {
         self.paint();
     }
 
+    /// R1：岛开关变了 → 给顶栏换分段并重采玻璃。
+    ///
+    /// 不走 `resample_visible`：那条路有 300 ms 最小间隔，改配置后可能被吞掉，
+    /// 留下"旧板数 + 新段数"的错配（表现是降级成深色板）。这里强制走一遍。
+    fn apply_island_gap(&mut self, gap: bool) {
+        self.island_gap = gap;
+        let (dw, dh) = self.size();
+        {
+            let px = self.dib.pixels();
+            for p in px.iter_mut() {
+                *p = 0;
+            }
+        }
+        // 先交透明帧把自己从抓屏里摘掉，否则会把上一帧的自己抓进玻璃
+        let _ = isle_win32::surface::present(
+            self.hwnd as isize,
+            &self.dib,
+            self.geom.win_x,
+            self.geom.win_y,
+        );
+        self.capture_all();
+        self.paint();
+        self.last_resample_ms = now_ms();
+        self.last_sig = backdrop_sig();
+        let segs = self.geom.segments(gap);
+        let widths: Vec<i32> = segs.iter().map(|s| s.w).collect();
+        println!(
+            "顶栏: 岛让位切换 island_gap={gap} 分段 {} 各段宽 {widths:?} 缓冲 {dw}×{dh} 玻璃 {:?}",
+            segs.len(),
+            self.glass_ok
+        );
+    }
+
     /// 窗口**已经可见**时重采：先交一帧全透明把自己从抓屏里摘掉，再抓、再画回来。
     fn resample_visible(&mut self) {
         let t0 = now_ms();
@@ -498,14 +548,14 @@ impl BarState {
         self.resample_count = self.resample_count.saturating_add(1);
         self.last_resample_ms = t2;
         println!(
-            "顶栏: 重采样 #{} 窗口 {}×{} 透明帧+抓屏+合成 {}ms 重画 {}ms（左玻璃={} 右玻璃={}）",
+            "顶栏: 重采样 #{} 窗口 {}×{} 透明帧+抓屏+合成 {}ms 重画 {}ms（段数 {} 各段玻璃={:?}）",
             self.resample_count,
             dw,
             dh,
             t1 - t0,
             t2 - t1,
-            if self.glass_ok[0] { "成功" } else { "失败" },
-            if self.glass_ok[1] { "成功" } else { "失败" }
+            self.glass_ok.len(),
+            self.glass_ok
         );
     }
 
@@ -702,6 +752,20 @@ unsafe extern "system" fn wnd_proc(
             schedule_resample(hwnd);
             0
         }
+        // R1：宿主告诉顶栏"岛还在不在"。岛停用时中段填玻璃连成一条（再不透明，自然就不点穿了）。
+        WM_BAR_ISLAND => {
+            if st_ptr.is_null() {
+                return 0;
+            }
+            let gap = wparam != 0;
+            unsafe {
+                let st = &mut *st_ptr;
+                if st.island_gap != gap {
+                    st.apply_island_gap(gap);
+                }
+            }
+            0
+        }
         WM_TIMER => {
             if st_ptr.is_null() {
                 return 0;
@@ -772,8 +836,15 @@ pub fn run() -> i32 {
         lpszClassName: class.as_ptr(),
     };
     if unsafe { RegisterClassW(&wc) } == 0 {
-        eprintln!("顶栏: RegisterClassW 失败（类 {CLASS_NAME}）");
-        return 1;
+        // 同进程内热重建（停线程再起）第二次起会走到这里：类已经注册过（1410）。
+        // 类注册是进程级的、线程退出不会撤销它，所以"已存在"该复用，不是失败。
+        const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        if err != ERROR_CLASS_ALREADY_EXISTS {
+            eprintln!("顶栏: RegisterClassW 失败（类 {CLASS_NAME}）err={err}");
+            return 1;
+        }
+        println!("顶栏: 类 {CLASS_NAME} 已注册→复用（热重建）");
     }
 
     let title = wide("IsleDesk Bar");
@@ -833,8 +904,9 @@ pub fn run() -> i32 {
         hwnd,
         geom,
         dib,
-        plates: [None, None],
-        glass_ok: [false, false],
+        plates: vec![None, None],
+        glass_ok: vec![false, false],
+        island_gap: true,
         band,
         clock,
         date,
@@ -875,13 +947,13 @@ pub fn run() -> i32 {
         rb.w, rb.h, rb.x, eb.w, eb.h, eb.x, state.clock_font, state.date_font, state.btn_font
     );
     println!(
-        "顶栏: 玻璃 左={} 右={}（采样外扩 {}px）/ 后景轮询 {}ms / 去抖 {}ms / 最小间隔 {}ms / WM_PAINT→DefWindowProcW",
-        if state.glass_ok[0] { "采样成功" } else { "采样失败→降级深色板" },
-        if state.glass_ok[1] { "采样成功" } else { "采样失败→降级深色板" },
+        "顶栏: 玻璃 各段={:?}（采样外扩 {}px）/ 后景轮询 {}ms / 去抖 {}ms / 最小间隔 {}ms / WM_PAINT→DefWindowProcW / 岛让位收发={}",
+        state.glass_ok,
         band,
         POLL_MS,
         DEBOUNCE_MS,
-        MIN_RESAMPLE_GAP_MS
+        MIN_RESAMPLE_GAP_MS,
+        state.island_gap
     );
 
     unsafe {
@@ -893,6 +965,11 @@ pub fn run() -> i32 {
         SetTimer(hwnd, TIMER_CLOCK, CLOCK_MS, None);
         SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
     }
+
+    // 进消息泵前把 `state` 的所有权交给 `WM_DESTROY`（那边是 `drop(Box::from_raw(..))`）。
+    // 不 forget 的话，`state` 在 run() 结尾会再 free 一次 —— 堆损坏（0xC0000374），
+    // 单表面 exe 只在退进程那一瞬间踩到，一进程多表面时会把整个宿主带走。
+    core::mem::forget(state);
 
     unsafe {
         let mut msg: MSG = core::mem::zeroed();
@@ -916,6 +993,28 @@ mod tests {
 
     fn g() -> BarGeom {
         BarGeom::for_screen(2560, 144)
+    }
+
+    #[test]
+    fn 岛停用时顶栏是一整条不再让位() {
+        let g = g();
+        // 岛启用：两段，中间留出岛让位（M5 实测就是这一种）
+        let two = g.segments(true);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0], g.left_rect());
+        assert_eq!(two[1], g.right_rect());
+        // 两段之间是岛让位：不重叠，且合起来不够整窗宽（那段空洞就是留给岛的）
+        assert!(two[0].right() < two[1].x, "左右两段之间必须留出岛让位");
+        assert!(
+            two[0].w + two[1].w < g.win_w,
+            "带让位时两段之和必须小于整窗宽（{} < {}）",
+            two[0].w + two[1].w,
+            g.win_w
+        );
+        // 岛停用：一整条盖满全窗——中段有玻璃，不再是 alpha=0，自然也不点穿
+        let one = g.segments(false);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0], Rect::new(0, 0, g.win_w, g.height));
     }
 
     #[test]
