@@ -7,9 +7,9 @@
 //! - 类名 `IsleDeskBarSurface`，`WS_POPUP`；扩展样式
 //!   `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP`
 //! - 几何**全部来自 `isle_core::tokens::size`**（DIP，按 DPI 换算成像素），零硬编码：
-//!   `BAR_HEIGHT=36`（@144 → 54 px）、`BAR_PAD_X=12`（@144 → 18 px，**同时**用作窗口
-//!   到屏幕边缘的距离与段内左右内边距）、`BAR_SEG_GAP=16`（@144 → 24 px）、
-//!   `BAR_RADIUS=12`（@144 → 18 px）
+//!   `BAR_HEIGHT=36`（@144 → 54 px）、`BAR_SCREEN_MARGIN_X=12`（@144 → 18 px，窗口到
+//!   屏幕边缘的距离）、`BAR_PAD_X=12`（@144 → 18 px，段内左右内边距）、
+//!   `BAR_SEG_GAP=16`（@144 → 24 px）、`BAR_RADIUS=12`（@144 → 18 px）
 //! - 中间让位的宽度取 `size::ISLAND_W_EXPANDED`（320 DIP → 480 px）：岛在最宽形态下
 //!   也不会被顶栏压住；这一段 alpha 为 0，命中测试会穿过去（分层窗口按像素 alpha 判定）
 //! - 玻璃是**采集桌面再合成**（`apps::capture_screen` → `isle_core::glass::render_plate`），
@@ -123,7 +123,9 @@ fn track_leave(hwnd: HWND) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BarGeom {
     pub dpi: u32,
-    /// `BAR_PAD_X` 换算后的像素：既是窗口到屏幕边缘的距离，也是段内左右内边距。
+    /// `BAR_SCREEN_MARGIN_X` 换算后的像素：窗口到屏幕边缘的距离（只管落位）。
+    pub margin: i32,
+    /// `BAR_PAD_X` 换算后的像素：段内左右内边距（文字离段边、按钮贴段右边）。
     pub pad: i32,
     pub height: i32,
     pub radius: i32,
@@ -147,14 +149,17 @@ pub struct BarGeom {
 impl BarGeom {
     /// 按屏幕宽与 DPI 算一遍。`screen_w` 是**物理像素**（本机 2560）。
     pub fn for_screen(screen_w: i32, dpi: u32) -> Self {
+        // 两个数分开取：屏幕边距管窗口落位，段内内边距管按钮/文字离段边。
+        // 现在两者都是 12 DIP（@144 → 18 px），拆开后几何与 M5 实测逐值一致。
+        let margin = scale(size::BAR_SCREEN_MARGIN_X, dpi);
         let pad = scale(size::BAR_PAD_X, dpi);
         let height = scale(size::BAR_HEIGHT, dpi);
         let radius = scale(size::BAR_RADIUS, dpi);
         let gap = scale(size::BAR_SEG_GAP, dpi);
         let island_w = scale(size::ISLAND_W_EXPANDED, dpi);
-        let win_x = pad;
-        let win_y = pad;
-        let win_w = screen_w - 2 * pad;
+        let win_x = margin;
+        let win_y = margin;
+        let win_w = screen_w - 2 * margin;
         let win_h = height;
         // 岛水平居中于屏幕 → 客户区里也让位于屏幕中心 ± island_w/2，再各让 gap。
         let center_local = screen_w / 2 - win_x;
@@ -166,6 +171,7 @@ impl BarGeom {
         let btn_w = height + pad;
         Self {
             dpi,
+            margin,
             pad,
             height,
             radius,
@@ -934,8 +940,8 @@ pub fn run() -> i32 {
         hwnd as usize, CLASS_NAME, geom.win_w, geom.win_h, screen_w, dpi, geom.height, geom.radius
     );
     println!(
-        "顶栏: 几何 距边 {}px(BAR_PAD_X 12 DIP) 段间距 {}px(BAR_SEG_GAP 16 DIP) 左段 {}×{} @({},0) 岛让位 [{},{}) 右段 {}×{} @({},0)",
-        geom.pad, geom.gap, l.w, l.h, l.x, geom.island_lo, geom.island_hi, r.w, r.h, r.x
+        "顶栏: 几何 距边 {}px(BAR_SCREEN_MARGIN_X 12 DIP) 段内 {}px(BAR_PAD_X 12 DIP) 段间距 {}px(BAR_SEG_GAP 16 DIP) 左段 {}×{} @({},0) 岛让位 [{},{}) 右段 {}×{} @({},0)",
+        geom.margin, geom.pad, geom.gap, l.w, l.h, l.x, geom.island_lo, geom.island_hi, r.w, r.h, r.x
     );
     println!(
         "顶栏: 按钮 刷新 {}×{} @({},0) 退出 {}×{} @({},0) 字体 时钟 {}px 日期 {}px 按钮 {}px",
@@ -1016,7 +1022,11 @@ mod tests {
     fn 几何全部来自令牌且与冻结几何一致() {
         let g = g();
         assert_eq!(g.height, 54, "顶栏高 = BAR_HEIGHT 36 DIP × 1.5");
-        assert_eq!(g.pad, 18, "距边/内边距 = BAR_PAD_X 12 DIP × 1.5");
+        assert_eq!(
+            g.margin, 18,
+            "距边 = BAR_SCREEN_MARGIN_X 12 DIP × 1.5（只管窗口落位）"
+        );
+        assert_eq!(g.pad, 18, "段内内边距 = BAR_PAD_X 12 DIP × 1.5（只管段内）");
         assert_eq!(g.radius, 18, "圆角 = BAR_RADIUS 12 DIP × 1.5");
         assert_eq!(g.gap, 24, "段间距 = BAR_SEG_GAP 16 DIP × 1.5");
         assert_eq!(g.win_x, 18);
@@ -1072,6 +1082,7 @@ mod tests {
     fn 不同_dpi_按比例缩放() {
         let g96 = BarGeom::for_screen(1280, 96);
         assert_eq!(g96.height, 36);
+        assert_eq!(g96.margin, 12);
         assert_eq!(g96.pad, 12);
         assert_eq!(g96.island_hi - g96.island_lo, 320);
     }

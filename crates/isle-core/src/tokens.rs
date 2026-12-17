@@ -113,6 +113,9 @@ pub mod size {
     pub const DOCK_HOT_ZONE: i32 = 4;
 
     pub const BAR_HEIGHT: i32 = 36;
+    /// 顶栏窗口到屏幕左 / 右 / 上边缘的距离（DIP）。**只**管窗口落位。
+    pub const BAR_SCREEN_MARGIN_X: i32 = 12;
+    /// 段内左右内边距（DIP）：文字离段边、按钮贴段右边。**不**参与窗口落位。
     pub const BAR_PAD_X: i32 = 12;
     pub const BAR_SEG_GAP: i32 = 16;
     pub const BAR_RADIUS: i32 = 12;
