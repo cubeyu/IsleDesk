@@ -159,16 +159,25 @@ impl BarGeom {
         let island_w = scale(size::ISLAND_W_EXPANDED, dpi);
         let win_x = margin;
         let win_y = margin;
-        let win_w = screen_w - 2 * margin;
+        // 屏比两边距还窄时窗口宽度收到 ≥1：绝不出零/负宽度（DIB 建不出来）。
+        let win_w = (screen_w - 2 * margin).max(1);
         let win_h = height;
         // 岛水平居中于屏幕 → 客户区里也让位于屏幕中心 ± island_w/2，再各让 gap。
+        // 窄屏上岛让位区间夹进窗口：宁可少让几像素，也不许算出负宽度或越界坐标。
         let center_local = screen_w / 2 - win_x;
-        let island_lo = center_local - island_w / 2;
-        let island_hi = center_local + island_w / 2;
-        let left_w = (island_lo - gap).max(0);
-        let right_x = island_hi + gap;
+        let island_lo = (center_local - island_w / 2).clamp(0, win_w);
+        let island_hi = (center_local + island_w / 2).clamp(island_lo, win_w);
+        let left_w = (island_lo - gap).clamp(0, win_w);
+        let right_x = (island_hi + gap).clamp(0, win_w);
         let right_w = (win_w - right_x).max(0);
-        let btn_w = height + pad;
+        // 右段窄到塞不下「刷新 + 退出」时按钮宽退回 0：宁可这两个按钮不出现，
+        // 也不许它们跑到左段上面去接管点击（`hit` 用零宽矩形，永不命中）。
+        let btn_px = height + pad;
+        let btn_w = if 2 * btn_px + btn_gap(dpi) + 2 * pad <= right_w {
+            btn_px
+        } else {
+            0
+        };
         Self {
             dpi,
             margin,
@@ -212,13 +221,13 @@ impl BarGeom {
     /// 「刷新」按钮（右段内左起）。
     pub fn refresh_rect(&self) -> Rect {
         let x = self.right_x + self.right_w - self.pad - 2 * self.btn_w - btn_gap(self.dpi);
-        Rect::new(x, 0, self.btn_w, self.height)
+        Rect::new(x.max(self.right_x), 0, self.btn_w, self.height)
     }
 
     /// 「退出」按钮（贴右内边距）。
     pub fn exit_rect(&self) -> Rect {
         let x = self.right_x + self.right_w - self.pad - self.btn_w;
-        Rect::new(x, 0, self.btn_w, self.height)
+        Rect::new(x.max(self.right_x), 0, self.btn_w, self.height)
     }
 
     /// 点在哪个控件上：0 = 刷新，1 = 退出，`None` = 没命中控件。
@@ -1101,5 +1110,144 @@ mod tests {
             corner_outside(right, 0, 0, g.radius as f32),
             "段左上角必须裁成圆角"
         );
+    }
+}
+
+#[cfg(test)]
+mod dpi_matrix {
+    use super::*;
+
+    fn g(screen_w: i32, dpi: u32) -> BarGeom {
+        BarGeom::for_screen(screen_w, dpi)
+    }
+
+    /// 冻结分辨率：与 M5 真机实测逐值相同。任何一个数变了就是回归。
+    #[test]
+    fn 冻结几何_2560x1440_144dpi() {
+        let b = g(2560, 144);
+        assert_eq!((b.win_x, b.win_y), (18, 18));
+        assert_eq!((b.win_w, b.win_h), (2524, 54));
+        assert_eq!(b.left_w, 998);
+        assert_eq!((b.island_lo, b.island_hi), (1022, 1502));
+        assert_eq!((b.right_x, b.right_w), (1526, 998));
+        assert_eq!(b.btn_w, 72);
+        assert_eq!((b.refresh_rect().x, b.refresh_rect().w), (2338, 72));
+        assert_eq!((b.exit_rect().x, b.exit_rect().w), (2434, 72));
+        // 段高与按钮高都等于顶栏高
+        assert_eq!(b.left_rect().h, 54);
+        assert_eq!(b.exit_rect().h, 54);
+    }
+
+    /// 同一块屏，四档 DPI：边距/段/按钮全按比例，岛让位仍居中。
+    #[test]
+    fn 四档_dpi_同屏缩放() {
+        let b = g(2560, 96);
+        assert_eq!((b.win_x, b.win_w, b.win_h), (12, 2536, 36));
+        assert_eq!((b.island_lo, b.island_hi), (1108, 1428));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (1092, 1444, 1092));
+        assert_eq!(
+            (b.btn_w, b.refresh_rect().x, b.exit_rect().x),
+            (48, 2412, 2476)
+        );
+
+        let b = g(2560, 120);
+        assert_eq!((b.win_x, b.win_w, b.win_h), (15, 2530, 45));
+        assert_eq!((b.island_lo, b.island_hi), (1065, 1465));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (1045, 1485, 1045));
+        assert_eq!(
+            (b.btn_w, b.refresh_rect().x, b.exit_rect().x),
+            (60, 2375, 2455)
+        );
+
+        let b = g(2560, 144);
+        assert_eq!((b.win_x, b.win_w, b.win_h), (18, 2524, 54));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (998, 1526, 998));
+
+        let b = g(2560, 192);
+        assert_eq!((b.win_x, b.win_w, b.win_h), (24, 2512, 72));
+        assert_eq!((b.island_lo, b.island_hi), (936, 1576));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (904, 1608, 904));
+        assert_eq!(
+            (b.btn_w, b.refresh_rect().x, b.exit_rect().x),
+            (96, 2264, 2392)
+        );
+    }
+
+    /// 同一档 DPI，四种屏：窗口宽度跟着屏走，岛仍水平居中。
+    #[test]
+    fn 四种屏_144dpi_落位() {
+        let b = g(1920, 144);
+        assert_eq!((b.win_x, b.win_w), (18, 1884));
+        assert_eq!((b.island_lo, b.island_hi), (702, 1182));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (678, 1206, 678));
+        assert_eq!((b.refresh_rect().x, b.exit_rect().x), (1698, 1794));
+
+        let b = g(2560, 144);
+        assert_eq!((b.win_w, b.left_w, b.right_w), (2524, 998, 998));
+
+        let b = g(3440, 144);
+        assert_eq!((b.win_x, b.win_w), (18, 3404));
+        assert_eq!((b.island_lo, b.island_hi), (1462, 1942));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (1438, 1966, 1438));
+        assert_eq!((b.refresh_rect().x, b.exit_rect().x), (3218, 3314));
+
+        let b = g(3840, 144);
+        assert_eq!((b.win_x, b.win_w), (18, 3804));
+        assert_eq!((b.island_lo, b.island_hi), (1662, 2142));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (1638, 2166, 1638));
+        assert_eq!((b.refresh_rect().x, b.exit_rect().x), (3618, 3714));
+    }
+
+    /// 屏比内容还窄：全部夹在窗口内，按钮不越段、不出负数宽高。
+    #[test]
+    fn 窄屏退化夹取() {
+        let b = g(640, 144);
+        assert_eq!((b.win_x, b.win_w, b.win_h), (18, 604, 54));
+        assert_eq!((b.island_lo, b.island_hi), (62, 542));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (38, 566, 38));
+        assert_eq!(b.btn_w, 0, "右段塞不下两个按钮 → 宽退回 0");
+        assert_eq!(b.refresh_rect().w, 0);
+        assert_eq!(b.exit_rect().w, 0);
+        assert!(b.refresh_rect().x >= b.right_x && b.exit_rect().x >= b.right_x);
+
+        // 极窄 + 200%：岛让位铺满整条、两段归零
+        let b = g(320, 192);
+        assert_eq!((b.win_x, b.win_w, b.win_h), (24, 272, 72));
+        assert_eq!((b.island_lo, b.island_hi), (0, 272));
+        assert_eq!((b.left_w, b.right_x, b.right_w), (0, 272, 0));
+        assert_eq!(b.btn_w, 0);
+        assert_eq!(b.hit(200, 10), None, "窄屏上不该有按钮可点");
+    }
+
+    /// 不变量：DPI × 分辨率全矩阵下窗口与两段都不越界、不出负数。
+    #[test]
+    fn 矩阵不越界() {
+        for dpi in [96_u32, 120, 144, 192] {
+            for sw in [1920_i32, 2560, 3440, 3840, 1280, 1024, 640, 320] {
+                let b = g(sw, dpi);
+                let tag = format!("dpi={dpi} 屏宽={sw}");
+                assert!(b.win_w > 0 && b.win_h > 0, "{tag} 窗口 {b:?}");
+                assert!(
+                    b.win_x >= 0 && b.win_x + b.win_w <= sw.max(b.win_w),
+                    "{tag} 窗口越界"
+                );
+                assert!(
+                    b.left_w >= 0 && b.right_w >= 0 && b.btn_w >= 0,
+                    "{tag} 负宽"
+                );
+                assert!(b.island_lo <= b.island_hi, "{tag} 岛让位反向");
+                assert!(b.left_w <= b.island_lo, "{tag} 左段压到岛");
+                assert!(b.right_x >= b.island_hi, "{tag} 右段压到岛");
+                assert!(b.right_x + b.right_w <= b.win_w, "{tag} 右段越界");
+                for r in [b.refresh_rect(), b.exit_rect()] {
+                    assert!(r.w >= 0 && r.h > 0, "{tag} 按钮尺寸 {r:?}");
+                    assert!(r.x >= b.right_x, "{tag} 按钮跑到段外 {r:?}");
+                    assert!(
+                        r.w == 0 || r.x + r.w <= b.right_x + b.right_w,
+                        "{tag} 按钮越右"
+                    );
+                }
+            }
+        }
     }
 }
