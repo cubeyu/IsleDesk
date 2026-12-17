@@ -314,6 +314,32 @@ fn corner_outside(card: Rect, x: i32, y: i32, radius: f32) -> bool {
     isle_core::paint::sdf_round_rect(x as f32 + 0.5, y as f32 + 0.5, local, radius) > 0.5
 }
 
+/// 卡玻璃加厚：在合成好的玻璃板上再压一层同色墨。
+///
+/// `LiquidGlass` 的填充 token 是 `fill #161D2E @0.12` → `fill_2 @0.30`（整屏共用的
+/// 液态玻璃配方，改 token 会连带顶栏 / Dock / 岛一起变）。卡面下沿与四角会露出大片
+/// 纯壁纸，白壁纸下卡内亮度接近 255 时白字标题直接糊掉，所以**只给卡**补一层墨：
+/// `out = ink * a + plate * (1 - a)`，`a = CARD_GLASS_EXTRA_ALPHA`。
+///
+/// 这是「观感统一轮 ①」的唯一改动点：把 `CARD_GLASS_EXTRA_ALPHA` 调回 `0.0` 即
+/// 逐像素回到 M5 的卡玻璃，可单独回滚。
+const CARD_GLASS_EXTRA_ALPHA: f32 = 0.38;
+
+fn thicken_card_plate(plate: &mut Plate) {
+    if CARD_GLASS_EXTRA_ALPHA <= 0.0 {
+        return;
+    }
+    let ink = isle_core::tokens::Color::rgba(22, 29, 46, CARD_GLASS_EXTRA_ALPHA);
+    for px in plate.bgra.iter_mut() {
+        // 圆角外是 alpha=0 的透明像素：over 一层半透明墨会把它染成"半透明墨点"，
+        // 屏幕上是圆角上一圈脏边，必须跳过。
+        if (*px >> 24) == 0 {
+            continue;
+        }
+        isle_core::glass::blend_premul(px, ink, 1.0);
+    }
+}
+
 impl StageState {
     /// 采一张卡并合成玻璃板。
     fn capture_card(&self, card: Rect) -> Option<Plate> {
@@ -332,7 +358,9 @@ impl StageState {
             inset: band,
             radius_dip: size::STAGE_CARD_RADIUS,
         };
-        isle_core::glass::render_plate(&sample, &params, &spec)
+        let mut plate = isle_core::glass::render_plate(&sample, &params, &spec)?;
+        thicken_card_plate(&mut plate);
+        Some(plate)
     }
 
     fn capture_all(&mut self) {
@@ -1183,6 +1211,29 @@ mod tests {
                 corner_outside(card, 0, 0, geom.radius as f32),
                 "卡左上角必须裁成圆角，第 {i} 张"
             );
+        }
+    }
+
+    #[test]
+    fn 卡玻璃加厚把白底压暗且不动圆角外像素() {
+        // 白底不透明像素 + 一个圆角外的透明像素。
+        let mut plate = Plate {
+            w: 4,
+            h: 4,
+            bgra: vec![0xFFFF_FFFF; 16],
+        };
+        plate.bgra[0] = 0;
+        thicken_card_plate(&mut plate);
+        assert_eq!(plate.bgra[0], 0, "圆角外的透明像素不许被染色成半透明墨点");
+        let a = CARD_GLASS_EXTRA_ALPHA;
+        let expect = (46.0 * a + 255.0 * (1.0 - a)).round() as i32;
+        for (i, px) in plate.bgra.iter().enumerate().skip(1) {
+            let b = (*px & 0xFF) as i32;
+            assert!(
+                (b - expect).abs() <= 1,
+                "第 {i} 个像素：白底加厚后应压到 {expect} 附近，实际 {b}"
+            );
+            assert_eq!(*px >> 24, 255, "不透明像素加厚后仍必须不透明");
         }
     }
 }
