@@ -31,12 +31,12 @@ use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-    GetWindowRect, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, MSG, SM_CXSCREEN,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GetWindowRect, KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, MSG, SM_CXSCREEN, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_SHOWNOACTIVATE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use isle_core::dock::Rect;
@@ -840,12 +840,9 @@ unsafe extern "system" fn wnd_proc(
                     );
                     DestroyMenu(menu);
                     if cmd == 1 {
-                        println!("舞台: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT");
-                        PostMessageW(
-                            hwnd,
-                            isle_win32::instance::WM_ISLEDESK_QUIT,
-                            0 as WPARAM,
-                            0 as LPARAM,
+                        let (own, kernel) = isle_win32::instance::request_quit(hwnd as isize);
+                        println!(
+                            "舞台: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT（自己={own} 内核={kernel}）"
                         );
                     }
                 }

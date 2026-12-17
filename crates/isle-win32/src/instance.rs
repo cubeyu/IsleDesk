@@ -81,8 +81,10 @@ pub fn running() -> bool {
     find_window().is_some()
 }
 
-/// 请求正在运行的实例退出；返回是否投递成功。
-pub fn request_quit() -> Result<(), WinError> {
+/// `isled.exe --quit` 的入口：向正在运行的内核窗口投 `WM_ISLEDESK_QUIT`。
+///
+/// 与表面「退出」共用同一个消息，但不自己投自己 —— 本函数就是从命令行发起的整机退出。
+pub fn request_quit_running() -> Result<(), WinError> {
     let hwnd = find_window().ok_or_else(|| WinError::unsupported("未找到运行中的 IsleDesk"))?;
     let ok = unsafe { PostMessageW(hwnd as HWND, WM_ISLEDESK_QUIT, 0 as WPARAM, 0 as LPARAM) };
     if ok == 0 {
@@ -109,9 +111,9 @@ pub fn request_reload() -> Result<(), WinError> {
 /// —— 表面上点「退出」如果只投给自己，内核模式下另外三个表面会留在屏幕上。
 pub const KERNEL_CONTROL_CLASS: &str = "IsleDeskKernelControl";
 
-/// 请正在运行的内核退出（整机退出）；没有内核在跑时返回 `false`。
+/// `--quit` 与四个表面「退出」共用的内核侧入口。
 ///
-/// 与 `--quit` 走同一入口（控制窗 → `WM_ISLEDESK_QUIT`），单表面 exe 不受影响。
+/// 找不到控制窗（单表面 exe 模式）时返回 `false`，调用方只走自己那一枪。
 pub fn request_kernel_quit() -> bool {
     let class = wide(KERNEL_CONTROL_CLASS);
     let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
@@ -119,6 +121,26 @@ pub fn request_kernel_quit() -> bool {
         return false;
     }
     unsafe { PostMessageW(hwnd as HWND, WM_ISLEDESK_QUIT, 0 as WPARAM, 0 as LPARAM) != 0 }
+}
+
+/// 表面「退出」的唯一入口：先投自己、再向内核控制窗补一枪。
+///
+/// 返回 `(自己投递成功, 找到并通知了内核)`。
+///
+/// 语义统一成「整机退出」的理由：内核模式下四个表面是**同一进程的四个窗口**，只投自己
+/// 会留下另外三个（历史 bug：舞台右键「退出」只销毁舞台，内核与顶栏/Dock/岛还在）。
+/// 单表面 exe 模式下 `request_kernel_quit()` 找不到控制窗返回 `false`，
+/// 于是行为退化成「只退自己」，正是调试入口需要的样子。
+pub fn request_quit(hwnd_self: RawHandle) -> (bool, bool) {
+    let own = unsafe {
+        PostMessageW(
+            hwnd_self as HWND,
+            WM_ISLEDESK_QUIT,
+            0 as WPARAM,
+            0 as LPARAM,
+        ) != 0
+    };
+    (own, request_kernel_quit())
 }
 
 #[cfg(test)]
