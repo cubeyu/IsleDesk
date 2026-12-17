@@ -666,18 +666,21 @@ unsafe extern "system" fn wnd_proc(
             st.click_count = st.click_count.saturating_add(1);
             match st.geom.hit(lx, ly) {
                 Some(1) => {
-                    println!(
-                        "顶栏: 左键 #{} 命中「退出」({lx}, {ly}) → PostMessage WM_ISLEDESK_QUIT",
-                        st.click_count
-                    );
-                    unsafe {
+                    // 先投给自己（单表面 exe 就是整进程退出），再向内核控制窗补一枪：
+                    // 内核模式下只投给自己的话，另外三个表面会留在屏幕上。
+                    let own = unsafe {
                         PostMessageW(
                             hwnd,
                             isle_win32::instance::WM_ISLEDESK_QUIT,
                             0 as WPARAM,
                             0 as LPARAM,
-                        );
-                    }
+                        )
+                    };
+                    let kernel = isle_win32::instance::request_kernel_quit();
+                    println!(
+                        "顶栏: 左键 #{} 命中「退出」({lx}, {ly}) → PostMessage WM_ISLEDESK_QUIT（自己={own} 内核={kernel}）",
+                        st.click_count
+                    );
                 }
                 Some(0) => {
                     st.refresh_count = st.refresh_count.saturating_add(1);
@@ -720,12 +723,15 @@ unsafe extern "system" fn wnd_proc(
                     );
                     DestroyMenu(menu);
                     if cmd == 1 {
-                        println!("顶栏: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT");
                         PostMessageW(
                             hwnd,
                             isle_win32::instance::WM_ISLEDESK_QUIT,
                             0 as WPARAM,
                             0 as LPARAM,
+                        );
+                        let kernel = isle_win32::instance::request_kernel_quit();
+                        println!(
+                            "顶栏: 菜单「退出」→ PostMessage WM_ISLEDESK_QUIT（内核={kernel}）"
                         );
                     }
                 }

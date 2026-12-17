@@ -103,6 +103,24 @@ pub fn request_reload() -> Result<(), WinError> {
     }
 }
 
+/// 内核控制窗类名（message-only，只收退出信号）。
+///
+/// 放在 `isle-win32` 是为了让各个**表面**能在不依赖 `isle-kernel` 的前提下请求整机退出
+/// —— 表面上点「退出」如果只投给自己，内核模式下另外三个表面会留在屏幕上。
+pub const KERNEL_CONTROL_CLASS: &str = "IsleDeskKernelControl";
+
+/// 请正在运行的内核退出（整机退出）；没有内核在跑时返回 `false`。
+///
+/// 与 `--quit` 走同一入口（控制窗 → `WM_ISLEDESK_QUIT`），单表面 exe 不受影响。
+pub fn request_kernel_quit() -> bool {
+    let class = wide(KERNEL_CONTROL_CLASS);
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe { PostMessageW(hwnd as HWND, WM_ISLEDESK_QUIT, 0 as WPARAM, 0 as LPARAM) != 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
