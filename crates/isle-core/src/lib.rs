@@ -5,12 +5,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod components;
 pub mod config;
 pub mod dock;
 pub mod glass;
 pub mod hotkey;
 pub mod input;
 pub mod island;
+pub mod layout;
 pub mod paint;
 pub mod paths;
 pub mod preview;
@@ -19,8 +21,10 @@ pub mod surface;
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。
 pub mod tokens;
 
+pub use components::{Components, ComponentsError, LoadOutcome, Surface, SurfaceToggle};
 pub use config::{Config, ConfigError, ConfigIssue, LoadedConfig, MigrationError, SCHEMA_VERSION};
 pub use hotkey::{HotkeyError, HotkeyKey, HotkeySpec};
 pub use island::{Action, Form, Island, Item, Kind, Origin};
+pub use layout::{available_band, reflow, stage_shift, Band, Baseline, Placement, Rect, Size};
 pub use preview::{effective_mode, luminance_at, next_switch, SwitchPoint};
 pub use surface::{kind_of, Appearance};

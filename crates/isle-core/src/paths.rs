@@ -18,6 +18,11 @@ pub fn config_path() -> PathBuf {
     app_data_dir().join("config.toml")
 }
 
+/// `components.toml` 路径：表面启停开关（ADR-013）。
+pub fn components_path() -> PathBuf {
+    app_data_dir().join("components.toml")
+}
+
 /// 日志文件路径。
 pub fn log_path() -> PathBuf {
     app_data_dir().join("isled.log")
@@ -37,6 +42,8 @@ mod tests {
         let dir = app_data_dir();
         assert!(dir.ends_with("IsleDesk"));
         assert!(config_path().ends_with("config.toml"));
+        assert!(components_path().ends_with("components.toml"));
+        assert_eq!(components_path().parent().unwrap(), dir);
         assert_eq!(config_path().parent().unwrap(), dir);
         assert!(log_path().ends_with("isled.log"));
     }

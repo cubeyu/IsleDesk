@@ -94,7 +94,14 @@ const DIB_H: i32 = PANEL_H + 2 * PAD_Y; // 136
 const WIN_X: i32 = PANEL_X + PANEL_W / 2 - DIB_W / 2; // 770
 const WIN_Y: i32 = PANEL_Y - PAD_Y; // 1294
 
-const CLASS: &str = "IsleDeskDockSurface";
+/// 规范几何（窗口矩形，物理像素）：`isled-kernel` 算重排基准用。
+/// 与开窗时用的是同一组常量，不另写公式。
+pub fn nominal_rect() -> (i32, i32, i32, i32) {
+    (WIN_X, WIN_Y, DIB_W, DIB_H)
+}
+
+pub const CLASS_NAME: &str = "IsleDeskDockSurface";
+const CLASS: &str = CLASS_NAME;
 
 /// `TrackMouseEvent` 与 `WM_MOUSELEAVE` 在 windows-sys 里挂在未启用的 feature 下。
 /// 为一个函数多开一个 feature 门不划算，这里直接声明（与 winuser.h 一致）。
@@ -886,6 +893,20 @@ fn on_hover_change(hwnd: HWND, st: &mut DockState) {
 /// 判据（写进 `docs/进度.md`）：缩略图必须**非全黑**（给平均亮度、唯一颜色数），
 /// 内容变了再抓一次能看出差别。所以这里把这三个数字直接打到 stdout，别让验收靠眼看。
 fn update_preview(st: &mut DockState) {
+    // 懒建（ADR-013 D6）：不悬停就没有这个窗口。
+    // 之前是启动即 `Preview::create()`，留下一个 1×1 隐藏窗在 `EnumWindows` 里，
+    // 会让"哪个表面在跑"的判断多一个幽灵项；改成首次真需要时才建。
+    if st.hover.is_some() && st.preview.is_none() {
+        st.preview = Preview::create();
+        println!(
+            "dock: 缩略图浮层懒建（首次悬停）→ {}",
+            if st.preview.is_some() {
+                "成功"
+            } else {
+                "建不起来→降级"
+            }
+        );
+    }
     let Some(p) = st.preview.as_mut() else {
         return;
     };
@@ -1134,6 +1155,18 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
+        // 宿主（`isled-kernel`）停用 Dock：干净关窗、退消息泵，线程随之结束（PID 不变）。
+        m if m == isle_win32::instance::WM_ISLEDESK_QUIT => {
+            if !st_ptr.is_null() {
+                let st = &*st_ptr;
+                println!(
+                    "dock: 收到 WM_ISLEDESK_QUIT → DestroyWindow（统计 重采样 {} 次）",
+                    st.resample_count
+                );
+            }
+            DestroyWindow(hwnd);
+            0
+        }
         WM_DESTROY => {
             if !st_ptr.is_null() {
                 KillTimer(hwnd, TIMER_POLL);
@@ -1252,7 +1285,7 @@ pub fn run() -> i32 {
         hover: None,
         pointer_x: 0.0,
         geo: Geo::rest(),
-        preview: Preview::create(),
+        preview: None,
         tracking_leave: false,
         glass_ok: false,
         last_resample_ms: 0,
@@ -1304,11 +1337,10 @@ pub fn run() -> i32 {
         alpha_stats
     );
     println!(
-        "dock: 鱼眼 峰值 {:.4}× 半径 {}px 行基准 {}px（闭式解弹性带：falloff=1−3u²+2u³，位移=amp·R·F(u)） 缩略图浮层={}",
+        "dock: 鱼眼 峰值 {:.4}× 半径 {}px 行基准 {}px（闭式解弹性带：falloff=1−3u²+2u³，位移=amp·R·F(u)） 缩略图浮层=未建（懒建：首次悬停才建，避免 1×1 隐藏窗污染表面枚举）",
         MAGNIFY_MAX_SCALE,
         MAGNIFY_RANGE,
-        ROW_W,
-        if state.preview.is_some() { "已建" } else { "建不起来→降级" }
+        ROW_W
     );
 
     unsafe {
@@ -1351,6 +1383,11 @@ pub fn run() -> i32 {
         state.hook_foreground != 0,
         state.hook_location != 0
     );
+
+    // 进消息泵前把 `state` 的所有权交给 `WM_DESTROY`（那边是 `drop(Box::from_raw(..))`）。
+    // 不 forget 的话，`state` 在 run() 结尾会再 free 一次 —— 堆损坏（0xC0000374），
+    // 单表面 exe 只在退进程那一瞬间踩到，一进程多表面时会把整个宿主带走。
+    core::mem::forget(state);
 
     unsafe {
         let mut msg: MSG = core::mem::zeroed();
