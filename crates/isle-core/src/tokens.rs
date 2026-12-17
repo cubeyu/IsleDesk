@@ -569,7 +569,7 @@ pub mod motion {
 
     // ---- 台前调度（M5，独立舞台窗）----
     /// 舞台卡缩略图的刷新周期（ms）：真缩略图要重抓，但绝不能每帧抓
-    pub const STAGE_REFRESH_MS: u32 = 2000;
+    pub const STAGE_REFRESH_MS: u32 = 1000;
 }
 
 // ---- 透明度与比例（不随主题变，但也不许写死在绘制代码里）----

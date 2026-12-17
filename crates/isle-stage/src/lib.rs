@@ -16,7 +16,7 @@
 //! - 卡片玻璃是**采集桌面再合成**（`apps::capture_screen` → `isle_core::glass::render_plate`），
 //!   每张卡各采一次；采样只在窗口**不可见**时做
 //! - 点卡片 → `SetForegroundWindow(目标 hwnd)` + `stdout` 留行
-//! - 缩略图按 `motion::STAGE_REFRESH_MS`（2000 ms）重抓；**重抓缩略图 ≠ 重采样玻璃**，
+//! - 缩略图按 `motion::STAGE_REFRESH_MS`（真源 `design/tokens.json` 的 `motion.stage.refresh_ms`）重抓；**重抓缩略图 ≠ 重采样玻璃**，
 //!   两个计数器分开统计（验收 E 说的"空闲 10 s 重采样 0 次"指的是玻璃）
 //! - `WM_PAINT` 一律交 `DefWindowProcW`（本窗口只用 `UpdateLayeredWindow` 出画）
 
