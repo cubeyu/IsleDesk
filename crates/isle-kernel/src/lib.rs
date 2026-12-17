@@ -51,7 +51,7 @@ const SPAWN_WAIT_MS: u64 = 5000;
 const STOP_WAIT_MS: u64 = 3000;
 
 /// 控制窗类名：`isled-kernel --quit` 靠它找窗，不靠进程名。
-pub const CONTROL_CLASS: &str = "IsleDeskKernelControl";
+pub const CONTROL_CLASS: &str = isle_win32::instance::KERNEL_CONTROL_CLASS;
 pub const CONTROL_TITLE: &str = "IsleDesk Kernel Control";
 
 /// 四个真表面（`Widgets` 没有实现，按 D5 只保留开关）。
