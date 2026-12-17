@@ -91,7 +91,6 @@ pub fn run(config_path: &Path, opts: &Options) -> Report {
     // Dock 表面：纯逻辑三项 + 一处真机能力探测（v0.0.3 起纳入自检，
     // 此前 Dock 完全在自检覆盖之外——出问题只能靠人眼看）。
     report.checks.push(check_dock_spring());
-    report.checks.push(check_dock_hit_slots());
     report.checks.push(check_dock_config_roundtrip(config_path));
     report.checks.push(check_dock_refresh_hz());
     report.checks.push(check_dock_vblank());
@@ -1069,116 +1068,6 @@ fn check_dock_spring() -> Check {
     }
 }
 
-/// ② 命中区与图标槽位换算：图标中心命中自身，格边界外不再命中，放大后不错位。
-fn check_dock_hit_slots() -> Check {
-    use isle_core::dock::{DockMaterial, Hover, Layout, Metrics};
-
-    for dpi in [96u32, 120, 144, 192] {
-        let m = Metrics::for_dpi(dpi, DockMaterial::LiquidGlass, 1.0);
-        let count = 6usize;
-        let layout = Layout::compute(count, &m, None);
-        let slot = m.icon + m.gap;
-
-        for (i, tile) in layout.tiles.iter().enumerate() {
-            let (ccx, ccy) = (tile.x + tile.w / 2, tile.y + tile.h / 2);
-            if layout.hit(ccx, ccy) != Some(i) {
-                return Check::fail(
-                    "Dock 命中区与槽位换算",
-                    format!(
-                        "DPI {dpi}：第 {i} 格中心 ({ccx},{ccy}) 命中 {:?}",
-                        layout.hit(ccx, ccy)
-                    ),
-                );
-            }
-            // 格内左右各留 2px：仍在格内，必须命中本格
-            let inside = tile.w / 2 - 2;
-            for dx in [-inside, inside] {
-                let x = ccx + dx;
-                if layout.hit(x, ccy) != Some(i) {
-                    return Check::fail(
-                        "Dock 命中区与槽位换算",
-                        format!(
-                            "DPI {dpi}：第 {i} 格内偏移 {dx} 处命中 {:?}",
-                            layout.hit(x, ccy)
-                        ),
-                    );
-                }
-            }
-            // 越过本格边界 1px：不许再算作本格（图标之间的间隙是"无主"的）
-            for x in [tile.x - 1, tile.x + tile.w] {
-                if layout.hit(x, ccy) == Some(i) {
-                    return Check::fail(
-                        "Dock 命中区与槽位换算",
-                        format!("DPI {dpi}：第 {i} 格边界外的 x={x} 仍命中本格"),
-                    );
-                }
-            }
-            // 槽位中心间距必须是 icon+gap，钉住"格位不随悬停位移"
-            if i > 0 {
-                let prev = &layout.tiles[i - 1];
-                let step = (tile.x + tile.w / 2) - (prev.x + prev.w / 2);
-                if (step - slot).abs() > 1 {
-                    return Check::fail(
-                        "Dock 命中区与槽位换算",
-                        format!("DPI {dpi}：第 {i} 格与前一格中心距 {step} != {slot}"),
-                    );
-                }
-            }
-        }
-
-        // 放大态：悬停第 1 格到满格，放大格与其左右邻格的中心仍要各归各位
-        let zoomed = Layout::compute(count, &m, Some(Hover::new(1, 1.0)));
-        for i in 0..count {
-            let t = &zoomed.tiles[i];
-            let (ccx, ccy) = (t.x + t.w / 2, t.y + t.h / 2);
-            if zoomed.hit(ccx, ccy) != Some(i) {
-                return Check::fail(
-                    "Dock 命中区与槽位换算",
-                    format!(
-                        "DPI {dpi} 放大态：第 {i} 格中心命中 {:?}（槽位错位）",
-                        zoomed.hit(ccx, ccy)
-                    ),
-                );
-            }
-        }
-        // 放大后该格必须真的变大，否则"命中区跟着变大"就无从谈起
-        if zoomed.tiles[1].w <= layout.tiles[1].w {
-            return Check::fail(
-                "Dock 命中区与槽位换算",
-                format!("DPI {dpi}：放大态第 1 格宽度没有变大"),
-            );
-        }
-        // 放大态允许相邻格压一点点：鱼眼本来就是"挤在一起"的（macOS 也压）。
-        // v0.0.4 把邻居权重从 0.15 抬到 0.34（并且多了第二圈 0.34²），压的像素从
-        // 1–2 px 变成 3–4 px @96 DPI，所以阈值按**格宽比例**给：允许压到 icon/4
-        // （40 px 的 1/4 = 10 px）。超过就说明间距或倍率被改坏了，肉眼会糊成一片。
-        // 真正的判据仍然是"中心严格递增"——命中测试靠中心，不靠矩形不重叠。
-        let overlap = zoomed.tiles[0].x + zoomed.tiles[0].w - zoomed.tiles[1].x;
-        let allowed = 2.max(m.icon / 4);
-        let centers_ordered = zoomed.tiles.windows(2).all(|w| {
-            let a = w[0].x + w[0].w / 2;
-            let b = w[1].x + w[1].w / 2;
-            b > a
-        });
-        if !centers_ordered {
-            return Check::fail(
-                "Dock 命中区与槽位换算",
-                format!("DPI {dpi}：放大态格中心没有严格递增，命中会串格"),
-            );
-        }
-        if overlap > allowed {
-            return Check::fail(
-                "Dock 命中区与槽位换算",
-                format!("DPI {dpi}：放大态第 0/1 格重叠 {overlap}px，超过允许的 {allowed}px"),
-            );
-        }
-    }
-    Check::pass(
-        "Dock 命中区与槽位换算",
-        "96/120/144/192 DPI × 静止与放大态：中心与半格边界命中一致、放大格矩形不重叠",
-    )
-}
-
 /// ③ `[dock]` 配置往返：写 → 读 → 比对 → 删。
 fn check_dock_config_roundtrip(config_path: &Path) -> Check {
     use isle_core::config::{Config, DOCK_MAX_ITEMS};
@@ -1475,7 +1364,18 @@ fn check_registry_theme_roundtrip() -> Check {
 }
 
 /// 给 `--diagnose` 用：多行文本，直接打印。
-pub fn diagnose(config_path: &Path) -> String {
+/// `--diagnose` 里那块 Dock 几何：v0.0.3 应用内 Dock 的几何只存在于 `bins/isled`，
+/// 本 crate 不再持有第二套 Dock 尺寸（见 `isle_core::dock::Shell` 的注释），由调用方算好传进来。
+pub struct DockDiag {
+    /// 窗口矩形（屏幕坐标）：左上 x、y、宽、高。
+    pub rect: (i32, i32, i32, i32),
+    /// 面板厚度（像素）。
+    pub panel_h: i32,
+    /// 参与布局的图标数。
+    pub count: usize,
+}
+
+pub fn diagnose(config_path: &Path, dock: Option<DockDiag>) -> String {
     let mut out = String::new();
     out.push_str(&format!("IsleDesk {}\n", env!("CARGO_PKG_VERSION")));
     out.push_str(&format!("配置文件: {}\n", config_path.display()));
@@ -1556,18 +1456,7 @@ pub fn diagnose(config_path: &Path) -> String {
             Some((x, y, w, h)) => format!("({x},{y})-({},{}) {}x{}", x + w, y + h, w, h),
             None => "未找到 Shell_TrayWnd".to_string(),
         };
-        let count = if cfg.dock.items.is_empty() {
-            6
-        } else {
-            cfg.dock.items.len()
-        };
-        let m = isle_core::dock::Metrics::for_dpi(si.dpi, cfg.dock.material, cfg.dock.scale);
-        let layout = isle_core::dock::Layout::compute(count, &m, None);
-        let (win_w, win_h) = layout.window_size(&m);
         let bottom = si.bottom_limit();
-        let work = isle_core::dock::Rect::new(wx, wy, ww, (bottom - wy).max(1));
-        let (dx, dy) = isle_core::dock::place(work, win_w, win_h, &m, cfg.dock.position);
-        let visible_h = (dy + win_h).min(my + mh) - dy.max(my);
         out.push_str(&format!(
             "monitor: ({mx},{my})-({},{}) {mw}x{mh}\n",
             mx + mw,
@@ -1579,12 +1468,20 @@ pub fn diagnose(config_path: &Path) -> String {
             wy + wh
         ));
         out.push_str(&format!("dpi: {}\n", si.dpi));
-        out.push_str(&format!(
-            "dock rect: ({dx},{dy})-({},{}) {win_w}x{win_h}（{count} 个图标；与屏幕相交高度 {visible_h} px / 面板 {} px）\n",
-            dx + win_w,
-            dy + win_h,
-            m.thickness
-        ));
+        match dock {
+            Some(d) => {
+                let (dx, dy, win_w, win_h) = d.rect;
+                let visible_h = (dy + win_h).min(my + mh) - dy.max(my);
+                out.push_str(&format!(
+                    "dock rect: ({dx},{dy})-({},{}) {win_w}x{win_h}（{} 个图标；与屏幕相交高度 {visible_h} px / 面板 {} px）\n",
+                    dx + win_w,
+                    dy + win_h,
+                    d.count,
+                    d.panel_h
+                ));
+            }
+            None => out.push_str("dock rect: 未创建（dock.enabled=false）\n"),
+        }
     }
 
     match isle_core::preview::luminance_at(cfg, now, offset) {

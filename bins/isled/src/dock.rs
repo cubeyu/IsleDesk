@@ -18,11 +18,13 @@ use std::time::{Duration, Instant};
 use isle_appearance::Theme;
 use isle_core::config::{Config, DockConfig};
 use isle_core::dock as geom;
-use isle_core::dock::{AutoHide, DockMaterial, Hover, Layout, Metrics, Rect};
+use isle_core::dock::{AutoHide, DockMaterial, Hover, Rect};
 use isle_core::glass as glassc;
 use isle_core::input::Slot;
 use isle_core::surface::{kind_of, Appearance};
 use isle_core::tokens;
+
+use crate::dock_geom::{Layout, Metrics};
 
 use isle_win32::apps;
 use isle_win32::clock;
@@ -1246,7 +1248,7 @@ fn repaint(d: &mut Dock) {
         return;
     };
     // 先把窗口位置算出来：采桌面做玻璃要按这块矩形去采
-    let (x, y) = geom::place(work, win_w, win_h, &m, geom::DockEdge::Bottom);
+    let (x, y) = crate::dock_geom::place(work, win_w, win_h, &m, geom::DockEdge::Bottom);
     if d.backdrop.is_none() {
         refresh_backdrop(d, x, y, win_w, win_h);
     }
@@ -1706,9 +1708,12 @@ fn advance(d: &mut Dock) {
             && cy <= work.bottom()
             && cx >= d.win_x + d.metrics.shadow
             && cx <= d.win_x + d.metrics.shadow + d.layout.panel.w;
-        let flipped = d
-            .autohide
-            .update(over_panel, hot_zone, now, geom::dip::AUTO_HIDE_DELAY_MS);
+        let flipped = d.autohide.update(
+            over_panel,
+            hot_zone,
+            now,
+            crate::dock_geom::dip::AUTO_HIDE_DELAY_MS,
+        );
         if flipped && d.autohide.hidden() {
             d.collapsed = true;
             d.hover_index = None;
