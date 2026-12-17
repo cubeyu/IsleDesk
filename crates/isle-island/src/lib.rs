@@ -179,10 +179,10 @@ impl IslandState {
         }
     }
 
-    /// 窗口左上角：水平居中、顶边 `metrics.top_margin`。
+    /// 窗口左上角：水平居中、顶边 `metrics.top_margin`（屏比岛窄时贴左，不出负 x）。
     fn origin(&self) -> (i32, i32) {
         let w = self.width();
-        ((self.screen_w - w) / 2, self.origin_y)
+        ((self.screen_w - w).max(0) / 2, self.origin_y)
     }
 
     /// 采一次桌面并合成玻璃板（覆盖最宽形态 + 折射外扩）。
@@ -190,7 +190,7 @@ impl IslandState {
         let band = self.band;
         let w = self.metrics.w_expanded;
         let h = self.metrics.height;
-        let x = (self.screen_w - w) / 2 - band;
+        let x = ((self.screen_w - w).max(0) / 2 - band).max(0);
         let y = self.origin_y - band;
         let sw = w + 2 * band;
         let sh = h + 2 * band;
@@ -697,12 +697,9 @@ unsafe fn start_anim(hwnd: HWND) {
 /// 用同一套 `Metrics`，不复制公式。
 pub fn nominal_rect(screen_w: i32, dpi: u32) -> (i32, i32, i32, i32) {
     let m = Metrics::for_dpi(dpi);
-    (
-        (screen_w - m.w_capsule) / 2,
-        m.top_margin,
-        m.w_capsule,
-        m.height,
-    )
+    // 屏比胶囊还窄（拆屏/竖屏）时宽度收到屏宽、原点贴左：不出负坐标、不出负宽度。
+    let w = m.w_capsule.min(screen_w.max(1));
+    ((screen_w - w).max(0) / 2, m.top_margin, w, m.height)
 }
 
 pub fn run() -> i32 {
@@ -949,5 +946,53 @@ mod tests {
         }
         assert_eq!(EngineKind::from_name("不存在"), None);
         assert_eq!(EngineKind::default().name(), "daozai");
+    }
+}
+
+#[cfg(test)]
+mod dpi_matrix {
+    use super::*;
+
+    /// 冻结分辨率：收起态 192×72 @ (1184, 12)，与 M5 真机实测一致。
+    #[test]
+    fn 冻结几何_2560x1440_144dpi() {
+        assert_eq!(nominal_rect(2560, 144), (1184, 12, 192, 72));
+        let m = Metrics::for_dpi(144);
+        assert_eq!(m.w_expanded, 480);
+        assert_eq!((2560 - m.w_expanded) / 2, 1040, "展开态仍居中");
+    }
+
+    /// 四档 DPI：宽度与顶边距按比例。
+    #[test]
+    fn 四档_dpi_宽度与顶边距() {
+        assert_eq!(nominal_rect(2560, 96), (1216, 8, 128, 48));
+        assert_eq!(nominal_rect(2560, 120), (1200, 10, 160, 60));
+        assert_eq!(nominal_rect(2560, 144), (1184, 12, 192, 72));
+        assert_eq!(nominal_rect(2560, 192), (1152, 16, 256, 96));
+    }
+
+    /// 四种屏：稳定水平居中，y 只跟 DPI 走。
+    #[test]
+    fn 四种屏_144dpi_居中() {
+        assert_eq!(nominal_rect(1920, 144), (864, 12, 192, 72));
+        assert_eq!(nominal_rect(2560, 144), (1184, 12, 192, 72));
+        assert_eq!(nominal_rect(3440, 144), (1624, 12, 192, 72));
+        assert_eq!(nominal_rect(3840, 144), (1824, 12, 192, 72));
+    }
+
+    /// 屏比胶囊还窄：宽度收到屏宽、原点归零，不出负数。
+    #[test]
+    fn 窄屏夹取() {
+        assert_eq!(nominal_rect(200, 144), (4, 12, 192, 72));
+        assert_eq!(nominal_rect(100, 144), (0, 12, 100, 72));
+        assert_eq!(nominal_rect(100, 192), (0, 16, 100, 96));
+        for sw in [1920_i32, 640, 320, 100, 40] {
+            for dpi in [96_u32, 120, 144, 192] {
+                let (x, y, w, h) = nominal_rect(sw, dpi);
+                assert!(x >= 0 && y >= 0, "原点为负 sw={sw} dpi={dpi}");
+                assert!(w > 0 && h > 0, "尺寸非正 sw={sw} dpi={dpi}");
+                assert!(x + w <= sw.max(w), "越界 sw={sw} dpi={dpi}");
+            }
+        }
     }
 }

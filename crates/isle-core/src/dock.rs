@@ -709,6 +709,199 @@ pub fn place(work: Rect, win_w: i32, win_h: i32, m: &Metrics, edge: DockEdge) ->
     }
 }
 
+// ---------------------------------------------------------------------------
+// 外壳几何：真机上跑过的那套 Dock 外观，按「屏幕 + DPI」算
+// ---------------------------------------------------------------------------
+
+/// 外壳的 DIP 尺寸。每条都等于**冻结像素 ÷ 1.5**，所以 144 DPI 下逐值复原 M3/M5 实测。
+///
+/// 与 [`dip`] 那套（40 DIP 图标、走 [`Metrics`]/[`Layout`] 的紧凑设计）**不是同一个外观**：
+/// 真机上的 Dock 是 3 格 60 DIP 图标、648 DIP 底板。两套合并是待办，
+/// 在此之前外壳以本模块为准，别再往 `isle-dock` 里写像素常量。
+mod shell_dip {
+    /// 底板宽（972 px @144）。比图标行宽，余量留给鱼眼把行推开。
+    pub const PANEL_W: f64 = 648.0;
+    /// 底板厚（96 px @144）。
+    pub const PANEL_H: f64 = 64.0;
+    /// 底板最宽（悬停满格，1012 px @144）。
+    pub const PANEL_MAX_W: f64 = 674.666_7;
+    /// 图标边长（90 px @144）。
+    pub const ICON: f64 = 60.0;
+    /// 悬停放大后的边长（112 px @144，约 1.244×）。
+    pub const ICON_HOVER: f64 = 74.666_7;
+    /// 图标间距（15 px @144）。
+    pub const GAP: f64 = 10.0;
+    /// 底板圆角（24 px @144）。
+    pub const RADIUS: f64 = 16.0;
+    /// 玻璃采样外扩（16 px @144）。
+    pub const SAMPLE_BAND: f64 = 10.666_7;
+    /// DIB 在底板之上/之下各留的余量（20 px @144）：图标放大向上溢出要地方。
+    pub const PAD_Y: f64 = 13.333_3;
+    /// 底板下沿到屏幕下沿的距离（30 px @144）。
+    pub const EDGE_BOTTOM: f64 = 20.0;
+    /// DIB 比底板最宽值两侧各多留的取整余量（4 px @144）。
+    pub const DIB_PAD_X: f64 = 2.666_7;
+    /// 鱼眼影响半径（135 px @144，与 `tokens::size::DOCK_MAGNIFY_RANGE` 同为 90 DIP）。
+    pub const MAGNIFY_RANGE: f64 = 90.0;
+}
+
+/// Dock 的窗口 / 底板 / 图标行几何，全部由「实际主屏尺寸 + 实际 DPI」算出。
+///
+/// 存在的理由：`isle-dock` 原来把 144 DPI 的像素写成 `const`（`WIN_X=770`、
+/// `DIB_W=1020`…），换块屏或换个 DPI 就全错。这里同一套数字用 DIP 重述，
+/// 窗口落位改由屏幕尺寸决定，`isle-dock` 的窗口、命中矩形、玻璃采样板都从这里取。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shell {
+    pub dpi: u32,
+    /// 底板宽（像素，静止态）
+    pub panel_w: i32,
+    pub panel_h: i32,
+    /// 底板最宽（悬停满格）
+    pub panel_max_w: i32,
+    pub icon: i32,
+    pub icon_hover: i32,
+    pub gap: i32,
+    pub radius: i32,
+    /// 玻璃在底板外多采一圈
+    pub sample_band: i32,
+    /// 图标放大向上的溢出余量
+    pub pad_y: i32,
+    /// 命中矩形外扩（= 间距的一半，相邻格不重叠也不留死区）
+    pub hit_pad: i32,
+    /// 窗口（DIB）尺寸
+    pub dib_w: i32,
+    pub dib_h: i32,
+    /// 底板在 DIB 内的 x（静止态居中）
+    pub panel_x: i32,
+    /// 窗口左上角（屏幕坐标）
+    pub win_x: i32,
+    pub win_y: i32,
+    /// 底板左上角（屏幕坐标）= 窗口原点 + 板内偏移
+    pub panel_screen_x: i32,
+    pub panel_screen_y: i32,
+    /// 图标行宽（3 格 + 2 间距）
+    pub row_w: i32,
+    /// 鱼眼影响半径（像素）
+    pub magnify_range: i32,
+}
+
+impl Shell {
+    /// 按主屏物理尺寸与 DPI 算一遍。
+    ///
+    /// 落位规则：水平居中；竖直时底板下沿离屏幕下沿 [`shell_dip::EDGE_BOTTOM`]。
+    /// 退化屏（比窗口还窄/矮）一律**夹住**：窗口原点不小于 0，窗口不越出屏幕右下角，
+    /// 底板永远落在 DIB 内 —— 宁可挤在角上，也不出负坐标或负尺寸。
+    pub fn for_screen(screen_w: i32, screen_h: i32, dpi: u32) -> Self {
+        let dpi = dpi.max(96);
+        let icon = px(shell_dip::ICON, dpi).max(1);
+        let icon_hover = px(shell_dip::ICON_HOVER, dpi).max(icon);
+        let gap = px(shell_dip::GAP, dpi).max(0);
+        let radius = px(shell_dip::RADIUS, dpi).max(0);
+        let sample_band = px(shell_dip::SAMPLE_BAND, dpi).max(0);
+        let pad_y = px(shell_dip::PAD_Y, dpi).max(0);
+        let hit_pad = gap / 2;
+        let panel_h = px(shell_dip::PANEL_H, dpi).max(1);
+        let row_w = 3 * icon + 2 * gap;
+        let panel_w = px(shell_dip::PANEL_W, dpi).max(row_w);
+        let panel_max_w = px(shell_dip::PANEL_MAX_W, dpi).max(panel_w);
+        let screen_w = screen_w.max(0);
+        let screen_h = screen_h.max(0);
+        // 退化屏（比内容还窄/矮）：窗口收缩到屏幕以内，「不越界」优先于「保留全部内容」，
+        // 内容被窗口裁掉是可接受的降级；绝不允许窗口原点为负或尺寸为负。
+        let dib_w = (panel_max_w + 2 * px(shell_dip::DIB_PAD_X, dpi).max(1)).min(screen_w.max(1));
+        let dib_h = (panel_h + 2 * pad_y).min(screen_h.max(1));
+        let panel_x = (dib_w - panel_w).max(0) / 2;
+
+        // 水平居中；屏比窗还窄时贴左边，不出负 x
+        let win_x = ((screen_w - dib_w) / 2).clamp(0, (screen_w - dib_w).max(0));
+        // 底板下沿离屏幕下沿 EDGE_BOTTOM；屏太矮时夹住：板顶不低于 PAD_Y、
+        // 窗口底不越过屏幕下沿
+        let edge = px(shell_dip::EDGE_BOTTOM, dpi).max(0);
+        let max_panel_y = (screen_h - dib_h + pad_y).max(pad_y);
+        let panel_screen_y = (screen_h - edge - panel_h).clamp(pad_y, max_panel_y);
+        let win_y = panel_screen_y - pad_y;
+
+        Self {
+            dpi,
+            panel_w,
+            panel_h,
+            panel_max_w,
+            icon,
+            icon_hover,
+            gap,
+            radius,
+            sample_band,
+            pad_y,
+            hit_pad,
+            dib_w,
+            dib_h,
+            panel_x,
+            win_x,
+            win_y,
+            panel_screen_x: win_x + panel_x,
+            panel_screen_y,
+            row_w,
+            magnify_range: px(shell_dip::MAGNIFY_RANGE, dpi).max(1),
+        }
+    }
+
+    /// 把「屏幕内坐标」平移成「多显示器桌面坐标」：上面所有计算都以主屏左上角为原点，
+    /// 落在非主屏时加一次偏移即可，不用另算一套。
+    pub const fn with_origin(self, dx: i32, dy: i32) -> Self {
+        Self {
+            win_x: self.win_x + dx,
+            win_y: self.win_y + dy,
+            panel_screen_x: self.panel_screen_x + dx,
+            panel_screen_y: self.panel_screen_y + dy,
+            ..self
+        }
+    }
+
+    /// 窗口矩形（屏幕坐标）：`(x, y, w, h)`。
+    pub const fn window_rect(&self) -> (i32, i32, i32, i32) {
+        (self.win_x, self.win_y, self.dib_w, self.dib_h)
+    }
+
+    /// 底板矩形（屏幕坐标）。
+    pub const fn panel_rect(&self) -> (i32, i32, i32, i32) {
+        (
+            self.panel_screen_x,
+            self.panel_screen_y,
+            self.panel_w,
+            self.panel_h,
+        )
+    }
+
+    /// 玻璃采样矩形（屏幕坐标）：以底板中心为中心、按「底板最宽 + 两侧外扩」取一整块。
+    ///
+    /// 它**故意比窗口更宽**（144 DPI 下 1044 px vs 窗口 1020 px）：玻璃要把板外的后景也采进来，
+    /// 抓屏区域本来就不必落在窗口里。横向按最宽态取，是为了悬停时底板变宽不用重算采样板。
+    pub const fn sample_rect(&self) -> (i32, i32, i32, i32) {
+        let x = self.panel_screen_x + self.panel_w / 2 - self.panel_max_w / 2 - self.sample_band;
+        let y = self.panel_screen_y - self.sample_band;
+        (
+            x,
+            y,
+            self.panel_max_w + 2 * self.sample_band,
+            self.panel_h + 2 * self.sample_band,
+        )
+    }
+
+    /// 图标行左端在底板内的 x（静止态：行在底板里居中）。
+    pub const fn row_left(&self) -> i32 {
+        if self.panel_w > self.row_w {
+            (self.panel_w - self.row_w) / 2
+        } else {
+            0
+        }
+    }
+
+    /// 峰值放大倍率（悬停格长到 `icon_hover`）。
+    pub fn magnify_max_scale(&self) -> f64 {
+        f64::from(self.icon_hover) / f64::from(self.icon.max(1))
+    }
+}
+
 /// 自动隐藏状态机：只负责「该不该可见」，动效交给调用方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoHide {
@@ -1352,5 +1545,174 @@ mod elastic_tests {
             (base.magnify_range() / base.icon as f64 - dip::MAGNIFY_RANGE / dip::ICON).abs()
                 < 1e-12
         );
+    }
+}
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    /// 冻结分辨率：外壳几何必须与 M3/M5 真机实测逐值相同。任何一位变了就是回归，
+    /// 不许拿「更合理」改写基线。
+    #[test]
+    fn shell_matches_frozen_geometry_at_2560x1440_144dpi() {
+        let s = Shell::for_screen(2560, 1440, 144);
+        assert_eq!(s.dpi, 144);
+        assert_eq!(s.window_rect(), (770, 1294, 1020, 136));
+        assert_eq!(s.panel_rect(), (794, 1314, 972, 96));
+        assert_eq!(s.panel_x, 24);
+        assert_eq!(s.panel_max_w, 1012);
+        assert_eq!((s.icon, s.icon_hover), (90, 112));
+        assert_eq!((s.gap, s.radius), (15, 24));
+        assert_eq!((s.pad_y, s.sample_band), (20, 16));
+        assert_eq!(s.hit_pad, 7);
+        assert_eq!((s.row_w, s.row_left()), (300, 336));
+        assert_eq!(s.magnify_range, 135);
+        assert_eq!(s.sample_rect(), (758, 1298, 1044, 128));
+        assert!((s.magnify_max_scale() - 112.0 / 90.0).abs() < 1e-12);
+    }
+
+    /// 一组对比值：(窗口矩形, 底板矩形)。
+    type Rects = ((i32, i32, i32, i32), (i32, i32, i32, i32));
+
+    fn rect(screen_w: i32, screen_h: i32, dpi: u32) -> Rects {
+        let s = Shell::for_screen(screen_w, screen_h, dpi);
+        (s.window_rect(), s.panel_rect())
+    }
+
+    /// 同一个屏，四档 DPI：外壳按比例长，落位重算。
+    #[test]
+    fn shell_scales_with_dpi_at_2560x1440() {
+        assert_eq!(
+            rect(2560, 1440, 96),
+            ((939, 1343, 681, 90), (955, 1356, 648, 64))
+        );
+        assert_eq!(
+            rect(2560, 1440, 120),
+            ((855, 1318, 849, 114), (874, 1335, 810, 80))
+        );
+        assert_eq!(
+            rect(2560, 1440, 144),
+            ((770, 1294, 1020, 136), (794, 1314, 972, 96))
+        );
+        assert_eq!(
+            rect(2560, 1440, 192),
+            ((600, 1245, 1359, 182), (631, 1272, 1296, 128))
+        );
+    }
+
+    /// 同一档 DPI，四种屏：水平居中，竖直仍贴下沿同样的物理边距。
+    #[test]
+    fn shell_centers_across_screen_sizes_at_144dpi() {
+        assert_eq!(
+            rect(1920, 1080, 144),
+            ((450, 934, 1020, 136), (474, 954, 972, 96))
+        );
+        assert_eq!(
+            rect(2560, 1440, 144),
+            ((770, 1294, 1020, 136), (794, 1314, 972, 96))
+        );
+        assert_eq!(
+            rect(3440, 1440, 144),
+            ((1210, 1294, 1020, 136), (1234, 1314, 972, 96))
+        );
+        assert_eq!(
+            rect(3840, 2160, 144),
+            ((1410, 2014, 1020, 136), (1434, 2034, 972, 96))
+        );
+    }
+
+    /// 宽高比不同的屏：底板底边离屏幕底边恒为 20 DIP 的像素值。
+    #[test]
+    fn shell_keeps_bottom_gap_on_odd_aspects() {
+        // 5:4
+        assert_eq!(
+            rect(1280, 1024, 144),
+            ((130, 878, 1020, 136), (154, 898, 972, 96))
+        );
+        // 4:3 @96
+        assert_eq!(
+            rect(1600, 1200, 96),
+            ((459, 1103, 681, 90), (475, 1116, 648, 64))
+        );
+    }
+
+    /// 屏幕比内容还窄/还矮：窗口收缩进屏幕，原点不为负、宽高不为负。
+    #[test]
+    fn shell_clamps_on_screens_smaller_than_the_dock() {
+        // 底板 972 px 已经比 640 还宽：窗口收到 640，贴左边
+        let s = Shell::for_screen(640, 480, 144);
+        assert_eq!(s.window_rect(), (0, 334, 640, 136));
+        assert_eq!(s.panel_rect(), (0, 354, 972, 96));
+        // 320x240 @192：窗口 1359x182 缩到 320x182
+        let s = Shell::for_screen(320, 240, 192);
+        assert_eq!(s.window_rect(), (0, 45, 320, 182));
+        // 800x600 @96：只是略窄，仍居中
+        assert_eq!(rect(800, 600, 96), ((59, 503, 681, 90), (75, 516, 648, 64)));
+        // 极端：屏高只有 100 px
+        let s = Shell::for_screen(100, 100, 192);
+        assert_eq!(s.window_rect(), (0, 0, 100, 100));
+    }
+
+    /// 落在非主屏：整体平移，尺寸不变（主屏原点是 0,0 时逐值不变）。
+    #[test]
+    fn shell_shifts_with_monitor_origin() {
+        let primary = Shell::for_screen(2560, 1440, 144);
+        let on_second = primary.with_origin(2560, 0);
+        assert_eq!(on_second.window_rect(), (3330, 1294, 1020, 136));
+        assert_eq!(on_second.panel_rect(), (3354, 1314, 972, 96));
+        assert_eq!(on_second.dib_w, primary.dib_w);
+        // 同一块屏加 (0,0) 偏移必须逐值不变
+        assert_eq!(primary.with_origin(0, 0), primary);
+    }
+
+    /// 不变量：DPI × 分辨率全矩阵下窗口不出屏、不出负数。
+    #[test]
+    fn shell_never_leaves_the_screen() {
+        for dpi in [96_u32, 120, 144, 192] {
+            for (sw, sh) in [
+                (1920_i32, 1080_i32),
+                (2560, 1440),
+                (3440, 1440),
+                (3840, 2160),
+                (1280, 800),
+                (1024, 600),
+                (640, 480),
+                (320, 240),
+            ] {
+                let (x, y, w, h) = Shell::for_screen(sw, sh, dpi).window_rect();
+                assert!(
+                    x >= 0 && y >= 0,
+                    "dpi={dpi} screen={sw}x{sh} origin=({x},{y})"
+                );
+                assert!(w > 0 && h > 0, "dpi={dpi} screen={sw}x{sh} size=({w},{h})");
+                assert!(x + w <= sw, "dpi={dpi} screen={sw}x{sh} right={}", x + w);
+                assert!(y + h <= sh, "dpi={dpi} screen={sw}x{sh} bottom={}", y + h);
+            }
+        }
+    }
+
+    /// 命中矩形、采样板、图标行都随 DPI 走，不再有 144 常量的影子。
+    #[test]
+    fn shell_hit_and_sample_follow_dpi() {
+        let base = Shell::for_screen(2560, 1440, 144);
+        let small = Shell::for_screen(2560, 1440, 96);
+
+        // 图标行：3 格 + 2 间距
+        assert_eq!(base.row_w, 3 * base.icon + 2 * base.gap);
+        assert_eq!(small.row_w, 3 * small.icon + 2 * small.gap);
+        assert_eq!(small.row_w, 200);
+        // 行在板内居中
+        assert_eq!(base.row_left(), (base.panel_w - base.row_w) / 2);
+        assert_eq!(small.row_left(), (small.panel_w - small.row_w) / 2);
+        // 采样板：以底板中心为中心，比板最宽态每侧多 sample_band
+        let (sx, sy, sw, sh) = base.sample_rect();
+        assert_eq!(sx + sw / 2, base.panel_screen_x + base.panel_w / 2);
+        assert_eq!(sw, base.panel_max_w + 2 * base.sample_band);
+        assert_eq!(sh, base.panel_h + 2 * base.sample_band);
+        assert_eq!(sy, base.panel_screen_y - base.sample_band);
+        // 96 DPI 下同一套关系成立
+        let (sx96, _, sw96, sh96) = small.sample_rect();
+        assert_eq!(sx96 + sw96 / 2, small.panel_screen_x + small.panel_w / 2);
+        assert_eq!(sh96, small.panel_h + 2 * small.sample_band);
     }
 }

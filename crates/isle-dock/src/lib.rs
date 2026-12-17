@@ -6,7 +6,8 @@
 //!
 //! 本模块的做法：
 //! - 独立 `WS_POPUP` + `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`
-//! - 几何取冻结值（面板 972×96 @ (794, 1314)，图标 90，间距 15，内边距 18，圆角 16 DIP）
+//! - 几何全部由「实际屏幕尺寸 + 实际 DPI」算（`isle_core::dock::Shell`），本文件不再持有像素常量；
+//!   2560×1440@144 DPI 下与 M3/M5 实测逐值相同（`isle-core` 的 `shell_tests` 钉死）
 //! - 背景是**采集桌面再合成**的玻璃（`apps::capture_screen` → `glass::render_plate`），
 //!   不是壁纸模糊，也不是纯色块；**只在窗口不可见时采**（首帧前那一次），所以玻璃里
 //!   不会出现自己，也就不需要用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 把自己
@@ -43,23 +44,13 @@ use isle_core::tokens::MaterialKind;
 mod preview;
 pub use preview::Preview;
 
-/// 面板几何（物理像素，2560×1440 @150%）。与 `docs/进度.md` 附录 A 的冻结值一致。
-pub const PANEL_X: i32 = 794;
-pub const PANEL_Y: i32 = 1314;
-pub const PANEL_W: i32 = 972;
-pub const PANEL_H: i32 = 96;
-/// 图标边长（60 DIP × 1.5）。
-const ICON_PX: i32 = 90;
-/// 悬停放大后的边长（放大 1.25 倍）。
-const ICON_HOVER_PX: i32 = 112;
-/// 图标间距（10 DIP × 1.5）。
-const ICON_GAP: i32 = 15;
-/// 面板圆角（16 DIP × 1.5）。
-const RADIUS_PX: i32 = 24;
-/// 采样外扩：玻璃折射要在面板外多采一圈。
-const SAMPLE_BAND: i32 = 16;
-/// 每格命中矩形的外扩（图标间隙的一半，让相邻格不重叠且没有死区）。
-const HIT_PAD: i32 = ICON_GAP / 2;
+/// Dock 外观的运行时几何：屏幕尺寸 + DPI → 窗口 / 底板 / 图标行 / 玻璃采样板。
+///
+/// 以前这里是十来个 144 DPI 的像素常量（`PANEL_X = 794`、`DIB_W = 1020`…）：换块屏或换个
+/// 缩放比例全错，而且每个新表面只能照着抄一遍同样的硬编码。现在几何只有一个源 ——
+/// `isle_core::dock::Shell::for_screen(屏宽, 屏高, DPI)`；2560×1440@144 DPI 下它与
+/// M3/M5 真机实测逐值相同。本文件里剩下的数字只有「DIP 定义」和单测里的期望值。
+type Dims = isle_core::dock::Shell;
 
 // ---------------------------------------------------------------------------
 // 鱼眼：闭式解弹性带
@@ -74,30 +65,12 @@ const HIT_PAD: i32 = ICON_GAP / 2;
 // 行被拉长 → 底板跟着变宽并居中。
 // ---------------------------------------------------------------------------
 
-/// 图标行的基准宽度（3 格 + 2 个间距）。
-const ROW_W: i32 = 3 * ICON_PX + 2 * ICON_GAP; // 300
-/// 行左端在**静止面板**内的 x（冻结值 336：行在 972 宽面板里居中）。
-#[cfg_attr(not(test), allow(dead_code))] // 只在单测里作为冻结几何的对照常量（布局本身从弹性带反算 row_left）
-const ROW_LEFT: i32 = (PANEL_W - ROW_W) / 2;
-/// 鱼眼影响半径（90 DIP × 1.5，与 `tokens::size::DOCK_MAGNIFY_RANGE` 同源）。
-const MAGNIFY_RANGE: f64 = 135.0;
-/// 峰值倍率 = 112/90（与 `ICON_HOVER_PX` 同源，别另造一套 1.5）。
-const MAGNIFY_MAX_SCALE: f64 = ICON_HOVER_PX as f64 / ICON_PX as f64;
-/// 底板最宽能长到多少：`PANEL_W + (span − ROW_W)`，三格逐格反解实测上限 ≈ 1009。
-const PANEL_MAX_W: i32 = 1012;
-/// 图标放大到 112 时上下各溢出 11 px，DIB 得留出这段，别被裁掉（面板顶 20 + 图标顶 23 − 11 = 12 ≥ 0）。
-const PAD_Y: i32 = 20;
-/// 像素缓冲（= 窗口）尺寸：宽度留给底板变宽，两侧各留取整余量。
-const DIB_W: i32 = PANEL_MAX_W + 8; // 1020
-const DIB_H: i32 = PANEL_H + 2 * PAD_Y; // 136
-/// 窗口左上角（屏幕）：面板在 DIB 里居中、竖直偏移 `PAD_Y`，反推回去要扣掉。
-const WIN_X: i32 = PANEL_X + PANEL_W / 2 - DIB_W / 2; // 770
-const WIN_Y: i32 = PANEL_Y - PAD_Y; // 1294
-
+// 图标行宽（3 格 + 2 间距）、行在底板内的居中位置、鱼眼半径与峰值倍率都在 `Dims` 里
+// （`row_w` / `row_left()` / `magnify_range` / `magnify_max_scale()`），这里不再重复定义。
 /// 规范几何（窗口矩形，物理像素）：`isled-kernel` 算重排基准用。
-/// 与开窗时用的是同一组常量，不另写公式。
-pub fn nominal_rect() -> (i32, i32, i32, i32) {
-    (WIN_X, WIN_Y, DIB_W, DIB_H)
+/// 与开窗时用的是同一个 `Dims`，不另写公式。
+pub fn nominal_rect(screen_w: i32, screen_h: i32, dpi: u32) -> (i32, i32, i32, i32) {
+    Dims::for_screen(screen_w, screen_h, dpi).window_rect()
 }
 
 pub const CLASS_NAME: &str = "IsleDeskDockSurface";
@@ -238,7 +211,7 @@ const SLOTS: [Slot; 3] = [
 // 几何
 // ---------------------------------------------------------------------------
 
-/// 一次布局的结果，坐标全部是 **DIB 坐标**（窗口坐标 = 屏幕坐标 − `WIN_X/WIN_Y`）。
+/// 一次布局的结果，坐标全部是 **DIB 坐标**（窗口坐标 = 屏幕坐标 − `Dims::win_x/win_y`）。
 #[derive(Clone, Copy, Debug)]
 struct Geo {
     /// 底板在 DIB 里的 x 与宽度（悬停时变宽、左右对称）
@@ -250,8 +223,8 @@ struct Geo {
 
 impl Geo {
     /// 静止态布局（不悬停）。
-    fn rest() -> Self {
-        Self::compute(None)
+    fn rest(sh: &Dims) -> Self {
+        Self::compute(sh, None)
     }
 
     /// 悬停态布局。`hover = (格号, 指针在 **DIB** 里的 x)`。
@@ -260,36 +233,36 @@ impl Geo {
     /// "指针的行坐标"没法一次算准；这里用不动点迭代反解锚点：先猜锚点 → 得到 span →
     /// 用 `Band::map` 的单调性二分反解"哪个行坐标会被映射到指针对应的屏幕偏移" → 再迭代。
     /// 4 轮就收敛（每轮误差缩小一个量级）。
-    fn compute(hover: Option<(usize, f64)>) -> Self {
-        Self::compute_once(hover, 1.0)
+    fn compute(sh: &Dims, hover: Option<(usize, f64)>) -> Self {
+        Self::compute_once(sh, hover, 1.0)
     }
 
     /// `amp` = 悬停缓动的幅度：`0` 逐值等于静止几何，`1` 逐值等于 M3 实测的悬停稳态。
     ///
     /// 缓动只乘在"相对静止态的那一份放大"上（`scale = 1 + (MAX-1)*amp`、底板多宽出来的那一份
     /// 也跟着 `amp` 走），所以到目标值后几何与缓动前**逐值相同**。
-    fn compute_once(hover: Option<(usize, f64)>, amp: f64) -> Self {
+    fn compute_once(sh: &Dims, hover: Option<(usize, f64)>, amp: f64) -> Self {
         let amp = if hover.is_some() {
             amp.clamp(0.0, 1.0)
         } else {
             0.0
         };
         let hover = if amp > 0.0 { hover } else { None };
-        let icon_y = PAD_Y + (PANEL_H - ICON_PX) / 2;
-        let row_w = f64::from(ROW_W);
+        let icon_y = sh.pad_y + (sh.panel_h - sh.icon) / 2;
+        let row_w = f64::from(sh.row_w);
         let focus = hover.map(|(i, _)| {
-            let l = i as f64 * f64::from(ICON_PX + ICON_GAP);
-            (l, l + f64::from(ICON_PX))
+            let l = i as f64 * f64::from(sh.icon + sh.gap);
+            (l, l + f64::from(sh.icon))
         });
 
         // 指针对"底板中心"的偏移（底板在屏幕居中，所以这就是屏幕上的横向偏移）
-        let target = hover.map_or(0.0, |(_, px)| px - f64::from(DIB_W) / 2.0);
+        let target = hover.map_or(0.0, |(_, px)| px - f64::from(sh.dib_w) / 2.0);
         let make = |anchor: f64| {
             Band::with_focus(
                 row_w,
                 anchor.clamp(0.0, row_w),
-                1.0 + (MAGNIFY_MAX_SCALE - 1.0) * amp,
-                MAGNIFY_RANGE,
+                1.0 + (sh.magnify_max_scale() - 1.0) * amp,
+                f64::from(sh.magnify_range),
                 focus,
             )
         };
@@ -317,24 +290,24 @@ impl Geo {
 
         // 行被拉长多少，底板就宽多少（不是把邻居压小去付费），底板左右对称变宽。
         let span = (band.map(row_w) - band.map(0.0)).max(1.0);
-        let panel_w = (f64::from(PANEL_W) + span - row_w)
+        let panel_w = (f64::from(sh.panel_w) + span - row_w)
             .round()
-            .clamp(f64::from(PANEL_W), f64::from(DIB_W)) as i32;
-        let panel_x = (DIB_W - panel_w) / 2;
+            .clamp(f64::from(sh.panel_w), f64::from(sh.dib_w)) as i32;
+        let panel_x = (sh.dib_w - panel_w) / 2;
         // 行在（变宽后的）底板里居中：底板多宽出来，行左端就往左挪一半。
         let row_left = f64::from(panel_x) + (f64::from(panel_w) - span) * 0.5;
 
         let mut tiles = [(0, 0, 0, 0); 3];
         for (i, tile) in tiles.iter_mut().enumerate() {
-            let base_l = i as f64 * f64::from(ICON_PX + ICON_GAP);
-            let base_r = base_l + f64::from(ICON_PX);
+            let base_l = i as f64 * f64::from(sh.icon + sh.gap);
+            let base_r = base_l + f64::from(sh.icon);
             // 一次闭式映射到位移后的左右边（不累加、不猜邻居权重，所以不会累积误差/重叠）。
             let l = (row_left + band.map(base_l)).round() as i32;
             let r = (row_left + band.map(base_r)).round() as i32;
-            let size = (r - l).clamp(ICON_PX, ICON_HOVER_PX);
+            let size = (r - l).clamp(sh.icon, sh.icon_hover);
             let cx = (l + r) / 2;
             // 竖直方向：底边对齐静止态底边，放大的往上长（macOS 也是往上长）。
-            let bottom = icon_y + ICON_PX;
+            let bottom = icon_y + sh.icon;
             *tile = (cx - size / 2, bottom - size, size, size);
         }
 
@@ -347,15 +320,15 @@ impl Geo {
 
     /// DIB 坐标点落在哪一格。用"离哪个格中心最近且在格宽/2 + 半间距 内"判定，
     /// 这样格宽随鱼眼变化时命中区自动跟着变，不会出现"图放大但命中区还是老位置"。
-    fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        if !(PAD_Y - HIT_PAD..PAD_Y + PANEL_H + HIT_PAD).contains(&y) {
+    fn hit(&self, sh: &Dims, x: i32, y: i32) -> Option<usize> {
+        if !(sh.pad_y - sh.hit_pad..sh.pad_y + sh.panel_h + sh.hit_pad).contains(&y) {
             return None;
         }
         let mut best: Option<(i32, usize)> = None;
         for (i, t) in self.tiles.iter().enumerate() {
             let cx = t.0 + t.2 / 2;
             let d = (x - cx).abs();
-            if d <= t.2 / 2 + HIT_PAD && best.map_or(true, |(bd, _)| d < bd) {
+            if d <= t.2 / 2 + sh.hit_pad && best.map_or(true, |(bd, _)| d < bd) {
                 best = Some((d, i));
             }
         }
@@ -378,6 +351,8 @@ impl Geo {
 
 struct DockState {
     dib: isle_win32::surface::Dib,
+    /// 外壳几何（窗口 / 底板 / 图标行 / 采样板）：全部由屏幕尺寸 + DPI 算出，改分辨率后就地重算。
+    shell: Dims,
     /// 合成好的玻璃板（**最宽**面板尺寸，预乘 BGRA）。画的时候按当前底板宽度居中裁切，
     /// 这样悬停变宽时不需要重新抓屏/重新合成，只是换个裁切窗口。`None` = 采样失败。
     plate: Option<Plate>,
@@ -662,31 +637,31 @@ pub(crate) fn fill_round_rect(
 /// 采样区左上角 + 原始 BGRA 像素（取证与调试用）。
 type SampleShot = (i32, i32, Vec<u32>);
 
-fn capture_and_build_plate() -> (Option<Plate>, Option<SampleShot>) {
-    let sx = PANEL_X + PANEL_W / 2 - PANEL_MAX_W / 2 - SAMPLE_BAND;
-    let sy = PANEL_Y - SAMPLE_BAND;
-    let sw = PANEL_MAX_W + 2 * SAMPLE_BAND;
-    let sh = PANEL_H + 2 * SAMPLE_BAND;
-    let Some(bgra) = isle_win32::apps::capture_screen(sx, sy, sw, sh) else {
+fn capture_and_build_plate(sh: &Dims) -> (Option<Plate>, Option<SampleShot>) {
+    let (sx, sy, sw, bh) = sh.sample_rect();
+    let Some(bgra) = isle_win32::apps::capture_screen(sx, sy, sw, bh) else {
         return (None, None);
     };
-    if bgra.len() != (sw * sh) as usize {
+    if bgra.len() != (sw * bh) as usize {
         return (None, None);
     }
-    let sample = Sample::new(sw, sh, bgra.clone(), isle_win32::glass::monotonic_ms());
-    let params = Params::resolve(MaterialKind::LiquidGlass, false, 144, None);
+    let sample = Sample::new(sw, bh, bgra.clone(), isle_win32::glass::monotonic_ms());
+    // 玻璃参数里的 DPI 以前写死 144：在 100% 的屏上这条会改折射强度与模糊核。
+    let params = Params::resolve(MaterialKind::LiquidGlass, false, sh.dpi, None);
     let spec = PanelSpec {
-        inset: SAMPLE_BAND,
-        radius_dip: RADIUS_PX / 2, // 24 px ÷ 1.5 = 16 DIP
+        inset: sh.sample_band,
+        // 圆角仍是设计 token（16 DIP），px 值由 Dims::radius 按 DPI 算。
+        radius_dip: isle_core::tokens::size::DOCK_RADIUS,
     };
     (
         isle_core::glass::render_plate(&sample, &params, &spec),
-        Some((sw, sh, bgra)),
+        Some((sw, bh, bgra)),
     )
 }
 
 /// 重画整块面板并提交到窗口。所有坐标用当前布局 `st.geo`，命中测试与画面同源。
 fn paint(hwnd: HWND, st: &mut DockState) {
+    let sh = st.shell;
     let w = st.dib.width();
     let h = st.dib.height();
     let geo = st.geo;
@@ -701,19 +676,28 @@ fn paint(hwnd: HWND, st: &mut DockState) {
         if let Some(plate) = st.plate.as_ref() {
             let crop_w = geo.panel_w.min(plate.w);
             let ox = (plate.w - crop_w) / 2;
-            if plate.h == PANEL_H && crop_w > 0 {
-                for y in 0..PANEL_H {
+            if plate.h == sh.panel_h && crop_w > 0 {
+                for y in 0..sh.panel_h {
                     let src = (y * plate.w + ox) as usize;
                     for x in 0..crop_w {
                         let tx = geo.panel_x + x;
-                        let ty = PAD_Y + y;
+                        let ty = sh.pad_y + y;
                         if tx < 0 || tx >= w || ty < 0 || ty >= h {
                             continue;
                         }
                         px[(ty * w + tx) as usize] = plate.bgra[src + x as usize];
                     }
                 }
-                clip_round_rect(px, w, h, geo.panel_x, PAD_Y, crop_w, PANEL_H, RADIUS_PX);
+                clip_round_rect(
+                    px,
+                    w,
+                    h,
+                    geo.panel_x,
+                    sh.pad_y,
+                    crop_w,
+                    sh.panel_h,
+                    sh.radius,
+                );
                 drew_glass = true;
             }
         }
@@ -724,10 +708,10 @@ fn paint(hwnd: HWND, st: &mut DockState) {
                 w,
                 h,
                 geo.panel_x,
-                PAD_Y,
+                sh.pad_y,
                 geo.panel_w,
-                PANEL_H,
-                RADIUS_PX,
+                sh.panel_h,
+                sh.radius,
                 0xB4_20_24_2E,
             );
         }
@@ -737,7 +721,7 @@ fn paint(hwnd: HWND, st: &mut DockState) {
     //    再双线性缩到实际格宽 —— 邻居格因此是"被推开 + 微放大"，不是"中心不动只变大"）。
     for i in 0..st.geo.tiles.len() {
         let (tx, ty, tw, th) = st.geo.tiles[i];
-        let src = if tw > ICON_PX + 6 {
+        let src = if tw > sh.icon + 6 {
             st.icons_hover[i].as_ref()
         } else {
             st.icons[i].as_ref()
@@ -755,17 +739,68 @@ fn paint(hwnd: HWND, st: &mut DockState) {
         }
     }
 
-    let _ = isle_win32::surface::present(hwnd as isize, &st.dib, WIN_X, WIN_Y);
+    let _ = isle_win32::surface::present(hwnd as isize, &st.dib, sh.win_x, sh.win_y);
 }
 
 /// 采一次玻璃 + 重画（窗口**不可见**时用；首帧走这条）。
 fn repaint_all(hwnd: HWND, st: &mut DockState) {
-    let (plate, capture) = capture_and_build_plate();
+    let (plate, capture) = capture_and_build_plate(&st.shell);
     st.plate = plate;
     st.last_capture = capture;
     st.glass_ok = st.plate.is_some();
     st.last_resample_ms = isle_win32::glass::monotonic_ms();
     paint(hwnd, st);
+}
+
+/// 屏幕尺寸 / DPI 变了（`WM_DISPLAYCHANGE`）：重算外壳，必要时重建 DIB 与真图标，再换回画面。
+///
+/// 为什么要重建 DIB：缓冲尺寸本身就随 DPI 变（144 DPI 是 1020×136，96 DPI 是 681×90），
+/// 沿用旧缓冲会让 `present` 把旧尺寸的图按新窗口提交。屏幕没变时这里什么都不做。
+fn regear(hwnd: HWND, st: &mut DockState) {
+    let info = isle_win32::apps::screen_info(hwnd as isize);
+    let sh = Dims::for_screen(info.monitor.2, info.monitor.3, info.dpi)
+        .with_origin(info.monitor.0, info.monitor.1);
+    if sh == st.shell {
+        return;
+    }
+    println!(
+        "dock: 屏幕/DPI 变化 → 重算外壳 屏 {}×{} dpi={} 窗口 {}×{} @ ({}, {}) 面板 {}×{} @ ({}, {})",
+        info.monitor.2,
+        info.monitor.3,
+        info.dpi,
+        sh.dib_w,
+        sh.dib_h,
+        sh.win_x,
+        sh.win_y,
+        sh.panel_w,
+        sh.panel_h,
+        sh.panel_screen_x,
+        sh.panel_screen_y
+    );
+    if sh.icon != st.shell.icon || sh.icon_hover != st.shell.icon_hover {
+        for (i, slot) in SLOTS.iter().enumerate() {
+            st.icons[i] = isle_win32::appicons::app_icon(slot.key, sh.icon);
+            st.icons_hover[i] = isle_win32::appicons::app_icon(slot.key, sh.icon_hover);
+        }
+    }
+    if sh.dib_w != st.shell.dib_w || sh.dib_h != st.shell.dib_h {
+        match isle_win32::surface::Dib::new(sh.dib_w, sh.dib_h) {
+            Some(dib) => st.dib = dib,
+            None => {
+                eprintln!(
+                    "dock: 换 DPI 后 DIB 重建失败（{}×{}），保持旧几何",
+                    sh.dib_w, sh.dib_h
+                );
+                return;
+            }
+        }
+    }
+    st.shell = sh;
+    st.hover = None;
+    st.hover_amp = 0.0;
+    st.pointer_x = 0.0;
+    st.geo = Geo::rest(&sh);
+    repaint_all(hwnd, st);
 }
 
 /// 窗口**已经可见**时重采一帧玻璃，然后把画面换回去。
@@ -789,11 +824,12 @@ fn resample_visible(hwnd: HWND, st: &mut DockState) {
         for p in px.iter_mut() {
             *p = 0;
         }
-        let _ = isle_win32::surface::present(hwnd as isize, &st.dib, WIN_X, WIN_Y);
+        let _ =
+            isle_win32::surface::present(hwnd as isize, &st.dib, st.shell.win_x, st.shell.win_y);
     }
 
     // 2) 抓后景、合成新玻璃板。
-    let (plate, capture) = capture_and_build_plate();
+    let (plate, capture) = capture_and_build_plate(&st.shell);
     st.plate = plate;
     st.last_capture = capture;
     st.glass_ok = st.plate.is_some();
@@ -900,7 +936,7 @@ fn on_hover_change(hwnd: HWND, st: &mut DockState) {
         st.hover_t0 = isle_win32::glass::monotonic_ms();
         unsafe { SetTimer(hwnd, TIMER_HOVER, HOVER_FRAME_MS, None) };
     }
-    st.geo = Geo::compute_once(st.hover.map(|i| (i, st.pointer_x)), st.hover_amp);
+    st.geo = Geo::compute_once(&st.shell, st.hover.map(|i| (i, st.pointer_x)), st.hover_amp);
     paint(hwnd, st);
 
     let centers = st.geo.centers();
@@ -909,7 +945,7 @@ fn on_hover_change(hwnd: HWND, st: &mut DockState) {
         st.hover,
         st.pointer_x,
         st.geo.panel_w,
-        WIN_X + st.geo.panel_x,
+        st.shell.panel_screen_x - st.shell.panel_x + st.geo.panel_x,
         centers,
         st.geo.tiles.map(|t| t.2)
     );
@@ -983,8 +1019,8 @@ fn update_preview(st: &mut DockState) {
         return;
     }
     let (tx, ty, tw, _th) = st.geo.tiles[i];
-    let cx = WIN_X + tx + tw / 2;
-    let top = WIN_Y + ty;
+    let cx = st.shell.win_x + tx + tw / 2;
+    let top = st.shell.win_y + ty;
     let px = (cx - preview::PW / 2).clamp(0, screen_w() - preview::PW);
     let py = (top - preview::PH - 10).max(0);
     p.show(&thumb, px, py);
@@ -1075,7 +1111,7 @@ unsafe extern "system" fn wnd_proc(
                 // 但这样坐标只属于"产生这条消息的那一次鼠标事件"，不会被别的进程挪指针带跑。
                 let lx = get_x_lparam(lparam);
                 let ly = get_y_lparam(lparam);
-                let mut hit = st.geo.hit(lx, ly);
+                let mut hit = st.geo.hit(&st.shell, lx, ly);
                 // 缓动期间几何比稳态小，指针可能"暂时不在格内"。这时若清掉悬停，缓动会反向、
                 // 几何长回来、又命中 —— 抖成一个自激环。朝悬停方向的缓动未走完前不清。
                 if hit.is_none() && st.hover.is_some() && st.hover_amp < 1.0 && st.hover_to > 0.5 {
@@ -1112,7 +1148,7 @@ unsafe extern "system" fn wnd_proc(
             let st = &mut *st_ptr;
             let lx = get_x_lparam(lparam);
             let ly = get_y_lparam(lparam);
-            if let Some(i) = st.geo.hit(lx, ly) {
+            if let Some(i) = st.geo.hit(&st.shell, lx, ly) {
                 match isle_win32::apps::shell_open(SLOTS[i].launch) {
                     Ok(()) => println!(
                         "dock: 命中第 {} 格 ({}) → ShellExecuteW {} 已发出",
@@ -1160,7 +1196,15 @@ unsafe extern "system" fn wnd_proc(
         WM_PAINT => DefWindowProcW(hwnd, msg, wparam, lparam),
         // 后景变更的两个系统信号：换壁纸（SPI_SETDESKWALLPAPER 会广播 WM_SETTINGCHANGE）、
         // 改分辨率/显示器增减。都只是"安排一次去抖重采样"，真正抓屏在 WM_TIMER 里做。
-        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+        WM_DISPLAYCHANGE => {
+            // 换分辨率 / 换 DPI / 增减显示器：外壳几何跟着重算，窗口与 DIB 一起换。
+            if !st_ptr.is_null() {
+                regear(hwnd, &mut *st_ptr);
+            }
+            schedule_resample(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SETTINGCHANGE => {
             schedule_resample(hwnd);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1192,7 +1236,11 @@ unsafe extern "system" fn wnd_proc(
                         st.hover_amp = st.hover_to;
                         KillTimer(hwnd, TIMER_HOVER);
                     }
-                    st.geo = Geo::compute_once(st.hover.map(|i| (i, st.pointer_x)), st.hover_amp);
+                    st.geo = Geo::compute_once(
+                        &st.shell,
+                        st.hover.map(|i| (i, st.pointer_x)),
+                        st.hover_amp,
+                    );
                     paint(hwnd, st);
                     println!(
                         "dock: 缓动 t={}ms amp={:.3} 面板={}px 格宽={:?}",
@@ -1316,8 +1364,14 @@ pub fn run() -> i32 {
     }
     unsafe { DOCK = hwnd as isize };
 
-    let Some(dib) = isle_win32::surface::Dib::new(DIB_W, DIB_H) else {
-        eprintln!("dock: DIB 创建失败");
+    // 几何的唯一来源：窗口所在屏的 monitor 矩形 + 该屏 DPI（进程已是 per-monitor v2，
+    // 这里拿到的是物理像素，不是被 ÷1.5 的虚拟坐标）。
+    let info = isle_win32::apps::screen_info(hwnd as isize);
+    let shell = Dims::for_screen(info.monitor.2, info.monitor.3, info.dpi)
+        .with_origin(info.monitor.0, info.monitor.1);
+
+    let Some(dib) = isle_win32::surface::Dib::new(shell.dib_w, shell.dib_h) else {
+        eprintln!("dock: DIB 创建失败（{}×{}）", shell.dib_w, shell.dib_h);
         return 1;
     };
 
@@ -1331,13 +1385,14 @@ pub fn run() -> i32 {
     let mut icons: [Option<isle_win32::appicons::IconBitmap>; 3] = [None, None, None];
     let mut icons_hover: [Option<isle_win32::appicons::IconBitmap>; 3] = [None, None, None];
     for (i, slot) in SLOTS.iter().enumerate() {
-        icons[i] = isle_win32::appicons::app_icon(slot.key, ICON_PX);
-        icons_hover[i] = isle_win32::appicons::app_icon(slot.key, ICON_HOVER_PX);
+        icons[i] = isle_win32::appicons::app_icon(slot.key, shell.icon);
+        icons_hover[i] = isle_win32::appicons::app_icon(slot.key, shell.icon_hover);
     }
     let real = icons.iter().filter(|i| i.is_some()).count();
 
     let mut state = Box::new(DockState {
         dib,
+        shell,
         plate: None,
         last_capture: None,
         icons,
@@ -1348,7 +1403,7 @@ pub fn run() -> i32 {
         hover_to: 0.0,
         hover_t0: 0,
         pointer_x: 0.0,
-        geo: Geo::rest(),
+        geo: Geo::rest(&shell),
         preview: None,
         tracking_leave: false,
         glass_ok: false,
@@ -1382,16 +1437,19 @@ pub fn run() -> i32 {
         format!("alpha0={}/{} max={}", zero, px.len(), max_a)
     };
     println!(
-        "dock: 窗口 0x{:X} 缓冲 {}×{} @ ({}, {}) 面板 {}×{} @ ({}, {}) 玻璃={} 真图标 {}/3 {}",
+        "dock: 窗口 0x{:X} 屏 {}×{} dpi={} 缓冲 {}×{} @ ({}, {}) 面板 {}×{} @ ({}, {}) 玻璃={} 真图标 {}/3 {}",
         hwnd as usize,
-        DIB_W,
-        DIB_H,
-        WIN_X,
-        WIN_Y,
-        PANEL_W,
-        PANEL_H,
-        PANEL_X,
-        PANEL_Y,
+        info.monitor.2,
+        info.monitor.3,
+        info.dpi,
+        shell.dib_w,
+        shell.dib_h,
+        shell.win_x,
+        shell.win_y,
+        shell.panel_w,
+        shell.panel_h,
+        shell.panel_screen_x,
+        shell.panel_screen_y,
         if state.glass_ok {
             "采样成功"
         } else {
@@ -1402,9 +1460,9 @@ pub fn run() -> i32 {
     );
     println!(
         "dock: 鱼眼 峰值 {:.4}× 半径 {}px 行基准 {}px（闭式解弹性带：falloff=1−3u²+2u³，位移=amp·R·F(u)） 缩略图浮层=未建（懒建：首次悬停才建，避免 1×1 隐藏窗污染表面枚举）",
-        MAGNIFY_MAX_SCALE,
-        MAGNIFY_RANGE,
-        ROW_W
+        shell.magnify_max_scale(),
+        shell.magnify_range,
+        shell.row_w
     );
 
     unsafe {
@@ -1479,8 +1537,11 @@ pub fn dump_icons(dir: &str) -> i32 {
         eprintln!("dock: 建目录 {dir} 失败：{e}");
         return 1;
     }
+    // 落盘尺寸跟着屏幕 DPI 走（以前固定 144 DPI 的 90 px）。
+    let info = isle_win32::apps::screen_info(0);
+    let sh = Dims::for_screen(info.monitor.2, info.monitor.3, info.dpi);
     for slot in SLOTS.iter() {
-        match isle_win32::appicons::app_icon(slot.key, ICON_PX) {
+        match isle_win32::appicons::app_icon(slot.key, sh.icon) {
             Some(bmp) => {
                 let path = format!("{dir}\\{}.bmp", slot.key);
                 let mask = format!("{dir}\\{}-mask.bmp", slot.key);
@@ -1568,6 +1629,11 @@ fn write_bmp(path: &str, w: i32, h: i32, src: &[u32]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// 冻结分辨率下的外壳（2560×1440 @144 DPI）：本文件所有期望值都以它为准。
+    fn m5() -> Dims {
+        Dims::for_screen(2560, 1440, 144)
+    }
+
     /// 图标中心相对**底板中心**的位置（底板在屏幕上是居中的，所以这个坐标等价于屏幕坐标）。
     fn rel(g: &Geo, i: usize) -> f64 {
         f64::from(g.centers()[i]) - (f64::from(g.panel_x) + f64::from(g.panel_w) / 2.0)
@@ -1575,13 +1641,14 @@ mod tests {
 
     #[test]
     fn 静止态三格均分且居中() {
-        let g = Geo::rest();
-        assert_eq!(g.panel_w, PANEL_W, "静止态底板就是冻结宽度");
-        assert_eq!(g.panel_x, (DIB_W - PANEL_W) / 2, "底板在缓冲里居中");
-        // 图标起点 = 面板内 336（冻结值），换算成 DIB 坐标要加 panel_x
-        assert_eq!(g.tiles[0].0, g.panel_x + ROW_LEFT);
-        assert_eq!(g.tiles[0].2, ICON_PX);
-        assert_eq!(g.tiles[2].0 + g.tiles[2].2, g.panel_x + ROW_LEFT + ROW_W);
+        let sh = m5();
+        let g = Geo::rest(&sh);
+        assert_eq!(g.panel_w, 972, "静止态底板就是冻结宽度");
+        assert_eq!(g.panel_x, 24, "底板在缓冲里居中：(1020 − 972) / 2");
+        // 图标起点 = 底板内 336（冻结值），换算成 DIB 坐标要加 panel_x
+        assert_eq!(g.tiles[0].0, 360);
+        assert_eq!(g.tiles[0].2, 90);
+        assert_eq!(g.tiles[2].0 + g.tiles[2].2, 660);
         // 左右留白对称（相对底板边界，允许 1 px 取整差）
         let left = g.tiles[0].0 - g.panel_x;
         let right = g.panel_x + g.panel_w - (g.tiles[2].0 + g.tiles[2].2);
@@ -1590,31 +1657,39 @@ mod tests {
 
     #[test]
     fn 静止态命中互不重叠且覆盖每格() {
-        let g = Geo::rest();
-        let cy = PAD_Y + PANEL_H / 2;
+        let sh = m5();
+        let g = Geo::rest(&sh);
+        let cy = sh.pad_y + sh.panel_h / 2; // 68
+        assert_eq!(cy, 68);
         for i in 0..3 {
             let cx = g.tiles[i].0 + g.tiles[i].2 / 2;
-            assert_eq!(g.hit(cx, cy), Some(i), "格中心必须命中自己");
+            assert_eq!(g.hit(&sh, cx, cy), Some(i), "格中心必须命中自己");
         }
         // 相邻两格之间：中点落在谁身上都行，但**不能同时命中两格**、也不能落到空白
         let x01 = (g.centers()[0] + g.centers()[1]) / 2;
         assert!(
-            g.hit(x01, cy).is_some(),
+            g.hit(&sh, x01, cy).is_some(),
             "两格之间必须有格可命中（不能有死区）"
         );
-        assert_eq!(g.hit(g.panel_x + 2, cy), None, "底板左侧留白不该命中");
+        assert_eq!(g.hit(&sh, g.panel_x + 2, cy), None, "底板左侧留白不该命中");
         assert_eq!(
-            g.hit(g.centers()[2] + ICON_PX, cy),
+            g.hit(&sh, g.centers()[2] + sh.icon, cy),
             None,
             "最后一格右侧留白不该命中"
         );
+        // 竖直方向：底板上下各外扩 hit_pad（7）以内还算命中，再往外不算
+        let top_edge = sh.pad_y + sh.panel_h + sh.hit_pad - 1; // 122（区间上界是开区间）
+        let cx0 = g.centers()[0];
+        assert_eq!(g.hit(&sh, cx0, top_edge), Some(0));
+        assert_eq!(g.hit(&sh, cx0, top_edge + 1), None);
     }
 
     #[test]
     fn 鱼眼邻居被推开且底板变宽() {
-        let rest = Geo::rest();
+        let sh = m5();
+        let rest = Geo::rest(&sh);
         let mid = f64::from(rest.tiles[1].0 + rest.tiles[1].2 / 2); // 指针压在中间格中心
-        let hover = Geo::compute(Some((1, mid)));
+        let hover = Geo::compute(&sh, Some((1, mid)));
         assert!(
             hover.panel_w > rest.panel_w,
             "底板必须变宽：{} → {}",
@@ -1622,7 +1697,7 @@ mod tests {
             hover.panel_w
         );
         assert!(hover.tiles[1].2 > rest.tiles[1].2, "悬停格必须变大");
-        assert_eq!(hover.tiles[1].2, ICON_HOVER_PX, "悬停格要长到 112");
+        assert_eq!(hover.tiles[1].2, 112, "悬停格要长到 112");
         // 邻居被推离悬停点（相对底板中心量，等价屏幕坐标）：左邻居往左、右邻居往右
         let dl = rel(&hover, 0) - rel(&rest, 0);
         let dr = rel(&hover, 2) - rel(&rest, 2);
@@ -1642,23 +1717,24 @@ mod tests {
 
     #[test]
     fn 悬停缓动两个端点逐值等于静止态与悬停稳态() {
-        let rest = Geo::rest();
+        let sh = m5();
+        let rest = Geo::rest(&sh);
         let mid = f64::from(rest.tiles[1].0 + rest.tiles[1].2 / 2);
         let hover = Some((1, mid));
         // M3 实测的两个宽：静止 972、悬停中间格 1008。墙上钉住，改缓动不许动它们。
         assert_eq!(rest.panel_w, 972, "静止底板宽必须是 M3 实测的 972");
-        let steady = Geo::compute(hover);
+        let steady = Geo::compute(&sh, hover);
         assert_eq!(steady.panel_w, 1008, "悬停稳态底板宽必须是 M3 实测的 1008");
-        assert_eq!(steady.tiles[1].2, ICON_HOVER_PX);
+        assert_eq!(steady.tiles[1].2, 112);
 
         // amp == 1：逐值等于缓动前的 `compute`（稳态几何没被改坏）
-        let full = Geo::compute_once(hover, 1.0);
+        let full = Geo::compute_once(&sh, hover, 1.0);
         assert_eq!(full.panel_w, steady.panel_w);
         assert_eq!(full.panel_x, steady.panel_x);
         assert_eq!(full.tiles, steady.tiles);
 
         // amp == 0：逐值等于静止态（悬停第 0 帧不许"先跳一下"）
-        let zero = Geo::compute_once(hover, 0.0);
+        let zero = Geo::compute_once(&sh, hover, 0.0);
         assert_eq!(zero.panel_w, rest.panel_w);
         assert_eq!(zero.panel_x, rest.panel_x);
         assert_eq!(zero.tiles, rest.tiles);
@@ -1667,10 +1743,10 @@ mod tests {
         let mut prev = rest.panel_w;
         for i in 1..=20 {
             let p = isle_core::anim::ease_out_cubic(f64::from(i) / 20.0);
-            let g = Geo::compute_once(hover, p);
+            let g = Geo::compute_once(&sh, hover, p);
             assert!(g.panel_w >= prev, "第 {i} 帧宽回退：{prev} → {}", g.panel_w);
             assert!(g.panel_w <= steady.panel_w, "第 {i} 帧过冲：{}", g.panel_w);
-            assert!(g.tiles[1].2 <= ICON_HOVER_PX, "第 {i} 帧格宽过冲");
+            assert!(g.tiles[1].2 <= 112, "第 {i} 帧格宽过冲");
             prev = g.panel_w;
         }
         assert_eq!(prev, steady.panel_w, "走到 1.0 必须正好落在稳态宽");
@@ -1678,10 +1754,11 @@ mod tests {
 
     #[test]
     fn 鱼眼悬停边缘格时只有一侧邻居被推() {
-        let rest = Geo::rest();
+        let sh = m5();
+        let rest = Geo::rest(&sh);
         let first = f64::from(rest.tiles[0].0 + rest.tiles[0].2 / 2);
-        let hover = Geo::compute(Some((0, first)));
-        assert_eq!(hover.tiles[0].2, ICON_HOVER_PX);
+        let hover = Geo::compute(&sh, Some((0, first)));
+        assert_eq!(hover.tiles[0].2, 112);
         let d1 = rel(&hover, 1) - rel(&rest, 1);
         let d2 = rel(&hover, 2) - rel(&rest, 2);
         assert!(d1 >= 2.0, "右邻居应被推开，实测 Δ={d1:.1}");
@@ -1694,24 +1771,69 @@ mod tests {
 
     #[test]
     fn 图标与命中永不越出缓冲() {
+        let sh = m5();
         for hv in [
             None,
             Some((0, 0.0)),
-            Some((1, f64::from(DIB_W / 2))),
-            Some((2, f64::from(DIB_W))),
+            Some((1, f64::from(sh.dib_w / 2))),
+            Some((2, f64::from(sh.dib_w))),
         ] {
-            let g = Geo::compute(hv);
+            let g = Geo::compute(&sh, hv);
             assert!(
-                g.panel_x >= 0 && g.panel_x + g.panel_w <= DIB_W,
+                g.panel_x >= 0 && g.panel_x + g.panel_w <= sh.dib_w,
                 "底板越界: {g:?}"
             );
             for t in g.tiles {
-                assert!(t.0 >= 0 && t.0 + t.2 <= DIB_W, "图标横向越界: {t:?}");
+                assert!(t.0 >= 0 && t.0 + t.2 <= sh.dib_w, "图标横向越界: {t:?}");
                 assert!(
-                    t.1 >= 0 && t.1 + t.3 <= DIB_H,
-                    "图标纵向越界（DIB 高 {DIB_H}）: {t:?}"
+                    t.1 >= 0 && t.1 + t.3 <= sh.dib_h,
+                    "图标纵向越界（DIB 高 {}）: {t:?}",
+                    sh.dib_h
                 );
             }
         }
+    }
+
+    /// 换 DPI：所有几何按比例重算，不是「只在 144 上对」。
+    #[test]
+    fn 九十六_dpi_下几何按比例缩小() {
+        let sh = Dims::for_screen(2560, 1440, 96);
+        // 外壳本身
+        assert_eq!((sh.dib_w, sh.dib_h), (681, 90));
+        assert_eq!((sh.panel_w, sh.panel_h), (648, 64));
+        assert_eq!((sh.icon, sh.icon_hover), (60, 75));
+        assert_eq!((sh.pad_y, sh.hit_pad), (13, 5));
+        // 布局跟着走
+        let g = Geo::rest(&sh);
+        assert_eq!((g.panel_w, g.panel_x), (648, 16));
+        assert_eq!(g.tiles[0].0, 240); // 16 + (648 − 200) / 2
+        assert_eq!(g.tiles[0].2, 60);
+        assert_eq!(g.tiles[2].0 + g.tiles[2].2, 440);
+        // 命中：底板中心仍然每格命中自己
+        let cy = sh.pad_y + sh.panel_h / 2;
+        for i in 0..3 {
+            let cx = g.tiles[i].0 + g.tiles[i].2 / 2;
+            assert_eq!(g.hit(&sh, cx, cy), Some(i));
+        }
+        // 悬停稳态：格长到 icon_hover，底板变宽但不出缓冲
+        let mid = f64::from(g.tiles[1].0 + g.tiles[1].2 / 2);
+        let hover = Geo::compute(&sh, Some((1, mid)));
+        assert_eq!(hover.tiles[1].2, 75);
+        assert!(hover.panel_w > 648 && hover.panel_w <= sh.dib_w);
+    }
+
+    /// 192 DPI（200%）：两倍缩放仍然自洽，图标行不越出底板。
+    #[test]
+    fn 一百九十二_dpi_下几何按比例放大() {
+        let sh = Dims::for_screen(3840, 2160, 192);
+        assert_eq!((sh.dib_w, sh.dib_h), (1359, 182));
+        assert_eq!((sh.panel_w, sh.panel_h), (1296, 128));
+        assert_eq!((sh.icon, sh.icon_hover), (120, 149));
+        assert_eq!(sh.window_rect(), (1240, 1965, 1359, 182));
+        let g = Geo::rest(&sh);
+        assert_eq!(g.panel_x, 31);
+        assert_eq!(g.tiles[0].0, 479); // 31 + (1296 − 400) / 2 = 31 + 448
+        assert_eq!(g.tiles[0].2, 120);
+        assert_eq!(g.tiles[2].0 + g.tiles[2].2, 879);
     }
 }

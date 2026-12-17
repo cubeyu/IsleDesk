@@ -144,7 +144,9 @@ impl StageGeom {
         let radius = scale(size::STAGE_CARD_RADIUS, dpi);
         let title_h = scale(size::STAGE_TITLE_H, dpi);
         let top = scale(size::STAGE_TOP, dpi);
-        let win_w = SLOTS as i32 * card_w + (SLOTS as i32 - 1) * gap;
+        let content_w = SLOTS as i32 * card_w + (SLOTS as i32 - 1) * gap;
+        // 屏比三张卡还窄：窗口收缩进屏幕（超出的卡被窗口裁掉），绝不出负坐标/负宽度。
+        let win_w = content_w.min(screen_w.max(1));
         let win_h = card_h;
         Self {
             dpi,
@@ -154,7 +156,7 @@ impl StageGeom {
             pad,
             radius,
             title_h,
-            win_x: (screen_w - win_w) / 2,
+            win_x: (screen_w - win_w).max(0) / 2,
             win_y: top,
             win_w,
             win_h,
@@ -1285,6 +1287,71 @@ mod tests {
                 "第 {i} 个像素：白底加厚后应压到 {expect} 附近，实际 {b}"
             );
             assert_eq!(*px >> 24, 255, "不透明像素加厚后仍必须不透明");
+        }
+    }
+}
+
+#[cfg(test)]
+mod dpi_matrix {
+    use super::*;
+
+    /// 冻结分辨率：三格 1416×285 @ (572, 198)，与 M5 真机实测一致。
+    #[test]
+    fn 冻结几何_2560x1440_144dpi() {
+        let s = StageGeom::for_screen(2560, 144);
+        assert_eq!((s.win_x, s.win_y), (572, 198));
+        assert_eq!((s.win_w, s.win_h), (1416, 285));
+        assert_eq!((s.card_w, s.card_h), (450, 285));
+        assert_eq!((s.gap, s.pad), (33, 15));
+        assert_eq!(s.thumb_rect(0), Rect::new(15, 36, 420, 234));
+        assert_eq!(s.card_rect(2).x, 966);
+    }
+
+    /// 四档 DPI：卡、间距、内边距、标题带全部按比例。
+    #[test]
+    fn 四档_dpi_同屏缩放() {
+        let s = StageGeom::for_screen(2560, 96);
+        assert_eq!((s.win_x, s.win_y, s.win_w, s.win_h), (808, 132, 944, 190));
+        assert_eq!((s.card_w, s.gap, s.pad), (300, 22, 10));
+
+        let s = StageGeom::for_screen(2560, 120);
+        assert_eq!((s.win_x, s.win_y, s.win_w, s.win_h), (689, 165, 1181, 238));
+        assert_eq!((s.card_w, s.gap, s.pad), (375, 28, 13));
+
+        let s = StageGeom::for_screen(2560, 144);
+        assert_eq!((s.win_x, s.win_y, s.win_w, s.win_h), (572, 198, 1416, 285));
+
+        let s = StageGeom::for_screen(2560, 192);
+        assert_eq!((s.win_x, s.win_y, s.win_w, s.win_h), (336, 264, 1888, 380));
+        assert_eq!((s.card_w, s.gap, s.pad), (600, 44, 20));
+    }
+
+    /// 四种屏：稳定居中。
+    #[test]
+    fn 四种屏_144dpi_居中() {
+        assert_eq!(StageGeom::for_screen(1920, 144).win_x, 252);
+        assert_eq!(StageGeom::for_screen(2560, 144).win_x, 572);
+        assert_eq!(StageGeom::for_screen(3440, 144).win_x, 1012);
+        assert_eq!(StageGeom::for_screen(3840, 144).win_x, 1212);
+    }
+
+    /// 屏比三张卡还窄：窗口收到屏宽、贴左，不出负数。
+    #[test]
+    fn 窄屏夹取() {
+        let s = StageGeom::for_screen(1200, 144);
+        assert_eq!((s.win_x, s.win_w), (0, 1200));
+        let s = StageGeom::for_screen(300, 192);
+        assert_eq!((s.win_x, s.win_w), (0, 300));
+        for dpi in [96_u32, 120, 144, 192] {
+            for sw in [1920_i32, 2560, 3440, 3840, 1280, 1024, 300, 100] {
+                let s = StageGeom::for_screen(sw, dpi);
+                assert!(s.win_x >= 0 && s.win_y >= 0, "原点为负 dpi={dpi} sw={sw}");
+                assert!(s.win_w > 0 && s.win_h > 0, "尺寸非正 dpi={dpi} sw={sw}");
+                assert!(
+                    s.win_x + s.win_w <= sw.max(s.win_w),
+                    "越界 dpi={dpi} sw={sw}"
+                );
+            }
         }
     }
 }

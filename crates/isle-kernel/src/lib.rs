@@ -306,7 +306,7 @@ impl Kernel {
     fn baseline(&self) -> Baseline {
         let bar = isle_bar::BarGeom::for_screen(self.screen_w, self.dpi);
         let stage = isle_stage::StageGeom::for_screen(self.screen_w, self.dpi);
-        let (dx, dy, dw, dh) = isle_dock::nominal_rect();
+        let (dx, dy, dw, dh) = isle_dock::nominal_rect(self.screen_w, self.screen_h, self.dpi);
         let (ix, iy, iw, ih) = isle_island::nominal_rect(self.screen_w, self.dpi);
         Baseline {
             bar: Rect::new(bar.win_x, bar.win_y, bar.win_w, bar.win_h),
