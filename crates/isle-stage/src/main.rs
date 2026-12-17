@@ -3,10 +3,11 @@
 //! 用法：直接跑（无参数）。它自己建 `IsleDeskStageSurface` 窗口、列真窗口、抓真缩略图，
 //! 然后跑消息泵。`--help` 打印几何与令牌后退出。
 
-use isle_core::tokens::{motion, size};
-use isle_stage::{SLOTS, StageGeom};
-
+#[cfg(windows)]
 fn main() {
+    use isle_core::tokens::{motion, size};
+    use isle_stage::{StageGeom, SLOTS};
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         let g = StageGeom::for_screen(2560, 144);
@@ -32,4 +33,12 @@ fn main() {
         return;
     }
     std::process::exit(isle_stage::run());
+}
+
+// 整个 crate 是 `#![cfg(windows)]`，非 Windows 编出来是空壳，`run`/`BarGeom` 之类都不存在。
+// 不给这个分支，`cargo clippy --workspace` 会在 Linux 上 E0425/E0432 把 CI 打红。
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("isled-stage 只支持 Windows");
+    std::process::exit(1);
 }

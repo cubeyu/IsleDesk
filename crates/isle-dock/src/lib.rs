@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use isle_core::dock::elastic::Band;
-use isle_core::glass::{Params, PanelSpec, Plate, Sample};
+use isle_core::glass::{PanelSpec, Params, Plate, Sample};
 use isle_core::tokens::MaterialKind;
 
 mod preview;
@@ -305,7 +305,7 @@ impl Geo {
         let row_left = f64::from(panel_x) + (f64::from(panel_w) - span) * 0.5;
 
         let mut tiles = [(0, 0, 0, 0); 3];
-        for i in 0..tiles.len() {
+        for (i, tile) in tiles.iter_mut().enumerate() {
             let base_l = i as f64 * f64::from(ICON_PX + ICON_GAP);
             let base_r = base_l + f64::from(ICON_PX);
             // 一次闭式映射到位移后的左右边（不累加、不猜邻居权重，所以不会累积误差/重叠）。
@@ -315,7 +315,7 @@ impl Geo {
             let cx = (l + r) / 2;
             // 竖直方向：底边对齐静止态底边，放大的往上长（macOS 也是往上长）。
             let bottom = icon_y + ICON_PX;
-            tiles[i] = (cx - size / 2, bottom - size, size, size);
+            *tile = (cx - size / 2, bottom - size, size, size);
         }
 
         Self {
@@ -328,7 +328,7 @@ impl Geo {
     /// DIB 坐标点落在哪一格。用"离哪个格中心最近且在格宽/2 + 半间距 内"判定，
     /// 这样格宽随鱼眼变化时命中区自动跟着变，不会出现"图放大但命中区还是老位置"。
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        if y < PAD_Y - HIT_PAD || y >= PAD_Y + PANEL_H + HIT_PAD {
+        if !(PAD_Y - HIT_PAD..PAD_Y + PANEL_H + HIT_PAD).contains(&y) {
             return None;
         }
         let mut best: Option<(i32, usize)> = None;
@@ -398,6 +398,8 @@ fn class_wide() -> Vec<u16> {
 // ---------------------------------------------------------------------------
 
 /// 把一块预乘 BGRA **缩放着**贴到另一块预乘 BGRA 上（双线性；图标要从 112 → 实际格宽）。
+// 缓冲区 + 尺寸 + 偏移是像素合成的天然参数，硬拆结构体只会让调用点更长。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn blit_scaled_over(
     dst: &mut [u32],
     dw: i32,
@@ -472,7 +474,17 @@ pub(crate) fn blit_scaled_over(
 /// 为什么不用"直接渲染一块当前宽度的玻璃板"：底板宽度随指针连续变化，
 /// 每变 1 px 就重新 `render_plate` 一次会把悬停拖动拖成卡顿。这里改成
 /// **按最宽宽度合成一次**，画的时候居中裁切 + 圆角遮罩，成本只是拷像素。
-fn clip_round_rect(dst: &mut [u32], dw: i32, dh: i32, x0: i32, y0: i32, w: i32, h: i32, radius: i32) {
+#[allow(clippy::too_many_arguments)]
+fn clip_round_rect(
+    dst: &mut [u32],
+    dw: i32,
+    dh: i32,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+) {
     let r = radius.max(0).min(w / 2).min(h / 2);
     for y in 0..h {
         let ty = y0 + y;
@@ -503,7 +515,17 @@ fn clip_round_rect(dst: &mut [u32], dw: i32, dh: i32, x0: i32, y0: i32, w: i32, 
 }
 
 /// 把一块预乘 BGRA 贴到另一块预乘 BGRA 上（`src over dst`）。
-pub(crate) fn blit_over(dst: &mut [u32], dw: i32, dh: i32, src: &[u32], sw: i32, sh: i32, ox: i32, oy: i32) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn blit_over(
+    dst: &mut [u32],
+    dw: i32,
+    dh: i32,
+    src: &[u32],
+    sw: i32,
+    sh: i32,
+    ox: i32,
+    oy: i32,
+) {
     for y in 0..sh {
         let ty = oy + y;
         if ty < 0 || ty >= dh {
@@ -539,6 +561,7 @@ pub(crate) fn blit_over(dst: &mut [u32], dw: i32, dh: i32, src: &[u32], sw: i32,
 }
 
 /// 圆角实心块（用于悬停高亮底板与占位图标）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_round_rect(
     dst: &mut [u32],
     dw: i32,
@@ -610,7 +633,10 @@ pub(crate) fn fill_round_rect(
 ///
 /// 采样区按最宽底板算：悬停时底板会变宽，如果每次变宽都重新抓屏+合成，
 /// 悬停拖动就会变成"每帧十几毫秒"的卡顿。这里一次采到最宽，画的时候居中裁切。
-fn capture_and_build_plate() -> (Option<Plate>, Option<(i32, i32, Vec<u32>)>) {
+/// 采样区左上角 + 原始 BGRA 像素（取证与调试用）。
+type SampleShot = (i32, i32, Vec<u32>);
+
+fn capture_and_build_plate() -> (Option<Plate>, Option<SampleShot>) {
     let sx = PANEL_X + PANEL_W / 2 - PANEL_MAX_W / 2 - SAMPLE_BAND;
     let sy = PANEL_Y - SAMPLE_BAND;
     let sw = PANEL_MAX_W + 2 * SAMPLE_BAND;
@@ -627,7 +653,10 @@ fn capture_and_build_plate() -> (Option<Plate>, Option<(i32, i32, Vec<u32>)>) {
         inset: SAMPLE_BAND,
         radius_dip: RADIUS_PX / 2, // 24 px ÷ 1.5 = 16 DIP
     };
-    (isle_core::glass::render_plate(&sample, &params, &spec), Some((sw, sh, bgra)))
+    (
+        isle_core::glass::render_plate(&sample, &params, &spec),
+        Some((sw, sh, bgra)),
+    )
 }
 
 /// 重画整块面板并提交到窗口。所有坐标用当前布局 `st.geo`，命中测试与画面同源。
@@ -755,7 +784,11 @@ fn resample_visible(hwnd: HWND, st: &mut DockState) {
         st.resample_count,
         t1 - t0,
         t2 - t1,
-        if st.glass_ok { "采样成功" } else { "采样失败，保留上一帧" }
+        if st.glass_ok {
+            "采样成功"
+        } else {
+            "采样失败，保留上一帧"
+        }
     );
 }
 
@@ -863,7 +896,10 @@ fn update_preview(st: &mut DockState) {
     let want = SLOTS[i].exe;
     if want.is_empty() {
         p.hide();
-        println!("dock: 缩略图 第 {} 格（{}）没有可预览的窗口（不是进程类目标）", i, SLOTS[i].key);
+        println!(
+            "dock: 缩略图 第 {} 格（{}）没有可预览的窗口（不是进程类目标）",
+            i, SLOTS[i].key
+        );
         return;
     }
     let target = isle_win32::wincap::list_stage_windows(48)
@@ -877,7 +913,8 @@ fn update_preview(st: &mut DockState) {
         );
         return;
     };
-    let Some(thumb) = isle_win32::wincap::capture_thumbnail(w.hwnd, preview::THUMB_W, preview::THUMB_H)
+    let Some(thumb) =
+        isle_win32::wincap::capture_thumbnail(w.hwnd, preview::THUMB_W, preview::THUMB_H)
     else {
         p.hide();
         println!(
@@ -923,9 +960,9 @@ fn thumb_stats(px: &[u32]) -> (f64, usize, String) {
     let mut cell = [[0u64; 8]; 8];
     let mut cell_n = [[0u32; 8]; 8];
     for (idx, p) in px.iter().enumerate() {
-        let r = ((p >> 16) & 0xFF) as u32;
-        let g = ((p >> 8) & 0xFF) as u32;
-        let b = (p & 0xFF) as u32;
+        let r = (p >> 16) & 0xFF;
+        let g = (p >> 8) & 0xFF;
+        let b = p & 0xFF;
         let y = (r * 299 + g * 587 + b * 114) / 1000;
         sum += u64::from(y);
         // 3 位/通道 的粗量化，用来数"唯一颜色"，避免被抗锯齿抖出一堆近似色
@@ -948,7 +985,11 @@ fn thumb_stats(px: &[u32]) -> (f64, usize, String) {
     let mut fp = String::with_capacity(16);
     for row in cell.iter() {
         for (c, cnt) in row.iter().zip(cell_n.iter().flatten()) {
-            let v = if *cnt == 0 { 0 } else { (*c / u64::from(*cnt)) / 16 };
+            let v = if *cnt == 0 {
+                0
+            } else {
+                (*c / u64::from(*cnt)) / 16
+            };
             fp.push_str(&format!("{v:x}"));
         }
     }
@@ -959,7 +1000,12 @@ fn thumb_stats(px: &[u32]) -> (f64, usize, String) {
 // 窗口过程
 // ---------------------------------------------------------------------------
 
-unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     let st_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DockState;
     match msg {
         WM_MOUSEMOVE => {
@@ -1016,14 +1062,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 match isle_win32::apps::shell_open(SLOTS[i].launch) {
                     Ok(()) => println!(
                         "dock: 命中第 {} 格 ({}) → ShellExecuteW {} 已发出",
-                        i,
-                        SLOTS[i].key,
-                        SLOTS[i].launch
+                        i, SLOTS[i].key, SLOTS[i].launch
                     ),
-                    Err(e) => println!(
-                        "dock: 命中第 {} 格 ({}) 但拉起失败：{e}",
-                        i, SLOTS[i].key
-                    ),
+                    Err(e) => println!("dock: 命中第 {} 格 ({}) 但拉起失败：{e}", i, SLOTS[i].key),
                 }
             } else {
                 println!("dock: 左键落在空白处 ({lx}, {ly})");
@@ -1132,10 +1173,12 @@ static mut DOCK: isize = 0;
 /// 由内核泵统一分发，不在这里起循环。
 pub fn run() -> i32 {
     isle_win32::apps::enable_dpi_awareness();
-    let thread_ctx = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let thread_ctx =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     println!(
         "dock: DPI 线程上下文='{}' 屏幕宽={}px（期望 2560；1707 表示被虚拟化）",
-        thread_ctx, screen_w()
+        thread_ctx,
+        screen_w()
     );
 
     let hinstance = unsafe { GetModuleHandleW(core::ptr::null_mut()) };
@@ -1252,7 +1295,11 @@ pub fn run() -> i32 {
         PANEL_H,
         PANEL_X,
         PANEL_Y,
-        if state.glass_ok { "采样成功" } else { "采样失败→描边占位板" },
+        if state.glass_ok {
+            "采样成功"
+        } else {
+            "采样失败→描边占位板"
+        },
         real,
         alpha_stats
     );
@@ -1345,7 +1392,13 @@ pub fn dump_icons(dir: &str) -> i32 {
                 let m: Vec<u32> = bmp
                     .px
                     .iter()
-                    .map(|p| if (p >> 24) >= 128 { 0xFFFF_FFFF } else { 0xFF00_0000 })
+                    .map(|p| {
+                        if (p >> 24) >= 128 {
+                            0xFFFF_FFFF
+                        } else {
+                            0xFF00_0000
+                        }
+                    })
                     .collect();
                 if let Err(e) = write_bmp(&mask, bmp.w, bmp.h, &m) {
                     eprintln!("dock: 写 {mask} 失败：{e}");
@@ -1359,7 +1412,10 @@ pub fn dump_icons(dir: &str) -> i32 {
                     bmp.h,
                     opaque,
                     bmp.px.len(),
-                    bmp.px.get((bmp.w * bmp.h / 2 + bmp.w / 2) as usize).copied().unwrap_or(0)
+                    bmp.px
+                        .get((bmp.w * bmp.h / 2 + bmp.w / 2) as usize)
+                        .copied()
+                        .unwrap_or(0)
                 );
             }
             None => println!("dock: 图标落盘 {} 取不到真图标（本机没装）", slot.key),
@@ -1395,13 +1451,9 @@ fn write_bmp(path: &str, w: i32, h: i32, src: &[u32]) -> std::io::Result<()> {
         for x in 0..w {
             let p = src[(y * w + x) as usize];
             let a = (p >> 24) & 0xFF;
-            let un = |c: u32| -> u8 {
-                if a == 0 {
-                    0
-                } else {
-                    ((c * 255 + a / 2) / a).min(255) as u8
-                }
-            };
+            // 整格透明时 `a == 0`，除不出东西，按 0 处理。
+            let un =
+                |c: u32| -> u8 { (c * 255 + a / 2).checked_div(a).unwrap_or(0).min(255) as u8 };
             let b = un(p & 0xFF);
             let g = un((p >> 8) & 0xFF);
             let r = un((p >> 16) & 0xFF);
@@ -1445,7 +1497,10 @@ mod tests {
         }
         // 相邻两格之间：中点落在谁身上都行，但**不能同时命中两格**、也不能落到空白
         let x01 = (g.centers()[0] + g.centers()[1]) / 2;
-        assert!(g.hit(x01, cy).is_some(), "两格之间必须有格可命中（不能有死区）");
+        assert!(
+            g.hit(x01, cy).is_some(),
+            "两格之间必须有格可命中（不能有死区）"
+        );
         assert_eq!(g.hit(g.panel_x + 2, cy), None, "底板左侧留白不该命中");
         assert_eq!(
             g.hit(g.centers()[2] + ICON_PX, cy),
@@ -1470,7 +1525,7 @@ mod tests {
         // 邻居被推离悬停点（相对底板中心量，等价屏幕坐标）：左邻居往左、右邻居往右
         let dl = rel(&hover, 0) - rel(&rest, 0);
         let dr = rel(&hover, 2) - rel(&rest, 2);
-                assert!(dl <= -2.0, "左邻居应被推向左侧，实测 Δ={dl:.1}");
+        assert!(dl <= -2.0, "左邻居应被推向左侧，实测 Δ={dl:.1}");
         assert!(dr >= 2.0, "右邻居应被推向右侧，实测 Δ={dr:.1}");
         // 悬停格自己在屏幕上不该漂（底板对称变宽 → 屏幕位置不动，±2 px 内）
         assert!(
@@ -1493,7 +1548,10 @@ mod tests {
         let d1 = rel(&hover, 1) - rel(&rest, 1);
         let d2 = rel(&hover, 2) - rel(&rest, 2);
         assert!(d1 >= 2.0, "右邻居应被推开，实测 Δ={d1:.1}");
-        assert!(d2 >= 1.0, "更远那格也应跟着位移（橡皮带不回缩），实测 Δ={d2:.1}");
+        assert!(
+            d2 >= 1.0,
+            "更远那格也应跟着位移（橡皮带不回缩），实测 Δ={d2:.1}"
+        );
         assert!(hover.panel_w > rest.panel_w);
     }
 
@@ -1512,7 +1570,10 @@ mod tests {
             );
             for t in g.tiles {
                 assert!(t.0 >= 0 && t.0 + t.2 <= DIB_W, "图标横向越界: {t:?}");
-                assert!(t.1 >= 0 && t.1 + t.3 <= DIB_H, "图标纵向越界（DIB 高 {DIB_H}）: {t:?}");
+                assert!(
+                    t.1 >= 0 && t.1 + t.3 <= DIB_H,
+                    "图标纵向越界（DIB 高 {DIB_H}）: {t:?}"
+                );
             }
         }
     }

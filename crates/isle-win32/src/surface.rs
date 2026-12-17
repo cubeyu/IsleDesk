@@ -128,12 +128,35 @@ impl Drop for Dib {
     }
 }
 
-/// 把整张 DIB 提交到分层窗口，并同时移动窗口到 `(x, y)`（屏幕坐标）。
-pub fn present(hwnd: RawHandle, dib: &Dib, x: i32, y: i32) -> Result<(), WinError> {
-    present_rect(hwnd, dib, x, y, 0, 0, dib.width, dib.height)
+/// 从一张 DIB 里切出的一块源矩形（左上角 `x, y`，尺寸 `w × h`）。
+///
+/// 四个都是 `i32`，位置调用太容易把宽高错当左上角传，所以打包成一个类型。
+#[derive(Clone, Copy, Debug)]
+pub struct SrcRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
-/// 提交 DIB 里的一块 `w × h`（左上角 `src_x, src_y`）到窗口，窗口变成 `w × h` 并落在 `(x, y)`。
+impl SrcRect {
+    /// 整张 DIB。
+    pub fn whole(dib: &Dib) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            w: dib.width,
+            h: dib.height,
+        }
+    }
+}
+
+/// 把整张 DIB 提交到分层窗口，并同时移动窗口到 `(x, y)`（屏幕坐标）。
+pub fn present(hwnd: RawHandle, dib: &Dib, x: i32, y: i32) -> Result<(), WinError> {
+    present_rect(hwnd, dib, x, y, SrcRect::whole(dib))
+}
+
+/// 提交 DIB 里的一块 `src.w × src.h` 到窗口，窗口变成 `src.w × src.h` 并落在 `(x, y)`。
 ///
 /// 为什么要这么切：岛的宽度是**弹簧推出来的连续值**（192 → 480 之间每一帧都不同），
 /// 每帧重建一张 DIB 太浪费；这里一张最宽的缓冲不动，只换 `psize` + `pptSrc`。
@@ -142,11 +165,14 @@ pub fn present_rect(
     dib: &Dib,
     x: i32,
     y: i32,
-    src_x: i32,
-    src_y: i32,
-    w: i32,
-    h: i32,
+    rect: SrcRect,
 ) -> Result<(), WinError> {
+    let SrcRect {
+        x: src_x,
+        y: src_y,
+        w,
+        h,
+    } = rect;
     if w <= 0 || h <= 0 || src_x < 0 || src_y < 0 || src_x + w > dib.width || src_y + h > dib.height
     {
         return Err(WinError::unsupported("UpdateLayeredWindow(源矩形越界)"));

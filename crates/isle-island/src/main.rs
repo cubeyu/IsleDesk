@@ -3,10 +3,11 @@
 //! 用法：直接跑（无参数）。它自己建 `IsleDeskIslandSurface` 窗口并跑消息泵。
 //! `--help` 打印几何与参数后退出（参数全部来自 `isle_core::tokens`，别在这里另写一套）。
 
-use isle_core::island::{EngineKind, Metrics};
-use isle_core::tokens::motion;
-
+#[cfg(windows)]
 fn main() {
+    use isle_core::island::{EngineKind, Metrics};
+    use isle_core::tokens::motion;
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         let m = Metrics::for_dpi(144);
@@ -26,4 +27,12 @@ fn main() {
         return;
     }
     std::process::exit(isle_island::run());
+}
+
+// 整个 crate 是 `#![cfg(windows)]`，非 Windows 编出来是空壳，`run`/`BarGeom` 之类都不存在。
+// 不给这个分支，`cargo clippy --workspace` 会在 Linux 上 E0425/E0432 把 CI 打红。
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("isled-island 只支持 Windows");
+    std::process::exit(1);
 }

@@ -31,8 +31,8 @@ pub use error::WinError;
 /// 原始句柄类型（`HWND` 以 `isize` 传递，避免上层依赖 windows-sys）。
 pub type RawHandle = isize;
 
-pub mod wincap;
-pub mod appicons;
-pub mod thumbnail;
 pub mod appbar;
+pub mod appicons;
 pub mod taskbar;
+pub mod thumbnail;
+pub mod wincap;

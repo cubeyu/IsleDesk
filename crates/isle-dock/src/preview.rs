@@ -156,6 +156,7 @@ impl Preview {
 }
 
 /// 四角裁圆（和 Dock 面板同一套判据；预乘 RGBA 直接清零即"透"）。
+#[allow(clippy::too_many_arguments)]
 fn clip_round(dst: &mut [u32], dw: i32, dh: i32, x0: i32, y0: i32, w: i32, h: i32, radius: i32) {
     let r = radius.max(0).min(w / 2).min(h / 2);
     for y in 0..h {
@@ -190,4 +191,3 @@ unsafe extern "system" fn wnd_proc(
     // 只用 UpdateLayeredWindow 出画；WM_PAINT 交回默认处理（自己重绘 = 重绘风暴）。
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
-

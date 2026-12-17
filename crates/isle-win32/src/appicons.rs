@@ -15,9 +15,7 @@ use std::fs;
 use std::path::Path;
 
 use windows_sys::Win32::UI::Shell::ExtractIconExW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, HICON, PrivateExtractIconsW,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
 
 use crate::apps;
 
@@ -169,7 +167,8 @@ pub fn dll_icon(dll: &str, index: i32, size: i32) -> Option<IconBitmap> {
     };
     if count == 0 || icon.is_null() {
         let mut large: HICON = std::ptr::null_mut();
-        let count = unsafe { ExtractIconExW(wide.as_ptr(), index, &mut large, std::ptr::null_mut(), 1) };
+        let count =
+            unsafe { ExtractIconExW(wide.as_ptr(), index, &mut large, std::ptr::null_mut(), 1) };
         if count == 0 || large.is_null() {
             return None;
         }
@@ -186,7 +185,11 @@ pub fn dll_icon(dll: &str, index: i32, size: i32) -> Option<IconBitmap> {
 /// 用户覆盖位图目录：`%APPDATA%\IsleDesk\icons`。取不到 `APPDATA` 时返回 `None`。
 fn icons_dir() -> Option<std::path::PathBuf> {
     let appdata = std::env::var("APPDATA").ok()?;
-    Some(std::path::PathBuf::from(appdata).join("IsleDesk").join("icons"))
+    Some(
+        std::path::PathBuf::from(appdata)
+            .join("IsleDesk")
+            .join("icons"),
+    )
 }
 
 /// 读 `<icons_dir>\<key>.bmp`：32bpp（兼容 24bpp），BI_RGB，顶朝下 / 底朝上都支持。
@@ -226,7 +229,7 @@ fn decode_bmp(bytes: &[u8], size: i32) -> Option<IconBitmap> {
     }
     let data_off = le32(10)? as usize;
     let bpp = (bit_count / 8) as usize;
-    let stride = ((width as usize * bpp + 3) / 4) * 4;
+    let stride = (width as usize * bpp).div_ceil(4) * 4;
 
     let mut px = Vec::with_capacity((width * height) as usize);
     for row in 0..height {
@@ -254,7 +257,11 @@ fn decode_bmp(bytes: &[u8], size: i32) -> Option<IconBitmap> {
     }
     let premultiplied = premultiply(px);
 
-    let frame = apps::Frame { w: width, h: height, px: premultiplied };
+    let frame = apps::Frame {
+        w: width,
+        h: height,
+        px: premultiplied,
+    };
     // 兜底位图未必是方形 / 目标边长：交给既有重采样对齐到 `size`。
     let resampled = apps::resample(&frame, size, size)?;
     Some(IconBitmap {
@@ -310,7 +317,11 @@ fn expand_env(input: &str) -> String {
 
 impl From<apps::Frame> for IconBitmap {
     fn from(frame: apps::Frame) -> Self {
-        Self { px: frame.px, w: frame.w, h: frame.h }
+        Self {
+            px: frame.px,
+            w: frame.w,
+            h: frame.h,
+        }
     }
 }
 
@@ -320,14 +331,22 @@ mod tests {
 
     #[test]
     fn builtin_list_has_at_least_forty_entries() {
-        assert!(builtin_apps().len() >= 40, "清单只有 {} 项", builtin_apps().len());
+        assert!(
+            builtin_apps().len() >= 40,
+            "清单只有 {} 项",
+            builtin_apps().len()
+        );
     }
 
     #[test]
     fn builtin_keys_are_unique() {
         let mut seen = std::collections::HashSet::new();
         for entry in builtin_apps() {
-            assert!(seen.insert(entry.key.to_ascii_lowercase()), "key 重复：{}", entry.key);
+            assert!(
+                seen.insert(entry.key.to_ascii_lowercase()),
+                "key 重复：{}",
+                entry.key
+            );
         }
     }
 

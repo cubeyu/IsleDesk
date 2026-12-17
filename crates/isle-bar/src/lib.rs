@@ -40,8 +40,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use isle_core::dock::Rect;
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
 use isle_core::paint::{Canvas, Rgba};
-use isle_core::tokens::{MaterialKind, color, size};
-use isle_win32::text::{TextAlign, draw_text, measure_text_px};
+use isle_core::tokens::{color, size, MaterialKind};
+use isle_win32::text::{draw_text, measure_text_px, TextAlign};
 
 /// 顶层窗口类名（验收脚本按这个名字找窗口）。
 pub const CLASS_NAME: &str = "IsleDeskBarSurface";
@@ -65,7 +65,7 @@ fn btn_gap(dpi: u32) -> i32 {
 
 /// DIP → 像素（`tokens` 里全是 DIP，文件头写明"绘制前统一乘 DPI 缩放"）。
 pub fn scale(dip: i32, dpi: u32) -> i32 {
-    ((f64::from(dip) * f64::from(dpi) / 96.0)).round() as i32
+    (f64::from(dip) * f64::from(dpi) / 96.0).round() as i32
 }
 
 fn now_ms() -> u64 {
@@ -275,10 +275,7 @@ fn greet_texts() -> (String, String) {
     };
     unsafe { GetLocalTime(&mut st) };
     let dow = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-    let wd = dow
-        .get(st.wDayOfWeek as usize)
-        .copied()
-        .unwrap_or("周?");
+    let wd = dow.get(st.wDayOfWeek as usize).copied().unwrap_or("周?");
     let clock = format!(
         "{:02}:{:02}",
         isle_win32::clock::local_minutes_of_day() / 60,
@@ -378,11 +375,7 @@ impl BarState {
                     }
                 }
             }
-            let mut cv = Canvas {
-                px,
-                w: dw,
-                h: dh,
-            };
+            let mut cv = Canvas { px, w: dw, h: dh };
             for (i, seg) in segs.iter().enumerate() {
                 if seg.w <= 0 {
                     continue;
@@ -461,12 +454,8 @@ impl BarState {
             );
         }
 
-        let err = isle_win32::surface::present(
-            self.hwnd as isize,
-            &self.dib,
-            geom.win_x,
-            geom.win_y,
-        );
+        let err =
+            isle_win32::surface::present(self.hwnd as isize, &self.dib, geom.win_x, geom.win_y);
         if let Err(e) = err {
             if self.present_errs == 0 {
                 println!("顶栏: present 失败（{}×{}）：{e}", dw, dh);
@@ -551,7 +540,13 @@ fn backdrop_sig() -> (isize, i32, i32, i32, i32) {
         if GetWindowRect(fg, &mut r) == 0 {
             return (fg as isize, 0, 0, 0, 0);
         }
-        (fg as isize, r.left, r.top, r.right - r.left, r.bottom - r.top)
+        (
+            fg as isize,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+        )
     }
 }
 
@@ -869,14 +864,7 @@ pub fn run() -> i32 {
     let eb = geom.exit_rect();
     println!(
         "顶栏: 窗口 0x{:X} 类={} 缓冲 {}×{} 屏宽 {} dpi={} 高 {}px 圆角 {}px",
-        hwnd as usize,
-        CLASS_NAME,
-        geom.win_w,
-        geom.win_h,
-        screen_w,
-        dpi,
-        geom.height,
-        geom.radius
+        hwnd as usize, CLASS_NAME, geom.win_w, geom.win_h, screen_w, dpi, geom.height, geom.radius
     );
     println!(
         "顶栏: 几何 距边 {}px(BAR_PAD_X 12 DIP) 段间距 {}px(BAR_SEG_GAP 16 DIP) 左段 {}×{} @({},0) 岛让位 [{},{}) 右段 {}×{} @({},0)",
@@ -946,7 +934,11 @@ mod tests {
     #[test]
     fn 中间让开的正是岛展开宽度() {
         let g = g();
-        assert_eq!(g.island_hi - g.island_lo, 480, "让位宽度 = ISLAND_W_EXPANDED 320 DIP × 1.5");
+        assert_eq!(
+            g.island_hi - g.island_lo,
+            480,
+            "让位宽度 = ISLAND_W_EXPANDED 320 DIP × 1.5"
+        );
         assert_eq!(g.island_lo, 1022, "屏幕 1040 - 窗口原点 18");
         assert_eq!(g.island_hi, 1502);
         assert_eq!(g.left_w, 998, "左段 = 1022 - 24");
