@@ -141,6 +141,9 @@ const DEBOUNCE_MS: u32 = 200;
 const POLL_MS: u32 = 400;
 const TIMER_POLL: usize = 1;
 const TIMER_DEBOUNCE: usize = 2;
+/// 悬停缓动帧定时器（16 ms 一帧）。
+const TIMER_HOVER: usize = 3;
+const HOVER_FRAME_MS: u32 = 16;
 
 /// 自定义消息：WinEvent 回调只负责 `PostMessage` 这一下，真正安排重采样在窗口线程里做。
 const WM_ISLEDESK_BACKDROP: u32 = 0x0400 + 7; // WM_APP + 7
@@ -258,10 +261,20 @@ impl Geo {
     /// 用 `Band::map` 的单调性二分反解"哪个行坐标会被映射到指针对应的屏幕偏移" → 再迭代。
     /// 4 轮就收敛（每轮误差缩小一个量级）。
     fn compute(hover: Option<(usize, f64)>) -> Self {
-        Self::compute_once(hover)
+        Self::compute_once(hover, 1.0)
     }
 
-    fn compute_once(hover: Option<(usize, f64)>) -> Self {
+    /// `amp` = 悬停缓动的幅度：`0` 逐值等于静止几何，`1` 逐值等于 M3 实测的悬停稳态。
+    ///
+    /// 缓动只乘在"相对静止态的那一份放大"上（`scale = 1 + (MAX-1)*amp`、底板多宽出来的那一份
+    /// 也跟着 `amp` 走），所以到目标值后几何与缓动前**逐值相同**。
+    fn compute_once(hover: Option<(usize, f64)>, amp: f64) -> Self {
+        let amp = if hover.is_some() {
+            amp.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let hover = if amp > 0.0 { hover } else { None };
         let icon_y = PAD_Y + (PANEL_H - ICON_PX) / 2;
         let row_w = f64::from(ROW_W);
         let focus = hover.map(|(i, _)| {
@@ -275,7 +288,7 @@ impl Geo {
             Band::with_focus(
                 row_w,
                 anchor.clamp(0.0, row_w),
-                1.0 + (MAGNIFY_MAX_SCALE - 1.0) * if hover.is_some() { 1.0 } else { 0.0 },
+                1.0 + (MAGNIFY_MAX_SCALE - 1.0) * amp,
                 MAGNIFY_RANGE,
                 focus,
             )
@@ -375,6 +388,12 @@ struct DockState {
     icons_hover: [Option<isle_win32::appicons::IconBitmap>; 3],
     /// 当前悬停格 + 指针位置 → 鱼眼布局。
     hover: Option<usize>,
+    /// 悬停缓动幅度（0 = 静止几何，1 = 悬停稳态）；只乘在"相对静止态的那一份放大"上。
+    hover_amp: f64,
+    /// 本次缓动的起点 / 终点 / 起始时刻，用于按真实时间插值。
+    hover_from: f64,
+    hover_to: f64,
+    hover_t0: u64,
     /// 指针在面板内的 x（浮点，鱼眼要连续跟着走）。
     pointer_x: f64,
     /// 当前布局（画与命中都用它，保证"看到的"就是"点得到的"）。
@@ -872,7 +891,16 @@ unsafe extern "system" fn win_event_proc(
 /// 只在"格号变了 / 指针在格内移动"时调用：鼠标划过面板两侧空白不重画，
 /// 不然又变成"每次 WM_MOUSEMOVE 全窗重画"那种重绘风暴。
 fn on_hover_change(hwnd: HWND, st: &mut DockState) {
-    st.geo = Geo::compute(st.hover.map(|i| (i, st.pointer_x)));
+    // 悬停缓动：把"相对静止态的放大"按 0→1 的幅度在 `motion::HOVER_MS` 内 ease-out 走完。
+    // 到目标值后几何必须与缓动前逐值相同 —— 靠 `amp == 1` 时 `compute_once` 退化成原式。
+    let target = if st.hover.is_some() { 1.0 } else { 0.0 };
+    if (target - st.hover_amp).abs() > f64::EPSILON {
+        st.hover_from = st.hover_amp;
+        st.hover_to = target;
+        st.hover_t0 = isle_win32::glass::monotonic_ms();
+        unsafe { SetTimer(hwnd, TIMER_HOVER, HOVER_FRAME_MS, None) };
+    }
+    st.geo = Geo::compute_once(st.hover.map(|i| (i, st.pointer_x)), st.hover_amp);
     paint(hwnd, st);
 
     let centers = st.geo.centers();
@@ -1047,7 +1075,12 @@ unsafe extern "system" fn wnd_proc(
                 // 但这样坐标只属于"产生这条消息的那一次鼠标事件"，不会被别的进程挪指针带跑。
                 let lx = get_x_lparam(lparam);
                 let ly = get_y_lparam(lparam);
-                let hit = st.geo.hit(lx, ly);
+                let mut hit = st.geo.hit(lx, ly);
+                // 缓动期间几何比稳态小，指针可能"暂时不在格内"。这时若清掉悬停，缓动会反向、
+                // 几何长回来、又命中 —— 抖成一个自激环。朝悬停方向的缓动未走完前不清。
+                if hit.is_none() && st.hover.is_some() && st.hover_amp < 1.0 && st.hover_to > 0.5 {
+                    hit = st.hover;
+                }
                 // 指针的 DIB 坐标：鱼眼连续跟着走（面板左边界会随变宽而移动，所以这里存 DIB 坐标）
                 let pointer = f64::from(lx);
                 let moved = (pointer - st.pointer_x).abs() >= 1.0;
@@ -1139,9 +1172,30 @@ unsafe extern "system" fn wnd_proc(
             match wparam {
                 TIMER_DEBOUNCE => {
                     KillTimer(hwnd, TIMER_DEBOUNCE);
+                    KillTimer(hwnd, TIMER_HOVER);
                     // 采样期间把 sig 对齐，避免刚采完又被自己那次变化再触发一轮。
                     resample_visible(hwnd, st);
                     st.last_backdrop_sig = backdrop_sig();
+                }
+                TIMER_HOVER => {
+                    // 悬停缓动：按真实流逝时间算 ease-out 进度，不用"第几帧"猜（帧会被别的进程拖慢）。
+                    let now = isle_win32::glass::monotonic_ms();
+                    let elapsed = now.saturating_sub(st.hover_t0);
+                    let p = isle_core::anim::progress(elapsed, isle_core::tokens::motion::HOVER_MS);
+                    st.hover_amp = st.hover_from + (st.hover_to - st.hover_from) * p;
+                    if p >= 1.0 {
+                        st.hover_amp = st.hover_to;
+                        KillTimer(hwnd, TIMER_HOVER);
+                    }
+                    st.geo = Geo::compute_once(st.hover.map(|i| (i, st.pointer_x)), st.hover_amp);
+                    paint(hwnd, st);
+                    println!(
+                        "dock: 缓动 t={}ms amp={:.3} 面板={}px 格宽={:?}",
+                        now.saturating_sub(st.hover_t0),
+                        st.hover_amp,
+                        st.geo.panel_w,
+                        st.geo.tiles.map(|x| x.2)
+                    );
                 }
                 TIMER_POLL => {
                     // 廉价状态比对：只是前台窗口句柄 + 矩形，不碰像素。
@@ -1171,6 +1225,7 @@ unsafe extern "system" fn wnd_proc(
             if !st_ptr.is_null() {
                 KillTimer(hwnd, TIMER_POLL);
                 KillTimer(hwnd, TIMER_DEBOUNCE);
+                KillTimer(hwnd, TIMER_HOVER);
                 let st = &mut *st_ptr;
                 if st.hook_foreground != 0 {
                     UnhookWinEvent(st.hook_foreground);
@@ -1283,6 +1338,10 @@ pub fn run() -> i32 {
         icons,
         icons_hover,
         hover: None,
+        hover_amp: 0.0,
+        hover_from: 0.0,
+        hover_to: 0.0,
+        hover_t0: 0,
         pointer_x: 0.0,
         geo: Geo::rest(),
         preview: None,
@@ -1574,6 +1633,42 @@ mod tests {
         // 不许重叠
         assert!(hover.tiles[1].0 >= hover.tiles[0].0 + hover.tiles[0].2);
         assert!(hover.tiles[2].0 >= hover.tiles[1].0 + hover.tiles[1].2);
+    }
+
+    #[test]
+    fn 悬停缓动两个端点逐值等于静止态与悬停稳态() {
+        let rest = Geo::rest();
+        let mid = f64::from(rest.tiles[1].0 + rest.tiles[1].2 / 2);
+        let hover = Some((1, mid));
+        // M3 实测的两个宽：静止 972、悬停中间格 1008。墙上钉住，改缓动不许动它们。
+        assert_eq!(rest.panel_w, 972, "静止底板宽必须是 M3 实测的 972");
+        let steady = Geo::compute(hover);
+        assert_eq!(steady.panel_w, 1008, "悬停稳态底板宽必须是 M3 实测的 1008");
+        assert_eq!(steady.tiles[1].2, ICON_HOVER_PX);
+
+        // amp == 1：逐值等于缓动前的 `compute`（稳态几何没被改坏）
+        let full = Geo::compute_once(hover, 1.0);
+        assert_eq!(full.panel_w, steady.panel_w);
+        assert_eq!(full.panel_x, steady.panel_x);
+        assert_eq!(full.tiles, steady.tiles);
+
+        // amp == 0：逐值等于静止态（悬停第 0 帧不许"先跳一下"）
+        let zero = Geo::compute_once(hover, 0.0);
+        assert_eq!(zero.panel_w, rest.panel_w);
+        assert_eq!(zero.panel_x, rest.panel_x);
+        assert_eq!(zero.tiles, rest.tiles);
+
+        // 中间帧：宽度单调不减、且夹在两端之间（不过冲）
+        let mut prev = rest.panel_w;
+        for i in 1..=20 {
+            let p = isle_core::anim::ease_out_cubic(f64::from(i) / 20.0);
+            let g = Geo::compute_once(hover, p);
+            assert!(g.panel_w >= prev, "第 {i} 帧宽回退：{prev} → {}", g.panel_w);
+            assert!(g.panel_w <= steady.panel_w, "第 {i} 帧过冲：{}", g.panel_w);
+            assert!(g.tiles[1].2 <= ICON_HOVER_PX, "第 {i} 帧格宽过冲");
+            prev = g.panel_w;
+        }
+        assert_eq!(prev, steady.panel_w, "走到 1.0 必须正好落在稳态宽");
     }
 
     #[test]
