@@ -17,6 +17,8 @@ mod app;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]
+mod dock_geom;
+#[cfg(windows)]
 mod island;
 #[cfg(windows)]
 mod settings;

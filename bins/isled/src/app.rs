@@ -78,6 +78,32 @@ pub(crate) fn state_lock() -> Option<MutexGuard<'static, KernelState>> {
 // 命令行分发
 // ---------------------------------------------------------------------------
 
+/// `--diagnose` 的 Dock 几何：v0.0.3 应用内 Dock 的几何在 `crate::dock_geom`（bin 私有），
+/// 自检 crate 不再持有第二套 Dock 尺寸，所以在这里算好交给它。
+fn dock_diag(cfg: &isle_core::config::Config) -> Option<isle_selftest::DockDiag> {
+    if !cfg.dock.enabled {
+        return None;
+    }
+    let si = isle_win32::apps::screen_info(0);
+    let count = if cfg.dock.items.is_empty() {
+        6
+    } else {
+        cfg.dock.items.len()
+    };
+    let m = crate::dock_geom::Metrics::for_dpi(si.dpi, cfg.dock.material, cfg.dock.scale);
+    let layout = crate::dock_geom::Layout::compute(count, &m, None);
+    let (win_w, win_h) = layout.window_size(&m);
+    let bottom = si.bottom_limit();
+    let (wx, wy, ww, _) = si.work;
+    let work = isle_core::dock::Rect::new(wx, wy, ww, (bottom - wy).max(1));
+    let (dx, dy) = crate::dock_geom::place(work, win_w, win_h, &m, cfg.dock.position);
+    Some(isle_selftest::DockDiag {
+        rect: (dx, dy, win_w, win_h),
+        panel_h: m.thickness,
+        count,
+    })
+}
+
 /// 命令行分发。返回进程退出码。
 pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::error::Error>> {
     // 先声明 DPI 感知，再创建任何窗口：否则 125%/150% 下整个 Dock 会被系统拉伸。
@@ -103,7 +129,11 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
     }
 
     if args.diagnose {
-        print!("{}", isle_selftest::diagnose(config_path));
+        let loaded = isle_core::config::load(config_path);
+        print!(
+            "{}",
+            isle_selftest::diagnose(config_path, dock_diag(&loaded.config))
+        );
         return Ok(crate::exit_code::OK);
     }
 
