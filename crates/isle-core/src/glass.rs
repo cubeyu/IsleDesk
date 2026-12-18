@@ -20,6 +20,7 @@
 //! 所有数值一律来自 [`isle_core::tokens`]，本文件不得出现字面量颜色/尺寸；
 //! 唯一允许出现的字面量是 0 / 1 / 255 / 0.5 这类与单位无关的中性值。
 
+use crate::pix::Img;
 use crate::tokens::{glass as gt, Color, MaterialKind};
 
 /// DPI 换算基准（96 = 100%）。属于单位常量，不是设计值。
@@ -189,9 +190,7 @@ pub fn render_plate(sample: &Sample, params: &Params, spec: &PanelSpec) -> Optio
 
     // 5. 边缘折射（refraction == 0 时整段跳过，逐像素等于不折射）。
     let refracted = refract(
-        &toned,
-        sample.w,
-        sample.h,
+        Img::new(&toned, sample.w, sample.h),
         pw,
         ph,
         spec.inset,
@@ -486,11 +485,11 @@ fn sample_bilinear(src: &[f32], sw: i32, sh: i32, fx: f32, fy: f32, ch: usize) -
 }
 
 /// 边缘折射：法线指向最近边缘、向外采样；`refraction == 0` 时原样返回。
-#[allow(clippy::too_many_arguments)]
+///
+/// 样本板与它的宽高（`sample.w` / `sample.h`）一起走 [`Img`]；`pw` / `ph` 是**内圈**尺寸，
+/// 输出仍是整幅板的拷贝 —— 步长与内圈尺寸是两个不同的数，别混。
 fn refract(
-    src: &[f32],
-    sw: i32,
-    sh: i32,
+    src: Img<'_, f32>,
     pw: i32,
     ph: i32,
     inset: i32,
@@ -498,6 +497,8 @@ fn refract(
     refraction: f32,
     chromatic: f32,
 ) -> Vec<f32> {
+    let (sw, sh) = (src.w(), src.h());
+    let src = src.as_px();
     let mut out = src.to_vec();
     if refraction <= 0.0 || band <= 0.0 || pw <= 0 || ph <= 0 {
         return out;

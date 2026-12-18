@@ -21,6 +21,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP,
 };
 
+use isle_core::pix::{Img, ImgMut};
+
 use crate::{blit_over, fill_round_rect};
 
 const CLASS: &str = "IsleDeskDockPreview";
@@ -101,30 +103,36 @@ impl Preview {
             return;
         }
         {
-            let px = self.dib.pixels();
-            for p in px.iter_mut() {
-                *p = 0;
-            }
+            let mut cv = {
+                let px = self.dib.pixels();
+                for p in px.iter_mut() {
+                    *p = 0;
+                }
+                ImgMut::new(px, PW, PH)
+            };
             // 底板：半透明深色圆角卡片
-            fill_round_rect(px, PW, PH, 0, 0, PW, PH, RADIUS, 0xE6_1C_1F_26);
+            fill_round_rect(&mut cv, 0, 0, PW, PH, RADIUS, 0xE6_1C_1F_26);
             // 缩略图：居中贴，四周留 12
             let ox = (PW - THUMB_W) / 2;
             let oy = (PH - THUMB_H) / 2;
-            blit_over(px, PW, PH, thumb, THUMB_W, THUMB_H, ox, oy);
+            blit_over(&mut cv, Img::new(thumb, THUMB_W, THUMB_H), ox, oy);
             // 一圈 1 px 亮边：压住截图边缘的毛刺，也让"这是真画面"更明显
-            for x in ox..ox + THUMB_W {
-                for y in [oy, oy + THUMB_H - 1] {
-                    let d = &mut px[(y * PW + x) as usize];
-                    *d = 0x40_FF_FF_FF;
+            {
+                let px = cv.as_px_mut();
+                for x in ox..ox + THUMB_W {
+                    for y in [oy, oy + THUMB_H - 1] {
+                        let d = &mut px[(y * PW + x) as usize];
+                        *d = 0x40_FF_FF_FF;
+                    }
+                }
+                for y in oy..oy + THUMB_H {
+                    for x in [ox, ox + THUMB_W - 1] {
+                        let d = &mut px[(y * PW + x) as usize];
+                        *d = 0x40_FF_FF_FF;
+                    }
                 }
             }
-            for y in oy..oy + THUMB_H {
-                for x in [ox, ox + THUMB_W - 1] {
-                    let d = &mut px[(y * PW + x) as usize];
-                    *d = 0x40_FF_FF_FF;
-                }
-            }
-            clip_round(px, PW, PH, 0, 0, PW, PH, RADIUS);
+            clip_round(&mut cv, 0, 0, PW, PH, RADIUS);
         }
         let _ = isle_win32::surface::present(self.hwnd as isize, &self.dib, screen_x, screen_y);
         if !self.visible {
@@ -156,8 +164,9 @@ impl Preview {
 }
 
 /// 四角裁圆（和 Dock 面板同一套判据；预乘 RGBA 直接清零即"透"）。
-#[allow(clippy::too_many_arguments)]
-fn clip_round(dst: &mut [u32], dw: i32, dh: i32, x0: i32, y0: i32, w: i32, h: i32, radius: i32) {
+fn clip_round(dst: &mut ImgMut<'_, u32>, x0: i32, y0: i32, w: i32, h: i32, radius: i32) {
+    let (dw, dh) = (dst.w(), dst.h());
+    let dst = dst.as_px_mut();
     let r = radius.max(0).min(w / 2).min(h / 2);
     for y in 0..h {
         let ty = y0 + y;

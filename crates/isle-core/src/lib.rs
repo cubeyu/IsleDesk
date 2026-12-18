@@ -20,6 +20,7 @@ pub mod layout;
 pub mod media;
 pub mod paint;
 pub mod paths;
+pub mod pix;
 pub mod preview;
 pub mod status;
 pub mod surface;
