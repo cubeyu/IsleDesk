@@ -181,44 +181,28 @@ unsafe extern "system" fn settings_wndproc(
 }
 
 fn build_controls(hwnd: HWND) {
-    let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) } as isize;
-    let hinst = unsafe { GetModuleHandleW(std::ptr::null_mut()) } as isize;
+    let host = Host::new(hwnd);
 
-    make_label(hwnd, "材质：", 20, 24, 90, 24, font, hinst);
-    make_combo(hwnd, IDC_MATERIAL, 120, 20, 220, font, hinst);
+    make_label(host, Place::new(20, 24, 90, 24), "材质：");
+    make_combo(host, Place::combo(120, 20, 220), IDC_MATERIAL);
 
-    make_label(hwnd, "图标大小：", 20, 60, 90, 24, font, hinst);
-    make_combo(hwnd, IDC_SIZE, 120, 56, 220, font, hinst);
+    make_label(host, Place::new(20, 60, 90, 24), "图标大小：");
+    make_combo(host, Place::combo(120, 56, 220), IDC_SIZE);
 
-    make_checkbox(
-        hwnd,
-        IDC_AUTOHIDE,
-        "自动隐藏",
-        120,
-        96,
-        220,
-        24,
-        font,
-        hinst,
-    );
+    make_checkbox(host, Place::new(120, 96, 220, 24), IDC_AUTOHIDE, "自动隐藏");
 
-    make_label(hwnd, "贴边方向：", 20, 120, 90, 24, font, hinst);
-    make_combo(hwnd, IDC_EDGE, 120, 116, 220, font, hinst);
+    make_label(host, Place::new(20, 120, 90, 24), "贴边方向：");
+    make_combo(host, Place::combo(120, 116, 220), IDC_EDGE);
 
     make_checkbox(
-        hwnd,
+        host,
+        Place::new(120, 152, 220, 24),
         IDC_AUTOSTART,
         "开机自启",
-        120,
-        152,
-        220,
-        24,
-        font,
-        hinst,
     );
 
-    make_button(hwnd, IDC_SAVE, "保存并应用", 120, 210, 110, 28, font, hinst);
-    make_button(hwnd, IDC_RESET, "恢复默认", 240, 210, 110, 28, font, hinst);
+    make_button(host, Place::new(120, 210, 110, 28), IDC_SAVE, "保存并应用");
+    make_button(host, Place::new(240, 210, 110, 28), IDC_RESET, "恢复默认");
 }
 
 fn populate(hwnd: HWND) {
@@ -400,29 +384,80 @@ fn apply_font(hwnd: HWND, font: isize) {
     let _ = unsafe { SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1) };
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_label(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32, font: isize, hinst: isize) {
+/// 一次控件创建的公共部分：宿主窗口 / 模块句柄 / 默认 GUI 字体。
+///
+/// 这三样每个控件都一样，而 `CreateWindowExW` 本身要 11 个位置参数 —— 打包之后
+/// 每个 `make_*` 只剩「这个控件自己的差异」（类名 / 风格 / 文本 / id / 高度）。
+#[derive(Clone, Copy)]
+struct Host {
+    parent: HWND,
+    hinst: isize,
+    font: isize,
+}
+
+impl Host {
+    /// 宿主 + 模块句柄 + 默认 GUI 字体（`build_controls` 只在这里取一次）。
+    fn new(parent: HWND) -> Self {
+        let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) } as isize;
+        let hinst = unsafe { GetModuleHandleW(std::ptr::null_mut()) } as isize;
+        Self {
+            parent,
+            hinst,
+            font,
+        }
+    }
+}
+
+/// 下拉框的固定高度：`CBS_DROPDOWNLIST` 的窗口高度就是下拉列表撑开的高度，
+/// 与「行高」无关，所以不跟调用方给的值（由 [`Place::combo`] 定死）。
+const COMBO_H: i32 = 240;
+
+/// 控件落点与尺寸（客户区像素）。
+#[derive(Clone, Copy)]
+struct Place {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Place {
+    const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// 下拉框的落点：高度固定 [`COMBO_H`]（调用方只管 x / y / 宽度）。
+    const fn combo(x: i32, y: i32, w: i32) -> Self {
+        Self {
+            x,
+            y,
+            w,
+            h: COMBO_H,
+        }
+    }
+}
+
+fn make_label(host: Host, place: Place, text: &str) {
     let hwnd = unsafe {
         CreateWindowExW(
             0,
             STATIC.as_ptr(),
             wide(text).as_ptr(),
             WS_TABSTOP,
-            x,
-            y,
-            w,
-            h,
-            parent,
+            place.x,
+            place.y,
+            place.w,
+            place.h,
+            host.parent,
             std::ptr::null_mut(),
-            hinst as *mut core::ffi::c_void,
+            host.hinst as *mut core::ffi::c_void,
             std::ptr::null(),
         )
     };
-    apply_font(hwnd, font);
+    apply_font(hwnd, host.font);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_combo(parent: HWND, id: i32, x: i32, y: i32, w: i32, font: isize, hinst: isize) {
+fn make_combo(host: Host, place: Place, id: i32) {
     let style: WINDOW_STYLE = CBS_DROPDOWNLIST as u32 | WS_TABSTOP | WS_VSCROLL;
     let hwnd = unsafe {
         CreateWindowExW(
@@ -430,31 +465,20 @@ fn make_combo(parent: HWND, id: i32, x: i32, y: i32, w: i32, font: isize, hinst:
             COMBOBOX.as_ptr(),
             std::ptr::null(),
             style,
-            x,
-            y,
-            w,
-            240,
-            parent,
+            place.x,
+            place.y,
+            place.w,
+            place.h,
+            host.parent,
             id as isize as *mut core::ffi::c_void,
-            hinst as *mut core::ffi::c_void,
+            host.hinst as *mut core::ffi::c_void,
             std::ptr::null(),
         )
     };
-    apply_font(hwnd, font);
+    apply_font(hwnd, host.font);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_checkbox(
-    parent: HWND,
-    id: i32,
-    text: &str,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    font: isize,
-    hinst: isize,
-) {
+fn make_checkbox(host: Host, place: Place, id: i32, text: &str) {
     let style: WINDOW_STYLE = BS_CHECKBOX as u32 | WS_TABSTOP;
     let hwnd = unsafe {
         CreateWindowExW(
@@ -462,31 +486,20 @@ fn make_checkbox(
             BUTTON.as_ptr(),
             wide(text).as_ptr(),
             style,
-            x,
-            y,
-            w,
-            h,
-            parent,
+            place.x,
+            place.y,
+            place.w,
+            place.h,
+            host.parent,
             id as isize as *mut core::ffi::c_void,
-            hinst as *mut core::ffi::c_void,
+            host.hinst as *mut core::ffi::c_void,
             std::ptr::null(),
         )
     };
-    apply_font(hwnd, font);
+    apply_font(hwnd, host.font);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_button(
-    parent: HWND,
-    id: i32,
-    text: &str,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    font: isize,
-    hinst: isize,
-) {
+fn make_button(host: Host, place: Place, id: i32, text: &str) {
     let style: WINDOW_STYLE = BS_PUSHBUTTON as u32 | WS_TABSTOP;
     let hwnd = unsafe {
         CreateWindowExW(
@@ -494,17 +507,17 @@ fn make_button(
             BUTTON.as_ptr(),
             wide(text).as_ptr(),
             style,
-            x,
-            y,
-            w,
-            h,
-            parent,
+            place.x,
+            place.y,
+            place.w,
+            place.h,
+            host.parent,
             id as isize as *mut core::ffi::c_void,
-            hinst as *mut core::ffi::c_void,
+            host.hinst as *mut core::ffi::c_void,
             std::ptr::null(),
         )
     };
-    apply_font(hwnd, font);
+    apply_font(hwnd, host.font);
 }
 
 /// 标准控件类名（UTF-16 静态串，末尾补 0）。
@@ -538,5 +551,20 @@ mod tests {
         for t in TIERS {
             assert!(t.dip() >= 36 && t.dip() <= 96);
         }
+    }
+
+    #[test]
+    fn 下拉框落点的高度由控件类定死() {
+        // CBS_DROPDOWNLIST 的窗口高度就是下拉列表撑开的高度；调用方只给 x / y / 宽。
+        let p = Place::combo(120, 20, 220);
+        assert_eq!((p.x, p.y, p.w, p.h), (120, 20, 220, COMBO_H));
+        assert_eq!(p.h, 240, "换掉这个数会让三个下拉列表的下拉区域变高或变矮");
+    }
+
+    #[test]
+    fn 普通控件的落点照调用方给() {
+        let p = Place::new(120, 96, 220, 24);
+        assert_eq!((p.x, p.y, p.w, p.h), (120, 96, 220, 24));
+        assert_ne!(p.h, COMBO_H, "普通控件不许被下拉框的固定高度污染");
     }
 }
