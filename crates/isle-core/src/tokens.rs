@@ -127,6 +127,36 @@ pub mod size {
     pub const ISLAND_PAD: i32 = 10;
     pub const ISLAND_RADIUS: i32 = 24;
 
+    // ---- 岛内容（电量 / 音量）----
+    /// 电池壳（不含正极）
+    pub const ISLAND_BATTERY_W: i32 = 22;
+    pub const ISLAND_BATTERY_H: i32 = 12;
+    /// 电池正极：贴在壳右侧
+    pub const ISLAND_BATTERY_TIP_W: i32 = 3;
+    pub const ISLAND_BATTERY_TIP_H: i32 = 6;
+    pub const ISLAND_SPEAKER_W: i32 = 14;
+    pub const ISLAND_SPEAKER_H: i32 = 14;
+    /// 图标与读数之间
+    pub const ISLAND_ICON_GAP: i32 = 6;
+    /// 电量组与音量组之间（两组各自贴着胶囊的一边）
+    pub const ISLAND_GROUP_GAP: i32 = 12;
+    /// 读数字号（13 DIP 在 144 dpi 下是 20 px）
+    pub const ISLAND_VALUE_FONT: i32 = 13;
+    /// 状态词 / 标签字号
+    pub const ISLAND_LABEL_FONT: i32 = 11;
+
+    // ---- 岛媒体态（曲目两行 + 进度条 + 三枚传输按钮）----
+    /// 传输按钮方框边长（上一首 / 播放暂停 / 下一首同尺寸）
+    pub const ISLAND_MEDIA_BTN: i32 = 16;
+    /// 相邻两枚按钮之间的空隙
+    pub const ISLAND_MEDIA_BTN_GAP: i32 = 6;
+    /// 进度条厚度
+    pub const ISLAND_MEDIA_BAR_H: i32 = 3;
+    /// 副标题底边到进度条的空隙
+    pub const ISLAND_MEDIA_BAR_GAP: i32 = 3;
+    /// 文本块上下留白（文字本身由 draw_text 垂直居中）
+    pub const ISLAND_MEDIA_PAD_Y: i32 = 2;
+
     pub const STAGE_CARD_W: i32 = 300;
     pub const STAGE_CARD_H: i32 = 190;
     pub const STAGE_CARD_GAP: i32 = 22;

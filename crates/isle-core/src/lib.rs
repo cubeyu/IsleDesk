@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anim;
+pub mod bar_widgets;
 pub mod components;
 pub mod config;
 pub mod dock;
@@ -13,19 +14,46 @@ pub mod glass;
 pub mod hotkey;
 pub mod input;
 pub mod island;
+pub mod island_content;
+pub mod island_hover;
 pub mod layout;
+pub mod media;
 pub mod paint;
 pub mod paths;
 pub mod preview;
+pub mod status;
 pub mod surface;
+pub mod textfit;
 /// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。
 pub mod tokens;
 
+pub use bar_widgets::{
+    frozen_buttons, hit_rects, layout as bar_widgets_layout,
+    layout_with as bar_widgets_layout_with, system_widgets, BarWidgets, DroppedWidget, Hit,
+    PlacedWidget, SystemTexts, Widget, WidgetRules, ID_POWER, ID_VOLUME, ID_WIFI,
+};
 pub use components::{Components, ComponentsError, LoadOutcome, Surface, SurfaceToggle};
 pub use config::{Config, ConfigError, ConfigIssue, LoadedConfig, MigrationError, SCHEMA_VERSION};
 pub use hotkey::{HotkeyError, HotkeyKey, HotkeySpec};
 pub use island::{Action, Form, Island, Item, Kind, Origin};
+pub use island_content::{
+    capsule_layout, expanded_layout, text_width_px, CapsuleLayout, ExpandedLayout,
+};
+pub use island_hover::{expand_progress, width_px, IslandHover};
 pub use layout::{available_band, reflow, stage_shift, Band, Baseline, Placement, Rect, Size};
+pub use media::{
+    elapsed_text, media_hit, media_layout, progress_fill, ratio, track_rows, track_view,
+    track_view_with, Glyph, MediaHit, MediaLayout, MediaWatch, Playback, Track, TrackRows,
+    TrackView, PLACEHOLDER_IDLE, PLACEHOLDER_TITLE,
+};
 pub use preview::{effective_mode, luminance_at, next_switch, SwitchPoint};
+pub use status::{
+    percent_from_scalar, power_from_system, power_view, ChangeWatch, Power, PowerRaw, PowerView,
+    Volume, Wifi,
+};
 pub use surface::{kind_of, Appearance};
+pub use textfit::{
+    estimate_width_px, fit, fit_px, fit_with, format_bytes, format_duration, format_percent, Bin,
+    Estimate, Fitted, Measurer,
+};

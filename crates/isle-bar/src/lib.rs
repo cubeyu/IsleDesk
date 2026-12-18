@@ -37,10 +37,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP,
 };
 
+use isle_core::bar_widgets::{
+    hit_rects, layout_with as widgets_layout, system_widgets, Hit as WidgetHit, SystemTexts,
+    WidgetRules, ID_POWER, ID_VOLUME, ID_WIFI,
+};
 use isle_core::dock::Rect;
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
+use isle_core::layout::Rect as LRect;
 use isle_core::paint::{Canvas, Rgba};
+use isle_core::status::power_view;
 use isle_core::tokens::{color, size, MaterialKind};
+use isle_win32::sysstat::VolumeMeter;
+use isle_win32::text::GdiMeasurer;
 use isle_win32::text::{draw_text, measure_text_px, TextAlign};
 
 /// 顶层窗口类名（验收脚本按这个名字找窗口）。
@@ -54,8 +62,11 @@ pub const WM_BAR_ISLAND: u32 = WM_APP + 0x72;
 const TIMER_CLOCK: usize = 1;
 const TIMER_POLL: usize = 2;
 const TIMER_DEBOUNCE: usize = 3;
+/// 右段三枚读数的轮询（电量 / 音量 / Wi-Fi）：值变了才重画。
+const TIMER_WIDGETS: usize = 4;
 
 const CLOCK_MS: u32 = 1000;
+const WIDGET_MS: u32 = 1000;
 const POLL_MS: u32 = 400;
 const DEBOUNCE_MS: u32 = 200;
 const MIN_RESAMPLE_GAP_MS: u64 = 300;
@@ -291,6 +302,43 @@ struct BarState {
     clock_font: i32,
     date_font: i32,
     btn_font: i32,
+    widget_font: i32,
+    /// 右段三枚读数的文本（降级已完成：读不到的写 `—`）
+    texts: SystemTexts,
+    /// 排好的挂件（客户区坐标 + 自己拥有的一份文本）；命中与绘制都看它
+    placed: Vec<PlacedSnap>,
+    /// 挂件带（客户区坐标）；诊断用，`None` = 段窄到没有带
+    widget_band: Option<LRect>,
+    /// 本轮是否真排上了字：GDI 度量器拿不到 DC 时是 `false`（不画字，不退回估算）
+    widgets_ok: bool,
+    /// 是否已经排过一次（首帧前要排一次，之后只在文本真的变了才重排）
+    laid_out: bool,
+    /// 音量端点只建一次（`VolumeMeter` 缓存 COM 端点）
+    meter: VolumeMeter,
+    /// GDI 真度量：顶栏右对齐，估算宽了会把字挤出段外
+    measurer: Option<GdiMeasurer>,
+    /// 读数变化导致的重排次数（诊断）
+    widget_updates: u32,
+}
+
+/// 排好的挂件（表面侧自己拥有的一份）。`id` 是 `bar_widgets` 里的那三个常量之一。
+struct PlacedSnap {
+    id: &'static str,
+    rect: LRect,
+    text: Option<String>,
+}
+
+/// `bar_widgets` 的挂件 id → 静态常量（命中日志用；三个 id 只在那里定义一次）。
+fn static_id(id: &str) -> &'static str {
+    [ID_POWER, ID_VOLUME, ID_WIFI]
+        .into_iter()
+        .find(|k| *k == id)
+        .unwrap_or("?")
+}
+
+/// 顶栏几何用 `dock::Rect`，排布用 `layout::Rect`（同一个形状，两个模块各自的类型）。
+fn lrect(r: Rect) -> LRect {
+    LRect::new(r.x, r.y, r.w, r.h)
 }
 
 fn greet_texts() -> (String, String) {
@@ -489,6 +537,29 @@ impl BarState {
             );
         }
 
+        // 5) 右段挂件读数（宽度已由 GDI 真度量排好、文本也已截断；这里只落字）
+        if self.widgets_ok {
+            for p in &self.placed {
+                let Some(text) = p.text.as_deref() else {
+                    continue;
+                };
+                let cjk = isle_win32::text::is_wide_text(text);
+                draw_text(
+                    &mut self.dib,
+                    text,
+                    p.rect.x,
+                    p.rect.y,
+                    p.rect.w,
+                    p.rect.h,
+                    self.widget_font,
+                    (t2.r, t2.g, t2.b),
+                    0.92,
+                    TextAlign::Center,
+                    cjk,
+                );
+            }
+        }
+
         let err =
             isle_win32::surface::present(self.hwnd as isize, &self.dib, geom.win_x, geom.win_y);
         if let Err(e) = err {
@@ -574,6 +645,89 @@ impl BarState {
             t2 - t1,
             self.glass_ok.len(),
             self.glass_ok
+        );
+    }
+
+    /// 读一次系统状态（电量 / 音量 / Wi-Fi），文本真的变了才重排 + 重画。
+    ///
+    /// 返回 `true` = 屏上的字变了。读数轮询 1 s 一次，但**不是**每秒重画整条顶栏：
+    /// 电量百分比、音量取整值、Wi-Fi 三态都没变就什么都不做（`value_compact` /
+    /// `Wifi::text` 已经把「标量抖 1e-7」这种噪声四舍五入掉了）。
+    fn sync_widgets(&mut self) -> bool {
+        // 首帧量不到 DC 时这里每轮再试一次：GDI 恢复后挂件能自己回来。
+        if self.measurer.is_none() {
+            self.measurer = GdiMeasurer::new();
+        }
+        let power = power_view(isle_win32::sysstat::power_reading());
+        let volume = self.meter.read();
+        let wifi = isle_win32::sysstat::wifi_reading();
+        let texts = SystemTexts::new(power, volume, wifi);
+        if texts == self.texts && self.laid_out {
+            return false;
+        }
+        self.texts = texts;
+        self.layout_widgets();
+        self.widget_updates = self.widget_updates.saturating_add(1);
+        true
+    }
+
+    /// 按当前文本重排右段挂件（宽度一律走 GDI 真度量）。
+    ///
+    /// **拿不到 DC 时不退回估算**：顶栏是右对齐，估算宽了正文会挤出段外、窄了会在字上
+    /// 截断（`%` 那次就是这么被裁的）。这时一个挂件都不排、只留两枚按钮，并打一条日志
+    /// 说明降级原因；下一轮 `sync_widgets` 会再试着建 DC。
+    fn layout_widgets(&mut self) {
+        self.laid_out = true;
+        let seg = lrect(self.geom.right_rect());
+        let dpi = self.geom.dpi;
+        let snapshot = {
+            let Some(measurer) = self.measurer.as_ref() else {
+                self.widgets_ok = false;
+                self.placed.clear();
+                self.widget_band = None;
+                println!(
+                    "顶栏: 挂件 无 GDI 度量器（CreateCompatibleDC 失败）→ 本轮不排字、也不退回估算，只留按钮"
+                );
+                return;
+            };
+            let ws = system_widgets(&self.texts);
+            let plan = widgets_layout(seg, dpi, &ws, WidgetRules::bar(), measurer);
+            let placed: Vec<PlacedSnap> = plan
+                .placed
+                .iter()
+                .map(|p| PlacedSnap {
+                    id: static_id(p.id),
+                    rect: p.rect,
+                    text: p.text.clone(),
+                })
+                .collect();
+            let dropped: Vec<&'static str> = plan.dropped.iter().map(|d| static_id(d.id)).collect();
+            (placed, plan.band, dropped, plan.overflow)
+        };
+        let (placed, band, dropped, overflow) = snapshot;
+        self.widgets_ok = true;
+        self.placed = placed;
+        self.widget_band = band;
+        let summary: Vec<String> = self
+            .placed
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}={:?}@({},{},{}×{})",
+                    p.id, p.text, p.rect.x, p.rect.y, p.rect.w, p.rect.h
+                )
+            })
+            .collect();
+        println!(
+            "顶栏: 挂件 排布 {} 枚 [{}] 丢弃 {:?} 带 {:?} overflow={} 读数 电量={:?} 音量={:?} Wi-Fi={:?}",
+            self.placed.len(),
+            summary.join(" "),
+            dropped,
+            band,
+            overflow,
+            self.texts.power,
+            self.texts.volume,
+            self.texts.wifi
         );
     }
 
@@ -679,8 +833,17 @@ unsafe extern "system" fn wnd_proc(
             let st = &mut *st_ptr;
             let (lx, ly) = (get_x_lparam(lparam), get_y_lparam(lparam));
             st.click_count = st.click_count.saturating_add(1);
-            match st.geom.hit(lx, ly) {
-                Some(1) => {
+            // 一次命中走同一份排布：按钮优先，其后才是挂件（顺序在 `hit_rects` 里定死）
+            let rects: Vec<LRect> = st.placed.iter().map(|p| p.rect).collect();
+            let hit = hit_rects(
+                &rects,
+                Some(lrect(st.geom.refresh_rect())),
+                Some(lrect(st.geom.exit_rect())),
+                lx,
+                ly,
+            );
+            match hit {
+                Some(WidgetHit::Exit) => {
                     // 统一入口：先投自己（单表面 exe 就是整进程退出），再向内核控制窗补一枪
                     // —— 内核模式下只投给自己的话，另外三个表面会留在屏幕上。
                     let (own, kernel) = isle_win32::instance::request_quit(hwnd as isize);
@@ -689,7 +852,7 @@ unsafe extern "system" fn wnd_proc(
                         st.click_count
                     );
                 }
-                Some(0) => {
+                Some(WidgetHit::Refresh) => {
                     st.refresh_count = st.refresh_count.saturating_add(1);
                     println!(
                         "顶栏: 左键 #{} 命中「刷新」({lx}, {ly}) → 立即重采样（第 {} 次）",
@@ -700,7 +863,18 @@ unsafe extern "system" fn wnd_proc(
                     st.resample_visible();
                     st.last_sig = backdrop_sig();
                 }
-                _ => {
+                Some(WidgetHit::Widget(i)) => {
+                    // 本批只记日志：挂件点什么都不做（动作留到有真功能那轮，别顺手加）
+                    let (id, text) = match st.placed.get(i) {
+                        Some(p) => (p.id, p.text.clone().unwrap_or_default()),
+                        None => ("?", String::new()),
+                    };
+                    println!(
+                        "顶栏: 左键 #{} 命中挂件「{id}」({lx}, {ly}) 读数={text:?} —— 本批只记日志，动作待接",
+                        st.click_count
+                    );
+                }
+                None => {
                     println!(
                         "顶栏: 左键 #{} 落在 ({lx}, {ly}) 无控件（段={:?}）",
                         st.click_count,
@@ -744,8 +918,12 @@ unsafe extern "system" fn wnd_proc(
                 if !st_ptr.is_null() {
                     let st = &*st_ptr;
                     println!(
-                        "顶栏: 收到 WM_ISLEDESK_QUIT → DestroyWindow（统计 重采样 {} 次 / 重画 {} 次 / 点击 {} 次 / 刷新 {} 次）",
-                        st.resample_count, st.repaint_count, st.click_count, st.refresh_count
+                        "顶栏: 收到 WM_ISLEDESK_QUIT → DestroyWindow（统计 重采样 {} 次 / 重画 {} 次 / 点击 {} 次 / 刷新 {} 次 / 挂件重排 {} 次）",
+                        st.resample_count,
+                        st.repaint_count,
+                        st.click_count,
+                        st.refresh_count,
+                        st.widget_updates
                     );
                 }
                 DestroyWindow(hwnd);
@@ -797,6 +975,13 @@ unsafe extern "system" fn wnd_proc(
                     SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
                     0
                 },
+                TIMER_WIDGETS => unsafe {
+                    let st = &mut *st_ptr;
+                    if st.sync_widgets() {
+                        st.paint();
+                    }
+                    0
+                },
                 TIMER_DEBOUNCE => unsafe {
                     KillTimer(hwnd, TIMER_DEBOUNCE);
                     let st = &mut *st_ptr;
@@ -812,6 +997,7 @@ unsafe extern "system" fn wnd_proc(
                 KillTimer(hwnd, TIMER_CLOCK);
                 KillTimer(hwnd, TIMER_POLL);
                 KillTimer(hwnd, TIMER_DEBOUNCE);
+                KillTimer(hwnd, TIMER_WIDGETS);
                 if !st_ptr.is_null() {
                     drop(Box::from_raw(st_ptr));
                 }
@@ -932,11 +1118,22 @@ pub fn run() -> i32 {
         clock_font: scale(size::FONT_SCALE[3], dpi),
         date_font: scale(size::FONT_SCALE[2], dpi),
         btn_font: scale(size::FONT_SCALE[2], dpi),
+        widget_font: scale(WidgetRules::bar().font_dip, dpi),
+        texts: SystemTexts::default(),
+        placed: Vec::new(),
+        widget_band: None,
+        widgets_ok: false,
+        laid_out: false,
+        meter: VolumeMeter::new(),
+        measurer: GdiMeasurer::new(),
+        widget_updates: 0,
     });
     unsafe {
         STATE = &mut *state as *mut BarState;
     }
 
+    // 首帧前先取一次读数并排好挂件：第一帧屏幕上就该有值，而不是等到 1 s 后
+    state.sync_widgets();
     // 首帧在窗口不可见时采（玻璃里不会出现自己）。
     state.first_paint();
 
@@ -957,6 +1154,20 @@ pub fn run() -> i32 {
         rb.w, rb.h, rb.x, eb.w, eb.h, eb.x, state.clock_font, state.date_font, state.btn_font
     );
     println!(
+        "顶栏: 挂件 电量={:?} 音量={:?} Wi-Fi={:?} 字体 {}px 带 {:?} 测量器={} 轮询 {}ms",
+        state.texts.power,
+        state.texts.volume,
+        state.texts.wifi,
+        state.widget_font,
+        state.widget_band,
+        if state.measurer.is_some() {
+            "GDI 真度量"
+        } else {
+            "不可用（不排字）"
+        },
+        WIDGET_MS
+    );
+    println!(
         "顶栏: 玻璃 各段={:?}（采样外扩 {}px）/ 后景轮询 {}ms / 去抖 {}ms / 最小间隔 {}ms / WM_PAINT→DefWindowProcW / 岛让位收发={}",
         state.glass_ok,
         band,
@@ -974,6 +1185,7 @@ pub fn run() -> i32 {
     unsafe {
         SetTimer(hwnd, TIMER_CLOCK, CLOCK_MS, None);
         SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
+        SetTimer(hwnd, TIMER_WIDGETS, WIDGET_MS, None);
     }
 
     // 进消息泵前把 `state` 的所有权交给 `WM_DESTROY`（那边是 `drop(Box::from_raw(..))`）。
