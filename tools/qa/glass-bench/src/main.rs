@@ -36,6 +36,7 @@ mod imp {
     use std::time::Instant;
 
     use isle_core::glass::{render_plate, PanelSpec, Params, Plate, Sample};
+    use isle_core::pix::{Img, ImgMut};
     use isle_core::tokens::{self, glass as gt, MaterialKind};
     use isle_win32::glass::{self as bd, Rect};
     use isle_win32::surface::{present, Dib};
@@ -148,9 +149,13 @@ mod imp {
         }
     }
 
-    /// 预乘 src-over：把 `pw×ph` 的板贴到 `dst` 的 (ox,oy)。
-    #[allow(clippy::too_many_arguments)]
-    fn composite_over(dst: &mut [u32], dw: i32, dh: i32, ox: i32, oy: i32, src: &[u32], pw: i32, ph: i32) {
+    /// 预乘 src-over：把 `src` 这块板贴到 `dst` 的 `at`。
+    fn composite_over(dst: &mut ImgMut<u32>, at: (i32, i32), src: Img<u32>) {
+        let (dw, dh) = (dst.w(), dst.h());
+        let (pw, ph) = (src.w(), src.h());
+        let (ox, oy) = at;
+        let dst = dst.as_px_mut();
+        let src = src.as_px();
         for y in 0..ph {
             let dy = oy + y;
             if dy < 0 || dy >= dh {
@@ -673,14 +678,9 @@ mod imp {
                 self.dpi,
             );
             composite_over(
-                self.dib.pixels(),
-                w,
-                h,
-                self.shadow_margin,
-                self.shadow_margin,
-                &plate.bgra,
-                plate.w,
-                plate.h,
+                &mut ImgMut::new(self.dib.pixels(), w, h),
+                (self.shadow_margin, self.shadow_margin),
+                Img::new(&plate.bgra, plate.w, plate.h),
             );
             present(self.hwnd, &self.dib, self.frame.x, self.frame.y).map_err(|e| format!("{e:?}"))
         }
