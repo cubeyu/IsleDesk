@@ -839,6 +839,7 @@ mod tests {
             PowerView::Battery {
                 percent: 82,
                 charging: false,
+                ac: Some(false),
             },
             Volume::new(Some(0.45), Some(true)),
             Wifi::Disconnected,

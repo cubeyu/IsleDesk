@@ -76,8 +76,16 @@ pub fn power_from_system(ok: bool, raw: PowerRaw) -> Option<Power> {
 /// 做法），读不到时同样不画，只有有电池时才有填充比例。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerView {
-    /// 有电池：百分比 + 是否充电。
-    Battery { percent: u8, charging: bool },
+    /// 有电池：百分比 + 是否充电 + 是否接着外接电源。
+    ///
+    /// `ac` 必须跟进来：`BatteryFlag` 只说明「在不在充电」，说明不了「插没插电」——
+    /// 插着电但没在充（电池满了 / 厂商的电量保护）时 `charging == false`，
+    /// 只看充电位就会把插电写成「电池供电」。
+    Battery {
+        percent: u8,
+        charging: bool,
+        ac: Option<bool>,
+    },
     /// 没有电池（台式机 / `BatteryLifePercent == 255`），只剩外接电源状态。
     NoBattery { ac: Option<bool> },
     /// 连结构体都没读到。
@@ -101,16 +109,18 @@ impl PowerView {
         }
     }
 
-    /// 状态词（展开态小字）：`充电中` / `电池供电` / `外接电源` / `未接电源` / `电源未知`。
+    /// 状态词（展开态小字）：`充电中` / `外接电源` / `电池供电` / `未接电源` / `电源未知`。
+    ///
+    /// 有电池时也按 `ac` 分档，顺序是「先看充电、再看插没插电」：正在充电时「充电中」比
+    /// 「外接电源」信息多；插着电没在充写「外接电源」；拔了电写「电池供电」；读不到写「电源未知」。
     pub fn state(&self) -> &'static str {
         match self {
-            Self::Battery { charging, .. } => {
-                if *charging {
-                    "充电中"
-                } else {
-                    "电池供电"
-                }
-            }
+            Self::Battery { charging: true, .. } => "充电中",
+            Self::Battery { ac: Some(true), .. } => "外接电源",
+            Self::Battery {
+                ac: Some(false), ..
+            } => "电池供电",
+            Self::Battery { ac: None, .. } => "电源未知",
             Self::NoBattery { ac: Some(true) } => "外接电源",
             Self::NoBattery { ac: Some(false) } => "未接电源",
             Self::NoBattery { ac: None } | Self::Unreadable => "电源未知",
@@ -143,11 +153,11 @@ impl PowerView {
         matches!(self, Self::Battery { charging: true, .. })
     }
 
-    /// 外接电源状态。有电池时也返回（日志用），界面不用它。
+    /// 外接电源状态。有电池时也照实返回（状态词与重绘判定都要它）。
     pub fn ac(&self) -> Option<bool> {
         match self {
-            Self::Battery { .. } | Self::Unreadable => None,
-            Self::NoBattery { ac } => *ac,
+            Self::Battery { ac, .. } | Self::NoBattery { ac } => *ac,
+            Self::Unreadable => None,
         }
     }
 }
@@ -160,6 +170,7 @@ pub fn power_view(power: Option<Power>) -> PowerView {
             Some(percent) => PowerView::Battery {
                 percent,
                 charging: p.charging,
+                ac: p.ac,
             },
             None => PowerView::NoBattery { ac: p.ac },
         },
@@ -278,7 +289,8 @@ pub fn percent_from_scalar(scalar: f32) -> Option<u8> {
 /// 比的是**屏上画出来的内容**（读数 + 状态词 + 充电闪电 / 读数 + 静音），不是原始读数：
 ///
 /// - 音量：取整后的百分比 + 是否静音。系统把标量抖 1e-7，百分比不变 → 不重绘；
-/// - 电量：百分比 + 是否充电；没有百分比时改比外接电源状态（那时屏上写的是「外接电源」）。
+/// - 电量：百分比 + 是否充电 + 是否接着外接电源。`ac` **始终**参与比较：同一百分比下插拔电源，
+///   状态词会从「电池供电」变成「外接电源」（或反过来），屏上确实变了。
 ///
 /// 第一次调用恒返回 `true`：屏上还什么都没有，得先画一帧。
 #[derive(Clone, Copy, Debug, Default)]
@@ -294,10 +306,9 @@ impl ChangeWatch {
 
     /// 电量显示值变了吗（顺带把新值记下）。
     pub fn power_changed(&mut self, view: PowerView) -> bool {
-        let percent = view.percent();
-        // 外接电源状态只在「没有百分比」时才出现在屏上，所以只在那个分支参与比较。
-        let ac = if percent.is_none() { view.ac() } else { None };
-        let now = (percent, view.charging(), ac);
+        // 三项都进键。外接电源不是「只在没电池时才有意义」—— 插着电没在充的时候，
+        // 有电池的那一支状态词同样由它决定（见 `PowerView::state`）。
+        let now = (view.percent(), view.charging(), view.ac());
         if self.power == Some(now) {
             return false;
         }
@@ -332,8 +343,13 @@ mod tests {
         }
     }
 
+    /// 测试默认写「拔着电的笔记本」：`ac = Some(false)`。要插电的那个用例自己写全字段。
     fn battery(percent: u8, charging: bool) -> PowerView {
-        PowerView::Battery { percent, charging }
+        PowerView::Battery {
+            percent,
+            charging,
+            ac: Some(false),
+        }
     }
 
     #[test]
@@ -392,16 +408,76 @@ mod tests {
         assert!(!power_from_system(true, raw(1, 0x00, 60)).unwrap().charging);
         assert_eq!(
             power_view(power_from_system(true, raw(1, 0x08, 60))),
-            battery(60, true)
+            PowerView::Battery {
+                percent: 60,
+                charging: true,
+                ac: Some(true),
+            }
         );
         assert_eq!(
             power_view(power_from_system(true, raw(1, 0x08, 60))).state(),
             "充电中"
         );
+        // 这一条原来写「电池供电」—— 那正是实机上那个 bug 的翻版：`ACLineStatus = 1`
+        // 是插着电，`BatteryFlag` 没有充电位只说明没在充（电池满了 / 电量保护），不是拔了电。
         assert_eq!(
             power_view(power_from_system(true, raw(1, 0x00, 60))).state(),
-            "电池供电"
+            "外接电源"
         );
+    }
+
+    #[test]
+    fn 有电池时状态词看外接电源() {
+        // 实机读数（笔记本，插着电）：ACLineStatus=1 BatteryFlag=0 LifePercent=61。
+        // 插着电、没在充 —— 状态词必须写「外接电源」，不许写「电池供电」。
+        let plugged = power_view(power_from_system(true, raw(1, 0x00, 61)));
+        assert_eq!(plugged.state(), "外接电源");
+        assert_eq!(plugged.ac(), Some(true));
+        assert_eq!(plugged.percent(), Some(61));
+        assert_eq!(plugged.value(), "61%");
+        assert!(!plugged.charging());
+        // 同一块电池，拔掉电源
+        let discharging = power_view(power_from_system(true, raw(0, 0x00, 61)));
+        assert_eq!(discharging.state(), "电池供电");
+        assert_eq!(discharging.ac(), Some(false));
+        // ACLineStatus 既不是 0 也不是 1：不知道就说不知道
+        let unknown = power_view(power_from_system(true, raw(255, 0x00, 61)));
+        assert_eq!(unknown.state(), "电源未知");
+        assert_eq!(unknown.ac(), None);
+        // 正在充电：「充电中」比「外接电源」信息多，优先
+        let charging = power_view(power_from_system(true, raw(1, 0x08, 61)));
+        assert_eq!(charging.state(), "充电中");
+        assert_eq!(charging.ac(), Some(true));
+        assert!(charging.charging());
+    }
+
+    #[test]
+    fn 电量比较也要看外接电源() {
+        // 同一百分比、同一充电位，只翻插拔：状态词从「电池供电」变「外接电源」，屏上确实变了。
+        let mut w = ChangeWatch::new();
+        let unplugged = PowerView::Battery {
+            percent: 61,
+            charging: false,
+            ac: Some(false),
+        };
+        let plugged = PowerView::Battery {
+            percent: 61,
+            charging: false,
+            ac: Some(true),
+        };
+        assert!(w.power_changed(unplugged));
+        assert!(!w.power_changed(unplugged));
+        assert!(w.power_changed(plugged), "插拔电源必须重画");
+        assert!(!w.power_changed(plugged));
+        assert!(w.power_changed(unplugged), "拔回去也必须重画");
+        // `ac` 读不到也算一次变化（词会变成「电源未知」）
+        let unknown = PowerView::Battery {
+            percent: 61,
+            charging: false,
+            ac: None,
+        };
+        assert!(w.power_changed(unknown));
+        assert!(!w.power_changed(unknown));
     }
 
     #[test]
