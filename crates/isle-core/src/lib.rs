@@ -32,8 +32,9 @@ pub mod tokens;
 
 pub use bar_widgets::{
     frozen_buttons, hit_rects, layout as bar_widgets_layout,
-    layout_with as bar_widgets_layout_with, system_widgets, BarWidgets, DroppedWidget, Hit,
-    PlacedWidget, SystemTexts, Widget, WidgetRules, ID_POWER, ID_VOLUME, ID_WIFI,
+    layout_with as bar_widgets_layout_with, system_widgets, system_widgets_ext, BarWidgets,
+    DroppedWidget, Hit, PlacedWidget, SystemTexts, Widget, WidgetRules, ID_POWER, ID_VOLUME,
+    ID_WIFI,
 };
 pub use components::{Components, ComponentsError, LoadOutcome, Surface, SurfaceToggle};
 pub use config::{Config, ConfigError, ConfigIssue, LoadedConfig, MigrationError, SCHEMA_VERSION};
@@ -56,7 +57,7 @@ pub use status::{
 };
 pub use surface::{kind_of, Appearance};
 pub use sysctl::{
-    bluetooth_from, cpu_percent, mem_percent, rate_text, Bluetooth, Brightness, CpuTimes,
+    bluetooth_from, cpu_percent, mem_percent, rate_text, Bluetooth, Brightness, CpuTimes, Sampler,
 };
 pub use textfit::{
     estimate_width_px, fit, fit_px, fit_with, format_bytes, format_duration, format_percent, Bin,
