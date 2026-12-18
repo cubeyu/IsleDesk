@@ -24,6 +24,7 @@ pub mod pix;
 pub mod preview;
 pub mod status;
 pub mod surface;
+pub mod sysctl;
 pub mod textfit;
 /// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。
@@ -54,6 +55,9 @@ pub use status::{
     Volume, Wifi,
 };
 pub use surface::{kind_of, Appearance};
+pub use sysctl::{
+    bluetooth_from, cpu_percent, mem_percent, rate_text, Bluetooth, Brightness, CpuTimes,
+};
 pub use textfit::{
     estimate_width_px, fit, fit_px, fit_with, format_bytes, format_duration, format_percent, Bin,
     Estimate, Fitted, Measurer,
