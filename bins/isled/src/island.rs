@@ -1498,17 +1498,23 @@ fn act(s: &mut IslandSurface, index: usize, action: Action) {
     match action {
         Action::TogglePlay => {
             std::thread::spawn(|| {
-                media::control(media::Transport::TogglePlayPause);
+                let outcome = media::control(media::Transport::TogglePlayPause);
+                log(
+                    &format!("媒体指令 TogglePlayPause → {}", outcome.describe()),
+                    true,
+                );
             });
         }
         Action::Next => {
             std::thread::spawn(|| {
-                media::control(media::Transport::Next);
+                let outcome = media::control(media::Transport::Next);
+                log(&format!("媒体指令 Next → {}", outcome.describe()), true);
             });
         }
         Action::Previous => {
             std::thread::spawn(|| {
-                media::control(media::Transport::Previous);
+                let outcome = media::control(media::Transport::Previous);
+                log(&format!("媒体指令 Previous → {}", outcome.describe()), true);
             });
         }
         Action::Dismiss => {

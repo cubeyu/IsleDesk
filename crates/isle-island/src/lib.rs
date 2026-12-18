@@ -173,8 +173,10 @@ fn spawn_media_worker(hwnd_key: isize, shared: Arc<MediaShared>, stop: Arc<Atomi
             while !stop.load(Ordering::Relaxed) {
                 if let Ok(mut q) = shared.pending.lock() {
                     for cmd in std::mem::take(&mut *q) {
-                        let ok = isle_win32::media::control(cmd);
-                        println!("岛: 媒体指令 {cmd:?} → 会话接受={ok}（实机是否真控制住待验）");
+                        // 日志按结论分级：接受 / 拒绝 / 失败(0x…) / 未完成 / 没有会话。
+                        // 「会话接受」只说明请求送到了并获准，播放器是否真动仍是实机事（验收 B）。
+                        let outcome = isle_win32::media::control(cmd);
+                        println!("岛: 媒体指令 {cmd:?} → {}", outcome.describe());
                     }
                 }
                 let snap = isle_win32::media::snapshot();

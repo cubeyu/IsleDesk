@@ -480,6 +480,88 @@ fn playback_of(glyph: Glyph) -> Playback {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 传输结果：让「会话到底接不接受」可判定
+// ---------------------------------------------------------------------------
+//
+// 第八批接线时 `control()` 返回 `bool`，调用方只能打「已排队」。`bool` 把四种情况压成一个
+// `false`：会话拒绝、HRESULT 失败、异步没等到、以及「压根没有会话」。日志里因此分不清
+// 「播放器不动」和「指令根本没送到」—— 验收 B 在日志层面无从判定。这里把结论拆开，
+// 失败带**原始 HRESULT**，不翻译成模糊话。
+
+/// 控制指令的等待上限（毫秒）。`wait_strict` 与日志文案共用这一个数。
+pub const CONTROL_WAIT_MS: u64 = 400;
+
+/// 一次传输指令的结论。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportOutcome {
+    /// `TryXxxAsync` 完成，会话返回 `true`
+    Accepted,
+    /// `TryXxxAsync` 完成，会话返回 `false`：会话收到了，但它不收这一手
+    Rejected,
+    /// 调用失败：`stage` 是失败的那一步，`hr` 是原始 HRESULT（负数，日志按 `0x…` 写）
+    Failed { stage: &'static str, hr: i32 },
+    /// 400 ms 内没走到 `Completed`（已 `Cancel`）：**没有结论**，既不是接受也不是拒绝
+    Pending,
+    /// 没有会话（`GetCurrentSession` 返回空）：指令没送到任何播放器
+    NoSession,
+}
+
+impl TransportOutcome {
+    /// 会话真的收下了。`Rejected` / `Failed` / `Pending` / `NoSession` 全都不是。
+    pub fn is_accepted(self) -> bool {
+        matches!(self, Self::Accepted)
+    }
+
+    /// 日志那一句。**唯一出处**：五种结论各说各的，不带「大概 / 可能 / 待验」。
+    pub fn describe(self) -> String {
+        match self {
+            Self::Accepted => "会话接受（TryXxxAsync 完成，返回 true）".to_string(),
+            Self::Rejected => "会话拒绝（TryXxxAsync 完成，返回 false）".to_string(),
+            Self::Failed { stage, hr } => {
+                format!("失败 HRESULT={}（{stage}）", hresult_hex(hr))
+            }
+            Self::Pending => {
+                format!("未完成（{CONTROL_WAIT_MS} ms 内没到 Completed，已取消）→ 无结论")
+            }
+            Self::NoSession => {
+                "没有会话（GetCurrentSession 返回空）→ 指令没送到任何播放器".to_string()
+            }
+        }
+    }
+}
+
+/// 三段原始结果 → 一种结论（纯函数）。Windows 侧只负责按阶段把料递进来。
+///
+/// - `hr`：失败的那一步与它的 HRESULT（成功时 `None`）
+/// - `timed_out`：是否在期限内地等不到 `Completed`
+/// - `accepted`：完成后的会话答复（没完成 / 没答复时 `None`）
+///
+/// 判定次序：**失败 > 未完成 > 答复**。缺证据时报「无结论」（`Pending`），
+/// 绝不在拿不到答复时报接受 —— 这条是验收 B 能不能信日志的前提。
+pub fn transport_outcome(
+    hr: Option<(&'static str, i32)>,
+    timed_out: bool,
+    accepted: Option<bool>,
+) -> TransportOutcome {
+    if let Some((stage, code)) = hr {
+        return TransportOutcome::Failed { stage, hr: code };
+    }
+    if timed_out {
+        return TransportOutcome::Pending;
+    }
+    match accepted {
+        Some(true) => TransportOutcome::Accepted,
+        Some(false) => TransportOutcome::Rejected,
+        None => TransportOutcome::Pending,
+    }
+}
+
+/// `HRESULT` → `0x…`：日志里 `0x80004005` 能直接查，`-2147467259` 不能。
+pub fn hresult_hex(code: i32) -> String {
+    format!("0x{:08X}", code as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,5 +1077,85 @@ mod tests {
         assert!(w2.changed_with(&v, 3.0, true));
         assert!(!w2.changed_with(&v, 3.9, true));
         assert!(w2.changed_with(&v, 4.0, true));
+    }
+
+    #[test]
+    fn 传输结论五种各走一条() {
+        // 完成 + 会话返回 true / false：这是唯一能说「控制住 / 没控制住」的两态
+        assert_eq!(
+            transport_outcome(None, false, Some(true)),
+            TransportOutcome::Accepted
+        );
+        assert_eq!(
+            transport_outcome(None, false, Some(false)),
+            TransportOutcome::Rejected
+        );
+        // HRESULT 失败：原始码原样留着
+        let e_fail = 0x8000_4005u32 as i32;
+        assert_eq!(
+            transport_outcome(Some(("TrySkipNextAsync", e_fail)), false, None),
+            TransportOutcome::Failed {
+                stage: "TrySkipNextAsync",
+                hr: e_fail
+            }
+        );
+        // 没等到 Completed
+        assert_eq!(
+            transport_outcome(None, true, None),
+            TransportOutcome::Pending
+        );
+        // 没有会话不是「拒绝」，也不是「失败」：它是「没送到」
+        assert!(!TransportOutcome::NoSession.is_accepted());
+        // 只有 Accepted 算接受
+        assert!(TransportOutcome::Accepted.is_accepted());
+        for o in [
+            TransportOutcome::Rejected,
+            TransportOutcome::Failed { stage: "x", hr: 1 },
+            TransportOutcome::Pending,
+            TransportOutcome::NoSession,
+        ] {
+            assert!(!o.is_accepted(), "{o:?} 不该算接受");
+        }
+    }
+
+    #[test]
+    fn 传输结论判定次序是失败先于未完成先于答复() {
+        // 既带失败码又说超时：报失败（原始证据优先）
+        assert!(matches!(
+            transport_outcome(Some(("GetCurrentSession", 1)), true, Some(true)),
+            TransportOutcome::Failed { .. }
+        ));
+        // 说超时又带着答复：仍报「无结论」，不拿答复覆盖「没等到」
+        assert_eq!(
+            transport_outcome(None, true, Some(true)),
+            TransportOutcome::Pending
+        );
+        // 完成了但拿不到答复：没有结论，绝不报接受
+        assert_eq!(
+            transport_outcome(None, false, None),
+            TransportOutcome::Pending
+        );
+    }
+
+    #[test]
+    fn 传输结论的日志照原文写() {
+        assert_eq!(
+            TransportOutcome::Accepted.describe(),
+            "会话接受（TryXxxAsync 完成，返回 true）"
+        );
+        assert!(TransportOutcome::Rejected.describe().contains("返回 false"));
+        let f = TransportOutcome::Failed {
+            stage: "TryTogglePlayPauseAsync",
+            hr: 0x8007_0057u32 as i32,
+        }
+        .describe();
+        // 失败句必须带 0x… 原始码与失败的那一步，不能只说「失败」了事
+        assert!(f.contains("0x80070057"), "{f}");
+        assert!(f.contains("TryTogglePlayPauseAsync"), "{f}");
+        assert!(TransportOutcome::Pending.describe().contains("400 ms"));
+        assert!(TransportOutcome::Pending.describe().contains("无结论"));
+        assert!(TransportOutcome::NoSession.describe().contains("没有会话"));
+        assert_eq!(hresult_hex(0x8000_4005u32 as i32), "0x80004005");
+        assert_eq!(hresult_hex(0), "0x00000000");
     }
 }
