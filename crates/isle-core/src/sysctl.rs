@@ -71,6 +71,26 @@
 //! 顶栏就会在启动后第一个节拍写一个 `0%`，而那是假的 —— 没有前值就只是没有读数。
 //! 「`Δtotal == 0` 不动基线」同理：此时换基线，下一次的窗口会从一个错的起点算起，
 //! 读数会长时间偏低，而且**测不出来**（数值仍然落在 `0.0..=100.0` 里）。
+//!
+//! ## 5. 蓝牙探针 → 四态 [`Bluetooth::from_probe`]
+//!
+//! [`bluetooth_from`] 要三个布尔/可选值，那是「已知有没有硬件、开没开」时的口径；
+//! 真去问 Windows 时先拿到的是 [`RadioProbe`] —— 枚举到收音机没有、连了几台，
+//! 而**「开没开」这个信息老 API 给不出来**（见下）。
+//!
+//! | 探针结果 | 四态 | 屏上一字 |
+//! |---|---|---|
+//! | [`RadioProbe::NoRadio`] | [`Bluetooth::Absent`] | 不画 |
+//! | [`RadioProbe::Radio { connected: Some(0) }`] | [`Bluetooth::On { connected: 0 }`] | `开` |
+//! | [`RadioProbe::Radio { connected: Some(n) }`]，`n > 0` | [`Bluetooth::On { connected: n }`] | `n` |
+//! | [`RadioProbe::Radio { connected: None }`] | [`Bluetooth::Unknown`] | `—`（枚举失败，不猜 0） |
+//!
+//! **`NoRadio` 映射 `Absent` 而不是 `Off`**，这是本模块仅有的一处「宁可少画」的取舍：
+//! `BluetoothFindFirstRadio` 在**蓝牙被关掉时同样枚举不到收音机**（关掉的 radio 不出现在
+//! 枚举里），仅凭它分不出「这台机器没有蓝牙硬件」和「有硬件但关着」。映射 `Off` 等于
+//! 在屏上写「我们知道它关着」—— 而并不真的知道，那是假话；映射 `Absent` 是不画这一枚，
+//! 少画不会说错话。要做对得换 `Windows.Devices.Radios` 的 `Radio.State`（WinRT 异步接口，
+//! 属于另一批的事），本层不做。
 
 /// 蓝牙四态。
 ///
@@ -105,7 +125,36 @@ pub fn bluetooth_from(found: bool, enabled: bool, connected: Option<u32>) -> Blu
     }
 }
 
+/// 蓝牙探针的原始结果 —— 「枚举到收音机了吗、连了几台」。
+///
+/// 为什么不是三个入参而是枚举：「没枚举到收音机」与「枚举到但数不出设备数」在
+/// 老 API 上是两条完全不同的路径，混成 `(found, connected)` 两个字段会让人以为
+/// 可以出现 `found == false && connected == Some(2)` 这种组合。判据表见模块文档第 5 节。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadioProbe {
+    /// `BluetoothFindFirstRadio` 没枚举到收音机。**注意**：蓝牙关着时也走这条（见模块文档第 5 节）。
+    NoRadio,
+    /// 枚举到了收音机；`connected` 是已连接设备数，`None` = 设备枚举失败。
+    Radio {
+        /// 已连接设备数。`None` = 枚举失败，**不是** 0 台。
+        connected: Option<u32>,
+    },
+}
+
 impl Bluetooth {
+    /// 把探针结果落成四态。判据表见模块文档第 5 节。
+    ///
+    /// `NoRadio → Absent`：老 API 分不出「没硬件」和「关着」，宁可少画一枚，也不在屏上
+    /// 写一个我们并不知道的「关」。
+    pub fn from_probe(probe: RadioProbe) -> Self {
+        match probe {
+            RadioProbe::NoRadio => Self::Absent,
+            RadioProbe::Radio { connected: Some(0) } => Self::On { connected: 0 },
+            RadioProbe::Radio { connected: Some(n) } => Self::On { connected: n },
+            RadioProbe::Radio { connected: None } => Self::Unknown,
+        }
+    }
+
     /// 顶栏读数：`On { 2 }` → `2`、`On { 0 }` → `开`、`Off` → `关`、
     /// `Absent` / `Unknown` → `—`。有设备时是数字，所以返回 `String`。
     pub fn text(&self) -> String {
@@ -366,6 +415,55 @@ mod tests {
             bluetooth_from(true, true, None),
             Bluetooth::On { connected: 0 }
         );
+    }
+
+    #[test]
+    fn 探针没收音机就不画() {
+        let b = Bluetooth::from_probe(RadioProbe::NoRadio);
+        // 老 API 分不出「没硬件」与「关着」：只能不画，不能写「关」
+        assert_eq!(
+            b,
+            Bluetooth::Absent,
+            "没有收音机必须落 Absent —— 分不出没硬件与关着时不许声称「关」"
+        );
+        assert!(!b.draws(), "Absent 不该占一枚的位置");
+        assert_eq!(b.text(), "—");
+        assert_ne!(b, Bluetooth::Off, "不许把「不知道」写成「关」");
+    }
+
+    #[test]
+    fn 探针零台是开着() {
+        let b = Bluetooth::from_probe(RadioProbe::Radio { connected: Some(0) });
+        assert_eq!(
+            b,
+            Bluetooth::On { connected: 0 },
+            "枚举成功、0 台已连 = 开着没连设备"
+        );
+        assert_eq!(b.text(), "开");
+        assert!(b.draws());
+    }
+
+    #[test]
+    fn 探针数得出几台() {
+        for n in [1u32, 2, 3, 64] {
+            let b = Bluetooth::from_probe(RadioProbe::Radio { connected: Some(n) });
+            assert_eq!(b, Bluetooth::On { connected: n }, "{n} 台必须原样报出");
+            assert_eq!(b.text(), n.to_string());
+        }
+    }
+
+    #[test]
+    fn 探针数不出是未知() {
+        let b = Bluetooth::from_probe(RadioProbe::Radio { connected: None });
+        assert_eq!(
+            b,
+            Bluetooth::Unknown,
+            "设备枚举失败给 Unknown —— 不许猜 0 台"
+        );
+        assert_ne!(b, Bluetooth::On { connected: 0 });
+        assert_ne!(b, Bluetooth::Absent, "枚举到收音机就该画这一枚");
+        assert!(b.draws());
+        assert_eq!(b.text(), "—");
     }
 
     #[test]
