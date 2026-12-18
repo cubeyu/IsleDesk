@@ -39,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use isle_core::dock::elastic::Band;
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
+use isle_core::pix::{Img, ImgMut};
 use isle_core::tokens::MaterialKind;
 
 mod preview;
@@ -399,20 +400,20 @@ fn class_wide() -> Vec<u16> {
 // ---------------------------------------------------------------------------
 
 /// 把一块预乘 BGRA **缩放着**贴到另一块预乘 BGRA 上（双线性；图标要从 112 → 实际格宽）。
-// 缓冲区 + 尺寸 + 偏移是像素合成的天然参数，硬拆结构体只会让调用点更长。
-#[allow(clippy::too_many_arguments)]
+///
+/// 缓冲与宽高走 [`Img`] / [`ImgMut`]：`ox` / `oy` 是落点，`tw` / `th` 是目标格尺寸。
 pub(crate) fn blit_scaled_over(
-    dst: &mut [u32],
-    dw: i32,
-    dh: i32,
-    src: &[u32],
-    sw: i32,
-    sh: i32,
+    dst: &mut ImgMut<'_, u32>,
+    src: Img<'_, u32>,
     ox: i32,
     oy: i32,
     tw: i32,
     th: i32,
 ) {
+    let (dw, dh) = (dst.w(), dst.h());
+    let dst = dst.as_px_mut();
+    let (sw, sh) = (src.w(), src.h());
+    let src = src.as_px();
     if sw <= 0 || sh <= 0 || tw <= 0 || th <= 0 {
         return;
     }
@@ -475,17 +476,9 @@ pub(crate) fn blit_scaled_over(
 /// 为什么不用"直接渲染一块当前宽度的玻璃板"：底板宽度随指针连续变化，
 /// 每变 1 px 就重新 `render_plate` 一次会把悬停拖动拖成卡顿。这里改成
 /// **按最宽宽度合成一次**，画的时候居中裁切 + 圆角遮罩，成本只是拷像素。
-#[allow(clippy::too_many_arguments)]
-fn clip_round_rect(
-    dst: &mut [u32],
-    dw: i32,
-    dh: i32,
-    x0: i32,
-    y0: i32,
-    w: i32,
-    h: i32,
-    radius: i32,
-) {
+fn clip_round_rect(dst: &mut ImgMut<'_, u32>, x0: i32, y0: i32, w: i32, h: i32, radius: i32) {
+    let (dw, dh) = (dst.w(), dst.h());
+    let dst = dst.as_px_mut();
     let r = radius.max(0).min(w / 2).min(h / 2);
     for y in 0..h {
         let ty = y0 + y;
@@ -516,17 +509,11 @@ fn clip_round_rect(
 }
 
 /// 把一块预乘 BGRA 贴到另一块预乘 BGRA 上（`src over dst`）。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn blit_over(
-    dst: &mut [u32],
-    dw: i32,
-    dh: i32,
-    src: &[u32],
-    sw: i32,
-    sh: i32,
-    ox: i32,
-    oy: i32,
-) {
+pub(crate) fn blit_over(dst: &mut ImgMut<'_, u32>, src: Img<'_, u32>, ox: i32, oy: i32) {
+    let (dw, dh) = (dst.w(), dst.h());
+    let dst = dst.as_px_mut();
+    let (sw, sh) = (src.w(), src.h());
+    let src = src.as_px();
     for y in 0..sh {
         let ty = oy + y;
         if ty < 0 || ty >= dh {
@@ -562,11 +549,8 @@ pub(crate) fn blit_over(
 }
 
 /// 圆角实心块（用于悬停高亮底板与占位图标）。
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_round_rect(
-    dst: &mut [u32],
-    dw: i32,
-    dh: i32,
+    dst: &mut ImgMut<'_, u32>,
     x0: i32,
     y0: i32,
     w: i32,
@@ -574,6 +558,8 @@ pub(crate) fn fill_round_rect(
     radius: i32,
     color: u32,
 ) {
+    let (dw, dh) = (dst.w(), dst.h());
+    let dst = dst.as_px_mut();
     let r = radius.max(0).min(w / 2).min(h / 2);
     for y in 0..h {
         let ty = y0 + y;
@@ -668,15 +654,19 @@ fn paint(hwnd: HWND, st: &mut DockState) {
 
     // 1) 底板：从"最宽玻璃板"里居中裁出当前宽度，再按圆角裁掉四角。
     {
-        let px = st.dib.pixels();
-        for p in px.iter_mut() {
-            *p = 0;
-        }
+        let mut cv = {
+            let px = st.dib.pixels();
+            for p in px.iter_mut() {
+                *p = 0;
+            }
+            ImgMut::new(px, w, h)
+        };
         let mut drew_glass = false;
         if let Some(plate) = st.plate.as_ref() {
             let crop_w = geo.panel_w.min(plate.w);
             let ox = (plate.w - crop_w) / 2;
             if plate.h == sh.panel_h && crop_w > 0 {
+                let px = cv.as_px_mut();
                 for y in 0..sh.panel_h {
                     let src = (y * plate.w + ox) as usize;
                     for x in 0..crop_w {
@@ -689,9 +679,7 @@ fn paint(hwnd: HWND, st: &mut DockState) {
                     }
                 }
                 clip_round_rect(
-                    px,
-                    w,
-                    h,
+                    &mut cv,
                     geo.panel_x,
                     sh.pad_y,
                     crop_w,
@@ -704,9 +692,7 @@ fn paint(hwnd: HWND, st: &mut DockState) {
         if !drew_glass {
             // 采样失败：画半透明深色圆角板（带描边感，但**不冒充玻璃**）。诊断行会写"采样失败"。
             fill_round_rect(
-                px,
-                w,
-                h,
+                &mut cv,
                 geo.panel_x,
                 sh.pad_y,
                 geo.panel_w,
@@ -728,13 +714,13 @@ fn paint(hwnd: HWND, st: &mut DockState) {
         };
         match src {
             Some(bmp) if bmp.w > 0 && bmp.h > 0 => {
-                let px = st.dib.pixels();
-                blit_scaled_over(px, w, h, &bmp.px, bmp.w, bmp.h, tx, ty, tw, th);
+                let mut cv = ImgMut::new(st.dib.pixels(), w, h);
+                blit_scaled_over(&mut cv, Img::new(&bmp.px, bmp.w, bmp.h), tx, ty, tw, th);
             }
             _ => {
                 // 本机没装这个程序：画一个空描边方块，明确是"取不到"，不是彩色方块冒充。
-                let px = st.dib.pixels();
-                fill_round_rect(px, w, h, tx, ty, tw, th, 14, 0x33_FF_FF_FF);
+                let mut cv = ImgMut::new(st.dib.pixels(), w, h);
+                fill_round_rect(&mut cv, tx, ty, tw, th, 14, 0x33_FF_FF_FF);
             }
         }
     }
