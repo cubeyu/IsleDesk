@@ -337,6 +337,8 @@ impl MaterialKind {
 
     # 尺寸
     d, b, i = g["dock"], g["bar"], g["island"]
+    ic = i["content"]
+    md = i["media"]
     st = g["stage"]
     out.append(
         f"""
@@ -372,6 +374,36 @@ pub mod size {{
     pub const ISLAND_W_MULTI: i32 = {i['w_multi']};
     pub const ISLAND_PAD: i32 = {i['pad']};
     pub const ISLAND_RADIUS: i32 = {i['radius']};
+
+    // ---- 岛内容（电量 / 音量）----
+    /// 电池壳（不含正极）
+    pub const ISLAND_BATTERY_W: i32 = {ic['battery_w']};
+    pub const ISLAND_BATTERY_H: i32 = {ic['battery_h']};
+    /// 电池正极：贴在壳右侧
+    pub const ISLAND_BATTERY_TIP_W: i32 = {ic['battery_tip_w']};
+    pub const ISLAND_BATTERY_TIP_H: i32 = {ic['battery_tip_h']};
+    pub const ISLAND_SPEAKER_W: i32 = {ic['speaker_w']};
+    pub const ISLAND_SPEAKER_H: i32 = {ic['speaker_h']};
+    /// 图标与读数之间
+    pub const ISLAND_ICON_GAP: i32 = {ic['icon_gap']};
+    /// 电量组与音量组之间（两组各自贴着胶囊的一边）
+    pub const ISLAND_GROUP_GAP: i32 = {ic['group_gap']};
+    /// 读数字号（13 DIP 在 144 dpi 下是 20 px）
+    pub const ISLAND_VALUE_FONT: i32 = {ic['value_font']};
+    /// 状态词 / 标签字号
+    pub const ISLAND_LABEL_FONT: i32 = {ic['label_font']};
+
+    // ---- 岛媒体态（曲目两行 + 进度条 + 三枚传输按钮）----
+    /// 传输按钮方框边长（上一首 / 播放暂停 / 下一首同尺寸）
+    pub const ISLAND_MEDIA_BTN: i32 = {md['btn']};
+    /// 相邻两枚按钮之间的空隙
+    pub const ISLAND_MEDIA_BTN_GAP: i32 = {md['btn_gap']};
+    /// 进度条厚度
+    pub const ISLAND_MEDIA_BAR_H: i32 = {md['bar_h']};
+    /// 副标题底边到进度条的空隙
+    pub const ISLAND_MEDIA_BAR_GAP: i32 = {md['bar_gap']};
+    /// 文本块上下留白（文字本身由 draw_text 垂直居中）
+    pub const ISLAND_MEDIA_PAD_Y: i32 = {md['pad_y']};
 
     pub const STAGE_CARD_W: i32 = {st['card_w']};
     pub const STAGE_CARD_H: i32 = {st['card_h']};
@@ -594,16 +626,19 @@ def format_rust(src: str) -> str:
 def main() -> int:
     tokens = json.loads(SRC.read_text(encoding="utf-8"))
     rust = format_rust(generate(tokens))
+    # 生成物固定 CRLF：`Path.write_text` 的换行由平台决定（Windows 写 CRLF、Linux 写 LF），
+    # 在云主机上重生成一次就是 678 行"全改"的假 diff。这里自己写字节，两个平台产出一致。
+    want = rust.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
     if "--check" in sys.argv:
-        current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
-        if current != rust:
+        current = OUT.read_bytes() if OUT.exists() else b""
+        if current != want:
             print("tokens.rs 与 tokens.json 不一致，请跑 python3 tools/gen_tokens.py")
             return 1
         print("tokens.rs 与 tokens.json 一致")
         return 0
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(rust, encoding="utf-8")
-    print(f"已生成 {OUT.relative_to(ROOT)}（{len(rust)} 字节）")
+    OUT.write_bytes(want)
+    print(f"已生成 {OUT.relative_to(ROOT)}（{len(want)} 字节）")
     return 0
 
 

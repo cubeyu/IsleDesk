@@ -20,6 +20,13 @@ use windows_future::{AsyncStatus, IAsyncOperation};
 pub struct NowPlaying {
     pub title: String,
     pub artist: String,
+    /// 专辑：艺人缺失时岛的第二行会拿它顶上（见 `isle_core::media::track_view`）
+    pub album: String,
+    /// GSMTC `PlaybackStatus` 的**原始码**：0 Closed / 1 Opened / 2 Changing / 3 Stopped /
+    /// 4 Playing / 5 Paused。这里不做解读 —— 唯一解读处是
+    /// `isle_core::media::Playback::from_status`（core 侧有单测覆盖全部码）。
+    pub status: i32,
+    /// `status == 4` 的便利位，只给 `bins/isled` 那份老消费方留着；新代码请读 `status`。
     pub playing: bool,
     /// 播放位置（秒）
     pub position: f64,
@@ -110,12 +117,14 @@ pub fn snapshot() -> Option<NowPlaying> {
     if title.trim().is_empty() {
         return None;
     }
-    let playing = session
+    // 读不到播放状态就当 `Closed(0)`：岛那边会退回电量 / 音量排布，不会画一个假的播放态。
+    let status = session
         .GetPlaybackInfo()
         .ok()
         .and_then(|info| info.PlaybackStatus().ok())
-        .map(|s| s == Status::Playing)
-        .unwrap_or(false);
+        .map(|s| s.0)
+        .unwrap_or(0);
+    let playing = status == Status::Playing.0;
 
     let (position, duration) = match session.GetTimelineProperties() {
         Ok(t) => {
@@ -139,6 +148,8 @@ pub fn snapshot() -> Option<NowPlaying> {
     Some(NowPlaying {
         title,
         artist: text(props.Artist()),
+        album: text(props.AlbumTitle()),
+        status,
         playing,
         position: position.max(0.0),
         duration: duration.max(0.0),
