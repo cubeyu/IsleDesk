@@ -129,85 +129,101 @@ fn font_for(fonts: &mut Vec<(FontKey, isize)>, px: i32, weight: i32) -> isize {
     hf as isize
 }
 
-/// 在 `rect` 里画一行文字（左对齐或右对齐，超出用省略号）。
+/// 岛的绘制目标：一块 32 位画布 + 一张文字蒙版 + 字体缓存，外加这张板上固定的
+/// 几何与配色（`plate` / `dpi` / `pal`）。
 ///
-/// 蒙版约定：GDI 在 32 位 DIB 上只写 BGR、不写 alpha，所以把文字画成"黑底白字"，
-/// 取 RGB 最大值当覆盖率，再按目标颜色预乘合成——这样 ClearType 灰度过渡也能保住。
-#[allow(clippy::too_many_arguments)]
-fn draw_text(
-    canvas: &mut Canvas,
-    mask: &mut Option<Dib>,
-    fonts: &mut Vec<(FontKey, isize)>,
-    rect: Rect,
-    text: &str,
-    px: i32,
-    weight: i32,
-    color: Rgba,
-    align_right: bool,
-) {
-    if text.is_empty() || rect.w <= 2 || rect.h <= 2 || color.a <= 0.0 {
-        return;
-    }
-    let Some(mask) = mask.as_mut() else { return };
-    let (mw, mh) = (mask.width(), mask.height());
-    // 只画完全落在蒙版内的文字，跨界直接放弃（避免半行字被裁成锯齿块）。
-    if rect.x < 0 || rect.y < 0 || rect.right() > mw || rect.bottom() > mh {
-        return;
-    }
-    {
-        let px_slice = mask.pixels();
-        for row in rect.y..rect.bottom() {
-            let base = row * mw;
-            for col in rect.x..rect.right() {
-                px_slice[(base + col) as usize] = 0;
-            }
-        }
-    }
-    let font = font_for(fonts, px, weight);
-    let hdc = mask.hdc() as HDC;
-    unsafe {
-        let old = SelectObject(hdc, font as HGDIOBJ);
-        SetBkMode(hdc, OPAQUE as i32);
-        SetBkColor(hdc, 0);
-        SetTextColor(hdc, 0x00FF_FFFF);
-        let mut rc = RECT {
-            left: rect.x,
-            top: rect.y,
-            right: rect.right(),
-            bottom: rect.bottom(),
-        };
-        let mut units: Vec<u16> = text.encode_utf16().collect();
-        let mut flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
-        if align_right {
-            flags |= DT_RIGHT;
-        } else {
-            flags |= DT_LEFT;
-        }
-        DrawTextW(hdc, units.as_mut_ptr(), units.len() as i32, &mut rc, flags);
-        SelectObject(hdc, old);
-    }
+/// 这六样在 `paint_content` / `paint_capsule` / `paint_card` / `text` 四处总是一起
+/// 出现、一起 `&mut` 传，真正的差异只有「这次画什么」。于是收成一个结构，参数从
+/// 8 / 10 / 10 / 9 落到 3 / 5 / 5 / 7，四处 `#[allow(clippy::too_many_arguments)]` 一并撤掉。
+struct Painter<'a, 'd> {
+    canvas: &'a mut Canvas<'d>,
+    mask: &'a mut Option<Dib>,
+    fonts: &'a mut Vec<(FontKey, isize)>,
+    plate: Rect,
+    dpi: u32,
+    pal: &'a Palette,
+}
 
-    //  coverage → 合成
-    let cov: Vec<u8> = {
-        let px_slice = mask.pixels();
-        let mut v = Vec::with_capacity((rect.w * rect.h) as usize);
-        for row in rect.y..rect.bottom() {
-            let base = row * mw;
-            for col in rect.x..rect.right() {
-                let p = px_slice[(base + col) as usize];
-                let r = (p >> 16) & 0xFF;
-                let g = (p >> 8) & 0xFF;
-                let b = p & 0xFF;
-                v.push(r.max(g).max(b) as u8);
+impl<'a, 'd> Painter<'a, 'd> {
+    /// 在 `rect` 里画一行文字（左对齐或右对齐，超出用省略号）。
+    ///
+    /// 蒙版约定：GDI 在 32 位 DIB 上只写 BGR、不写 alpha，所以把文字画成"黑底白字"，
+    /// 取 RGB 最大值当覆盖率，再按目标颜色预乘合成——这样 ClearType 灰度过渡也能保住。
+    fn text(
+        &mut self,
+        rect: Rect,
+        text: &str,
+        px: i32,
+        weight: i32,
+        color: Rgba,
+        align_right: bool,
+    ) {
+        if text.is_empty() || rect.w <= 2 || rect.h <= 2 || color.a <= 0.0 {
+            return;
+        }
+        let Some(mask) = self.mask.as_mut() else {
+            return;
+        };
+        let (mw, mh) = (mask.width(), mask.height());
+        // 只画完全落在蒙版内的文字，跨界直接放弃（避免半行字被裁成锯齿块）。
+        if rect.x < 0 || rect.y < 0 || rect.right() > mw || rect.bottom() > mh {
+            return;
+        }
+        {
+            let px_slice = mask.pixels();
+            for row in rect.y..rect.bottom() {
+                let base = row * mw;
+                for col in rect.x..rect.right() {
+                    px_slice[(base + col) as usize] = 0;
+                }
             }
         }
-        v
-    };
-    for row in 0..rect.h {
-        for col in 0..rect.w {
-            let a = cov[(row * rect.w + col) as usize] as f32 / 255.0;
-            if a > 0.004 {
-                canvas.blend(rect.x + col, rect.y + row, color.fade(a));
+        let font = font_for(self.fonts, px, weight);
+        let hdc = mask.hdc() as HDC;
+        unsafe {
+            let old = SelectObject(hdc, font as HGDIOBJ);
+            SetBkMode(hdc, OPAQUE as i32);
+            SetBkColor(hdc, 0);
+            SetTextColor(hdc, 0x00FF_FFFF);
+            let mut rc = RECT {
+                left: rect.x,
+                top: rect.y,
+                right: rect.right(),
+                bottom: rect.bottom(),
+            };
+            let mut units: Vec<u16> = text.encode_utf16().collect();
+            let mut flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+            if align_right {
+                flags |= DT_RIGHT;
+            } else {
+                flags |= DT_LEFT;
+            }
+            DrawTextW(hdc, units.as_mut_ptr(), units.len() as i32, &mut rc, flags);
+            SelectObject(hdc, old);
+        }
+
+        //  coverage → 合成
+        let cov: Vec<u8> = {
+            let px_slice = mask.pixels();
+            let mut v = Vec::with_capacity((rect.w * rect.h) as usize);
+            for row in rect.y..rect.bottom() {
+                let base = row * mw;
+                for col in rect.x..rect.right() {
+                    let p = px_slice[(base + col) as usize];
+                    let r = (p >> 16) & 0xFF;
+                    let g = (p >> 8) & 0xFF;
+                    let b = p & 0xFF;
+                    v.push(r.max(g).max(b) as u8);
+                }
+            }
+            v
+        };
+        for row in 0..rect.h {
+            for col in 0..rect.w {
+                let a = cov[(row * rect.w + col) as usize] as f32 / 255.0;
+                if a > 0.004 {
+                    self.canvas.blend(rect.x + col, rect.y + row, color.fade(a));
+                }
             }
         }
     }
@@ -743,16 +759,15 @@ fn repaint(s: &mut IslandSurface) {
         let radius = state.layout().radius;
         paint_plate(&mut canvas, plate, radius, &palette, margin);
         let show_clock = s.cfg.show_clock;
-        paint_content(
-            &mut canvas,
-            text_dib,
+        let mut painter = Painter {
+            canvas: &mut canvas,
+            mask: text_dib,
             fonts,
-            state,
             plate,
             dpi,
-            &palette,
-            show_clock,
-        );
+            pal: &palette,
+        };
+        paint_content(&mut painter, state, show_clock);
     }
 
     match present(s.hwnd, dib, ox, oy) {
@@ -834,58 +849,40 @@ fn paint_plate(canvas: &mut Canvas, plate: Rect, radius: i32, pal: &Palette, mar
     canvas.round_rect_band(sheen, 0, pal.sheen, Rgba::TRANSPARENT);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_content(
-    canvas: &mut Canvas,
-    mask: &mut Option<Dib>,
-    fonts: &mut Vec<(FontKey, isize)>,
-    state: &Island,
-    plate: Rect,
-    dpi: u32,
-    pal: &Palette,
-    show_clock: bool,
-) {
+fn paint_content(p: &mut Painter<'_, '_>, state: &Island, show_clock: bool) {
     let layout = state.layout();
     let now_min = clock::local_minutes_of_day();
     if !layout.form.is_expanded() {
-        paint_capsule(
-            canvas, mask, fonts, state, &layout, plate, dpi, pal, now_min, show_clock,
-        );
+        paint_capsule(p, state, &layout, now_min, show_clock);
         return;
     }
 
     // 标题行：左边类别标，右边时钟
     let header = layout.header;
-    draw_text(
-        canvas,
-        mask,
-        fonts,
+    p.text(
         Rect::new(
-            plate.x + header.x,
-            plate.y + header.y,
+            p.plate.x + header.x,
+            p.plate.y + header.y,
             header.w / 2,
             header.h,
         ),
         "灵动岛",
-        dip(11, dpi),
+        dip(11, p.dpi),
         W_STRONG,
-        pal.text_3,
+        p.pal.text_3,
         false,
     );
-    draw_text(
-        canvas,
-        mask,
-        fonts,
+    p.text(
         Rect::new(
-            plate.x + header.x + header.w / 2,
-            plate.y + header.y,
+            p.plate.x + header.x + header.w / 2,
+            p.plate.y + header.y,
             header.w / 2,
             header.h,
         ),
         &header_label(now_min, show_clock),
-        dip(13, dpi),
+        dip(13, p.dpi),
         W_BODY,
-        pal.text_2,
+        p.pal.text_2,
         true,
     );
 
@@ -893,62 +890,45 @@ fn paint_content(
     let hover_t = state.hover_t();
     for (i, card) in layout.cards.iter().enumerate() {
         let item = state.items().get(i);
-        let rect = Rect::new(plate.x + card.x, plate.y + card.y, card.w, card.h);
+        let rect = Rect::new(p.plate.x + card.x, p.plate.y + card.y, card.w, card.h);
         let lift = if hover == Some(i) { hover_t } else { 0.0 };
-        paint_card(
-            canvas,
-            mask,
-            fonts,
-            rect,
-            item,
-            &layout.actions[i],
-            plate,
-            dpi,
-            pal,
-            lift,
-        );
+        paint_card(p, rect, item, &layout.actions[i], lift);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_capsule(
-    canvas: &mut Canvas,
-    mask: &mut Option<Dib>,
-    fonts: &mut Vec<(FontKey, isize)>,
+    p: &mut Painter<'_, '_>,
     state: &Island,
     layout: &model::Layout,
-    plate: Rect,
-    dpi: u32,
-    pal: &Palette,
     now_min: u32,
     show_clock: bool,
 ) {
     let inner = Rect::new(
-        plate.x + layout.capsule.x,
-        plate.y + layout.capsule.y,
+        p.plate.x + layout.capsule.x,
+        p.plate.y + layout.capsule.y,
         layout.capsule.w,
         layout.capsule.h,
     );
-    let cover = dip(28, dpi).min(inner.h);
+    let cover = dip(28, p.dpi).min(inner.h);
     let cx = inner.x;
     let cy = inner.y + (inner.h - cover) / 2;
     // 左：封面位（没有专辑图时用强调色圆角块 + 图形）
-    canvas.round_rect(
+    p.canvas.round_rect(
         Rect::new(cx, cy, cover, cover),
-        dip(6, dpi),
-        pal.accent_2.fade(0.22),
+        dip(6, p.dpi),
+        p.pal.accent_2.fade(0.22),
     );
     let primary = state.primary();
     paint_kind_glyph(
-        canvas,
+        p.canvas,
         primary.map(|i| i.kind).unwrap_or(Kind::Notification),
         primary.map(|i| i.playing).unwrap_or(false),
         Rect::new(cx, cy, cover, cover),
-        dpi,
-        pal,
+        p.dpi,
+        p.pal,
     );
 
-    let text_x = cx + cover + dip(8, dpi);
+    let text_x = cx + cover + dip(8, p.dpi);
     // 128 宽减去左右内边距只有 108 DIP：封面 + 两行字已经用满，
     // 胶囊态不再塞右侧时钟（时钟留在空胶囊与展开态标题行）。
     let text_w = (inner.right() - text_x).max(0);
@@ -961,29 +941,23 @@ fn paint_capsule(
             };
             // 胶囊只有 128 DIP：封面 28 + 间距 8 剩下 72 DIP 放字。两行都放得下才
             // 用"标题 + 详情"，放不下就只留一行信息量更大的那句，不要靠省略号硬截。
-            let fit_both = est_text(&item.title, dip(13, dpi)) <= text_w
-                && est_text(&detail, dip(11, dpi)) <= text_w;
+            let fit_both = est_text(&item.title, dip(13, p.dpi)) <= text_w
+                && est_text(&detail, dip(11, p.dpi)) <= text_w;
             if fit_both {
-                draw_text(
-                    canvas,
-                    mask,
-                    fonts,
+                p.text(
                     Rect::new(text_x, cy, text_w, cover / 2),
                     &item.title,
-                    dip(13, dpi),
+                    dip(13, p.dpi),
                     W_STRONG,
-                    pal.text_1,
+                    p.pal.text_1,
                     false,
                 );
-                draw_text(
-                    canvas,
-                    mask,
-                    fonts,
+                p.text(
                     Rect::new(text_x, cy + cover / 2, text_w, cover / 2),
                     &detail,
-                    dip(11, dpi),
+                    dip(11, p.dpi),
                     W_BODY,
-                    pal.text_2,
+                    p.pal.text_2,
                     false,
                 );
             } else {
@@ -992,15 +966,12 @@ fn paint_capsule(
                 } else {
                     detail.as_str()
                 };
-                draw_text(
-                    canvas,
-                    mask,
-                    fonts,
+                p.text(
                     Rect::new(text_x, cy, text_w, cover),
                     only,
-                    dip(13, dpi),
+                    dip(13, p.dpi),
                     W_STRONG,
-                    pal.text_1,
+                    p.pal.text_1,
                     false,
                 );
             }
@@ -1011,15 +982,12 @@ fn paint_capsule(
             } else {
                 model::date_label(clock::now_unix(), clock::local_offset_minutes())
             };
-            draw_text(
-                canvas,
-                mask,
-                fonts,
+            p.text(
                 Rect::new(text_x, cy, text_w, cover),
                 &label,
-                dip(15, dpi),
+                dip(15, p.dpi),
                 W_STRONG,
-                pal.text_1,
+                p.pal.text_1,
                 false,
             );
         }
@@ -1214,108 +1182,109 @@ fn paint_kind_glyph(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_card(
-    canvas: &mut Canvas,
-    mask: &mut Option<Dib>,
-    fonts: &mut Vec<(FontKey, isize)>,
+    p: &mut Painter<'_, '_>,
     rect: Rect,
     item: Option<&Item>,
     actions: &[(Action, Rect)],
-    plate: Rect,
-    dpi: u32,
-    pal: &Palette,
     lift: f32,
 ) {
-    let radius = dip(12, dpi);
-    canvas.round_rect(rect, radius, pal.card.fade(1.0 + lift * 0.7));
-    canvas.stroke_round_rect(rect, radius, 1, pal.card_border.fade(1.0 + lift * 0.5));
+    let radius = dip(12, p.dpi);
+    p.canvas
+        .round_rect(rect, radius, p.pal.card.fade(1.0 + lift * 0.7));
+    p.canvas
+        .stroke_round_rect(rect, radius, 1, p.pal.card_border.fade(1.0 + lift * 0.5));
 
     // 左侧类别色条
     let bar = Rect::new(
-        rect.x + dip(10, dpi),
-        rect.y + dip(12, dpi),
-        (dip(3, dpi)).max(2),
-        rect.h - dip(24, dpi),
+        rect.x + dip(10, p.dpi),
+        rect.y + dip(12, p.dpi),
+        (dip(3, p.dpi)).max(2),
+        rect.h - dip(24, p.dpi),
     );
     let tint = match item.map(|i| i.kind) {
-        Some(Kind::Media) => pal.accent,
-        Some(Kind::Notification) => pal.accent_2,
-        Some(Kind::Power) => pal.warn,
-        Some(Kind::Volume) => pal.ok,
-        _ => pal.text_3,
+        Some(Kind::Media) => p.pal.accent,
+        Some(Kind::Notification) => p.pal.accent_2,
+        Some(Kind::Power) => p.pal.warn,
+        Some(Kind::Volume) => p.pal.ok,
+        _ => p.pal.text_3,
     };
-    canvas.round_rect(bar, bar.w / 2, tint);
+    p.canvas.round_rect(bar, bar.w / 2, tint);
 
     let Some(item) = item else { return };
-    let text_x = bar.right() + dip(8, dpi);
+    let text_x = bar.right() + dip(8, p.dpi);
     let buttons_w = if actions.is_empty() {
         0
     } else {
-        actions.len() as i32 * (dip(28, dpi) + dip(6, dpi))
+        actions.len() as i32 * (dip(28, p.dpi) + dip(6, p.dpi))
     };
-    let text_w = (rect.right() - dip(10, dpi) - buttons_w - text_x).max(0);
+    let text_w = (rect.right() - dip(10, p.dpi) - buttons_w - text_x).max(0);
 
     // 卡片高度由 `Kind::card_dip` 决定（媒体 64 / 通知 56 / 下载 48 / 待办 44 /
     // 电量与音量 40）。两行放不下就只留标题——宁可少一行字，也不能让文字压到
     // 进度条或溢出到下一张卡。
-    let title_h = dip(17, dpi);
-    let detail_h = dip(13, dpi);
+    let title_h = dip(17, p.dpi);
+    let detail_h = dip(13, p.dpi);
     let bar_zone = if item.progress.is_some() {
-        dip(9, dpi)
+        dip(9, p.dpi)
     } else {
-        dip(4, dpi)
+        dip(4, p.dpi)
     };
-    let room = rect.h - dip(11, dpi) - title_h - bar_zone;
+    let room = rect.h - dip(11, p.dpi) - title_h - bar_zone;
     let show_detail = !item.detail.is_empty() && room >= detail_h;
 
-    draw_text(
-        canvas,
-        mask,
-        fonts,
-        Rect::new(text_x, rect.y + dip(5, dpi), text_w, title_h),
+    p.text(
+        Rect::new(text_x, rect.y + dip(5, p.dpi), text_w, title_h),
         &item.title,
-        dip(13, dpi),
+        dip(13, p.dpi),
         W_STRONG,
-        pal.text_1,
+        p.pal.text_1,
         false,
     );
     if show_detail {
-        draw_text(
-            canvas,
-            mask,
-            fonts,
-            Rect::new(text_x, rect.y + dip(5, dpi) + title_h, text_w, detail_h),
+        p.text(
+            Rect::new(text_x, rect.y + dip(5, p.dpi) + title_h, text_w, detail_h),
             &item.detail,
-            dip(11, dpi),
+            dip(11, p.dpi),
             W_BODY,
-            pal.text_2,
+            p.pal.text_2,
             false,
         );
     }
-    if let Some(p) = item.progress {
+    if let Some(progress) = item.progress {
         let track = Rect::new(
             text_x,
-            rect.bottom() - dip(6, dpi),
+            rect.bottom() - dip(6, p.dpi),
             text_w,
-            (dip(3, dpi)).max(2),
+            (dip(3, p.dpi)).max(2),
         );
-        canvas.progress_bar(track, p, pal.text_3.fade(0.35), tint);
+        p.canvas
+            .progress_bar(track, progress, p.pal.text_3.fade(0.35), tint);
     }
 
     // 按钮
     for (action, r) in actions {
-        let bx = plate.x + r.x;
-        let by = plate.y + r.y;
+        let bx = p.plate.x + r.x;
+        let by = p.plate.y + r.y;
         let c = Rgba {
             r: bx as f32 + r.w as f32 / 2.0,
             g: by as f32 + r.h as f32 / 2.0,
             b: 0.0,
             a: 0.0,
         };
-        canvas.circle(c.r, c.g, r.w as f32 / 2.0, Rgba::white(0.06 + lift * 0.04));
-        canvas.circle_stroke(c.r, c.g, r.w as f32 / 2.0, 1.0, Rgba::white(0.10));
-        paint_glyph(canvas, *action, c.r, c.g, dpi, pal.text_1, pal.accent);
+        p.canvas
+            .circle(c.r, c.g, r.w as f32 / 2.0, Rgba::white(0.06 + lift * 0.04));
+        p.canvas
+            .circle_stroke(c.r, c.g, r.w as f32 / 2.0, 1.0, Rgba::white(0.10));
+        paint_glyph(
+            p.canvas,
+            *action,
+            c.r,
+            c.g,
+            p.dpi,
+            p.pal.text_1,
+            p.pal.accent,
+        );
     }
 }
 
