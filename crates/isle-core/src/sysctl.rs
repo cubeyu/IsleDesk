@@ -54,6 +54,24 @@
 //! | 速率 `1024..1048575` | 一位小数 `KB/s`（`1.0 KB/s`） |
 //! | 速率 `1048576..` | 一位小数 `MB/s`，`≥ 1 GiB/s` 走 `GB/s` |
 
+//! ## 4. 采样节拍 [`Sampler::tick`]
+//!
+//! `cpu_percent` 只算「两个样本之间」，谁管「该隔多久采一次」是 [`Sampler`] 的事。
+//! 节拍给早了算出来的是噪声，节拍被重复触发时**基线不许被推着走**。
+//!
+//! | 情况 | 返回 | 基线 |
+//! |---|---|---|
+//! | 首采（还没有基线） | `None` | 记下本次样本 |
+//! | `now − last < interval / 2`（抖动期重复采样） | `None` | **不动** |
+//! | `Δtotal == 0`（同一对计数器 / 计数器没走） | `None` | **不动** |
+//! | `now` 倒退（时钟回拨） | `None` | 用本次样本重建 |
+//! | 正常 | `Some(percent)` | 换成本次样本 |
+//!
+//! 「首采返回 `None` 而不是 `0.0`」是这一节的重点：把「第一次」当成「空闲」，
+//! 顶栏就会在启动后第一个节拍写一个 `0%`，而那是假的 —— 没有前值就只是没有读数。
+//! 「`Δtotal == 0` 不动基线」同理：此时换基线，下一次的窗口会从一个错的起点算起，
+//! 读数会长时间偏低，而且**测不出来**（数值仍然落在 `0.0..=100.0` 里）。
+
 /// 蓝牙四态。
 ///
 /// 只有三态是不够的：「没有蓝牙硬件」和「有硬件但关着」在屏上是两件事 ——
@@ -177,10 +195,8 @@ pub struct CpuTimes {
 /// 时 `busy` 为负，给 `None` —— 屏上写 `—`，不写 `0%`，更不夹成 `100%`。
 /// 两次采样太近也是 `None`：那点差值除出来的是噪声，不是读数。
 pub fn cpu_percent(prev: CpuTimes, cur: CpuTimes) -> Option<f64> {
-    let dk = cur.kernel.saturating_sub(prev.kernel);
-    let du = cur.user.saturating_sub(prev.user);
     let didle = cur.idle.saturating_sub(prev.idle);
-    let total = dk.saturating_add(du);
+    let total = delta_total(prev, cur);
     if total == 0 {
         return None;
     }
@@ -190,6 +206,90 @@ pub fn cpu_percent(prev: CpuTimes, cur: CpuTimes) -> Option<f64> {
         return None;
     }
     Some(pct)
+}
+
+/// 两个样本之间「内核 + 用户」走了多少（饱和减法，计数器回绕塌成 0）。
+///
+/// 只有 `cpu_percent` 与 [`Sampler`] 用：前者拿它当分母，后者拿它判「计数器到底有没有走」。
+fn delta_total(prev: CpuTimes, cur: CpuTimes) -> u64 {
+    let dk = cur.kernel.saturating_sub(prev.kernel);
+    let du = cur.user.saturating_sub(prev.user);
+    dk.saturating_add(du)
+}
+
+/// CPU 占用采样器：管「两次采样隔多久」与「基线该不该换」。
+///
+/// [`cpu_percent`] 是纯算术，谁隔多久调它没人管；这个结构体把那件事定死。
+/// 判据表见模块文档第 4 节。
+///
+/// 用法（驱动由调用方负责 —— 本结构体**不**起线程、**不**读时钟，时刻一律从入参进来，
+/// 所以 Linux 上能逐毫秒单测）：
+///
+/// ```ignore
+/// let mut sampler = Sampler::new(1000);
+/// // 每个节拍（比如 1 s 的定时器）里：
+/// if let Some(pct) = sampler.tick(now_ms, read_cpu_times()?) {
+///     // pct 才是可信读数；None 表示「这一拍没有读数」，不是 0%
+/// }
+/// ```
+#[derive(Clone, Debug)]
+pub struct Sampler {
+    interval_ms: u64,
+    last: Option<(u64, CpuTimes)>,
+}
+
+impl Sampler {
+    /// `interval_ms` 是**目标**采样间隔；`0` 合法（每拍都算），不做断言。
+    pub fn new(interval_ms: u64) -> Self {
+        Self {
+            interval_ms,
+            last: None,
+        }
+    }
+
+    /// 目标采样间隔（毫秒）。
+    pub fn interval_ms(&self) -> u64 {
+        self.interval_ms
+    }
+
+    /// 有没有基线（首采之后为 `true`）。
+    pub fn has_baseline(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// 喂一个新样本：够久了就给 `Some(percent)`，否则 `None`（并把该不该换基线判完）。
+    ///
+    /// 五条判据见模块文档第 4 节；这里特别说明两条容易写错的：
+    ///
+    /// - 抖动期（`now − last < interval / 2`）与「计数器没走」（`Δtotal == 0`）**都不换基线**，
+    ///   否则窗口会被压到几毫秒、或者从一个错的起点起算；
+    /// - 时钟回拨时**重建**基线（不是丢掉基线）：丢掉会让采样器一直停在「首采」状态，
+    ///   而重建至少下一拍就能自愈。
+    ///
+    /// 还有一条边界：`cpu_percent` 因为「空闲比总时间还多」给 `None` 时，本方法**仍然换基线** ——
+    /// 那一拍的时间确实过去了，留着旧基线只会让窗口越拉越长。
+    pub fn tick(&mut self, now_ms: u64, times: CpuTimes) -> Option<f64> {
+        let Some((last_ms, last_times)) = self.last else {
+            self.last = Some((now_ms, times));
+            return None;
+        };
+        // 时钟回拨：重建基线，这一拍没有读数
+        if now_ms < last_ms {
+            self.last = Some((now_ms, times));
+            return None;
+        }
+        // 抖动期重复采样：不动基线
+        if now_ms - last_ms < self.interval_ms / 2 {
+            return None;
+        }
+        // 计数器没走（同一对样本 / 计数没变）：不动基线
+        if delta_total(last_times, times) == 0 {
+            return None;
+        }
+        let pct = cpu_percent(last_times, times);
+        self.last = Some((now_ms, times));
+        pct
+    }
 }
 
 /// 内存占用百分比：`(total − avail) / total × 100`。
@@ -395,5 +495,92 @@ mod tests {
         assert!(rate_text(1024).ends_with(" KB/s"));
         assert!(rate_text(1048575).ends_with(" KB/s"));
         assert!(rate_text(1048576).ends_with(" MB/s"));
+    }
+    // ---- 采样节拍 ----
+
+    fn close(a: Option<f64>, b: f64) -> bool {
+        matches!(a, Some(x) if (x - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn 采样首采不算数() {
+        let mut s = Sampler::new(500);
+        assert_eq!(s.interval_ms(), 500);
+        assert!(!s.has_baseline());
+        // 首采：没有前值 ⇒ 没有读数。**不许**返回 0.0 假装空闲
+        assert_eq!(s.tick(0, cpu(100, 200, 100)), None);
+        assert!(s.has_baseline());
+        // 首采之后紧跟着再采（抖动期）仍然没有读数
+        assert_eq!(s.tick(10, cpu(120, 240, 120)), None);
+    }
+
+    #[test]
+    fn 抖动期重复采样不动基线() {
+        let mut s = Sampler::new(500);
+        assert_eq!(s.tick(0, cpu(100, 200, 100)), None);
+        // interval/2 = 250，200 ms 这一拍落在抖动期
+        assert_eq!(s.tick(200, cpu(160, 260, 140)), None);
+        // 500 ms 这一拍才出读数，且窗口是 0..500（若基线被 200 那拍推走，会算出 80.0）
+        let pct = s.tick(500, cpu(200, 400, 200));
+        assert!(close(pct, 200.0 / 300.0 * 100.0), "实得 {pct:?}");
+        assert!(!close(pct, 80.0));
+    }
+
+    #[test]
+    fn 计数器没走就不换基线() {
+        let mut s = Sampler::new(500);
+        let a = cpu(100, 200, 100);
+        assert_eq!(s.tick(0, a), None);
+        // 同一对计数器（Δtotal == 0）：没有读数，也不许把基线时间推到 600
+        assert_eq!(s.tick(600, a), None);
+        // 700 这一拍距基线 700 ms ⇒ 够久，必须出读数；若基线被推到 600 就只有 100 ms，会被抖动期挡掉
+        let pct = s.tick(700, cpu(300, 600, 300));
+        assert!(
+            close(pct, 400.0 / 600.0 * 100.0),
+            "实得 {pct:?} —— 基线被 600 那一拍推走了（700-600=100 < 250 落进抖动期）"
+        );
+    }
+
+    #[test]
+    fn 正常间隔给读数() {
+        let mut s = Sampler::new(1000);
+        assert_eq!(s.tick(0, cpu(100, 100, 100)), None);
+        let pct = s.tick(1000, cpu(200, 200, 200));
+        assert!(close(pct, 50.0), "实得 {pct:?}");
+        // 换基线后下一窗独立计算
+        let pct2 = s.tick(2000, cpu(300, 300, 300));
+        assert!(close(pct2, 50.0), "实得 {pct2:?}");
+    }
+
+    #[test]
+    fn 时钟回拨重建基线() {
+        let mut s = Sampler::new(500);
+        assert_eq!(s.tick(1000, cpu(100, 200, 100)), None);
+        // 时钟倒退：没有读数，但基线要用这一拍重建（不是丢掉基线）
+        assert_eq!(s.tick(500, cpu(150, 300, 150)), None);
+        assert!(s.has_baseline());
+        // 900 - 500 = 400 ≥ 250 ⇒ 出读数，窗口是 500..900
+        let pct = s.tick(900, cpu(200, 400, 200));
+        assert!(close(pct, 100.0 / 150.0 * 100.0), "实得 {pct:?}");
+    }
+
+    #[test]
+    fn 间隔为零每拍都算() {
+        let mut s = Sampler::new(0);
+        assert_eq!(s.tick(0, cpu(100, 100, 100)), None);
+        // interval/2 == 0 ⇒ 没有抖动期；同一毫秒再喂也能算
+        let pct = s.tick(0, cpu(200, 200, 200));
+        assert!(close(pct, 50.0), "实得 {pct:?}");
+    }
+
+    #[test]
+    fn 空闲多于总时间给_none_但换基线() {
+        let mut s = Sampler::new(500);
+        assert_eq!(s.tick(0, cpu(100, 200, 100)), None);
+        // idle 增量 400 > kernel+user 增量 200 ⇒ cpu_percent 给 None
+        assert_eq!(s.tick(500, cpu(500, 250, 250)), None);
+        // 基线已被这一拍替换：从 500 起算 busy == 0 ⇒ Some(0.0)
+        let pct = s.tick(1000, cpu(600, 300, 300));
+        assert!(close(pct, 0.0), "实得 {pct:?}");
     }
 }

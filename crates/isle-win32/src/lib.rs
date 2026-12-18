@@ -21,6 +21,7 @@ pub mod instance;
 pub mod media;
 pub mod registry;
 pub mod surface;
+pub mod sysctl;
 pub mod sysstat;
 pub mod text;
 pub mod vblank;
