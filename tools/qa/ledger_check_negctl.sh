@@ -10,6 +10,11 @@ trap 'rm -rf "$TMP"' EXIT
 PASS=0
 FAIL=0
 
+# 表头那个 N 从文档现取 —— 负控里写死 48，等合并数变了这套负控自己就变成纸面的。
+N="$(sed -n 's/^### 已合并（\([0-9][0-9]*\)）.*/\1/p' "$ROOT/docs/进度.md" | head -1)"
+[ -n "$N" ] || { echo "FAIL 读不到表头 N"; exit 1; }
+echo "（当前表头 N=$N；负控按 N 与 N-1 构造，不写死）"
+
 prepare() {
   rm -rf "$TMP/r"
   mkdir -p "$TMP/r/docs" "$TMP/r/tools/qa" "$TMP/r/.github/workflows"
@@ -57,14 +62,14 @@ fi
 echo
 echo "== 负控 1：表头数字改小（只改表头不改表）＝ 这次真实发生过的错 =="
 prepare
-python3 - "$TMP/r/docs/进度.md" <<'PY'
+python3 - "$TMP/r/docs/进度.md" "$N" <<'PY'
 import sys, re
-p = sys.argv[1]
+p, n = sys.argv[1], int(sys.argv[2])
 s = open(p, encoding="utf-8").read()
-s = re.sub(r"### 已合并（48）", "### 已合并（47）", s, count=1)
+s = re.sub(r"### 已合并（%d）" % n, "### 已合并（%d）" % (n - 1), s, count=1)
 open(p, "w", encoding="utf-8").write(s)
 PY
-expect_fail "表头 48→47" "§4 表头写 47 条，表内实际 48 行数据"
+expect_fail "表头 $N→$((N-1))" "§4 表头写 $((N-1)) 条，表内实际 $N 行数据"
 
 echo
 echo "== 负控 2：编号重复（表内把某行编号改成和上一行一样）=="
@@ -94,12 +99,13 @@ expect_fail "package.ps1 0.0.5" "版本三处不一致"
 echo
 echo "== 负控 4：§3 声称合并了某个 PR，§4 表里把它删掉（计数同步改，只留幽灵引用）=="
 prepare
-python3 - "$TMP/r/docs/进度.md" <<'PY'
+python3 - "$TMP/r/docs/进度.md" "$N" <<'PY'
 import sys, re
-p = sys.argv[1]
+p, n = sys.argv[1], int(sys.argv[2])
 s = open(p, encoding="utf-8").read()
-s = s.replace("### 已合并（48）", "### 已合并（47）", 1)
-s = re.sub(r"\*\*\*{0,4}48\*{0,4}\*{0,4}（2026-12-19 复核", "****47****（2026-12-19 复核", s, count=1)
+s = s.replace("### 已合并（%d）" % n, "### 已合并（%d）" % (n - 1), 1)
+s = re.sub(r"\*\*\*{0,4}%d\*{0,4}\*{0,4}（2026-12-19 复核" % n,
+           "****%d****（2026-12-19 复核" % (n - 1), s, count=1)
 lines = s.split("\n")
 lines = [l for l in lines if not l.startswith("| 20 |")]
 open(p, "w", encoding="utf-8").write("\n".join(lines))
@@ -117,6 +123,122 @@ s = re.sub(r"\|\s*\*\*0\.0\.6\*\*\s*\|", "| **0.0.4** |", s, count=1)
 open(p, "w", encoding="utf-8").write(s)
 PY
 expect_fail "CHANGELOG 首版 0.0.4" "CHANGELOG 台账首版 0.0.4"
+
+echo
+echo "== 负控 6：分支已合进 main 却在待开表里留着「待推」（§1 又说进行中：无）=="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = re.sub(r"已合入 main（PR #45）", "待推", s, count=1)
+# 这条负控要复现的是「§1 说没有进行中、表里却还挂着待推」——真实文档 §1 现在
+# 正写着第三十二批在推，不把 §1 也改回「无」，构造出来的场景压根不是被测的那件事。
+s = re.sub(r"^\| \*\*进行中\*\*[^\n]*$", "| **进行中**：无 |", s, count=1, flags=re.M)
+open(p, "w", encoding="utf-8").write(s)
+PY
+expect_fail "18 行改回待推" "行挂着「待推」：#18"
+
+echo
+echo "== 负控 7：待开表状态写成不认的词（已完成）=="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY'
+import sys, re
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().split("\n")
+for i, l in enumerate(lines):
+    if l.startswith("| 18 | refactor/bench-views |"):
+        cells = re.split(r"(?<!\\)\|", l)
+        cells[5] = " 已完成 "
+        lines[i] = "|".join(cells)
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+PY
+expect_fail "状态写已完成" "状态既不是 待做 / 待推"
+
+echo
+echo "== 负控 8：待开表状态声称一个不存在的 PR #99 =="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = re.sub(r"已合入 main（PR #45）", "已合入 main（PR #99）", s, count=1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+expect_fail "状态写 PR #99" "状态里声称的 PR 不在 已合并 表内：[99]"
+
+echo
+echo "== 负控 9：待开表某行单元格里塞未转义竖线（表格被拆成 6 列）=="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY'
+import sys, re
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if l.startswith("| 18 | refactor/bench-views |"):
+        cells = re.split(r"(?<!\\)\|", l)
+        assert len(cells) == 7, len(cells)          # 先证明动手前这一行是好的
+        cells[3] = cells[3] + " | 多塞一列"
+        lines[i] = "|".join(cells)
+        hit += 1
+assert hit == 1, hit
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+PY
+expect_fail "模块列塞竖线" "不是 5 列"
+
+echo
+echo "== 负控 10：§7 变更记录里塞未转义竖线（这张只增不改的表最容易悄悄错列）=="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY'
+import sys, re
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if re.match(r"^\| \d{4}-\d{2}-\d{2} \|", l):
+        cells = re.split(r"(?<!\\)\|", l)
+        assert len(cells) == 6, len(cells)   # 先证明动手前这一行是好的
+        cells[2] = cells[2] + " | 多塞一列"
+        lines[i] = "|".join(cells)
+        hit += 1
+        break
+assert hit == 1, hit
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+PY
+expect_fail "§7 塞竖线" "§7「变更记录」表有行不是 4 列"
+
+echo
+echo "== 负控 11：变更记录追加到文末（不在 §7 里）＝ 第 2079–2085 行真实发生过 =="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read().rstrip("\n")
+s += "\n| 2026-12-19 | **临时行**：追加到文末 | — | — |\n"
+open(p, "w", encoding="utf-8").write(s)
+PY
+expect_fail "追加到文末" "行以日期开头的表行"
+
+echo
+echo "== 负控 12：§1 两行粘成一行（第三十七批真实发生过）＝ 列数错位但数字仍自洽 =="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'FIXPY'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if l.startswith("| 已关闭未合并"):
+        assert len(l.split(" | ")) == 3, len(l.split(" | "))   # 动手前必须是好的
+        lines[i - 1] = lines[i - 1] + l
+        del lines[i]
+        hit += 1
+        break
+assert hit == 1, hit
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+FIXPY
+expect_fail "§1 两行粘成一行" "§1「当前状态快照」表有行不是 3 列"
 
 echo
 echo "---- $PASS pass / $FAIL fail ----"

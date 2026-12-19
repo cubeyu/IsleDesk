@@ -46,3 +46,7 @@ tests/fixtures/solar.csv
 tools/qa/glass-bench/target/
 # 真机自证本地证据（截图/脚本，不入库）
 evidence/
+
+# Python（QA 脚本跑完会留 __pycache__）
+__pycache__/
+*.pyc

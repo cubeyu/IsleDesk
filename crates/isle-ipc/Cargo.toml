@@ -1,0 +1,10 @@
+[package]
+name = "isle-ipc"
+description = "IsleDesk 设置台 ↔ 内核命名管道协议（信封编解码 / 版本协商 / 每连接限流），纯逻辑、不含 Win32"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

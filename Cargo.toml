@@ -6,6 +6,7 @@ members = [
     "crates/isle-bar",
     "crates/isle-core",
     "crates/isle-dock",
+    "crates/isle-ipc",
     "crates/isle-island",
     "crates/isle-kernel",
     "crates/isle-stage",

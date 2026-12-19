@@ -73,6 +73,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "isle-ipc"
+version = "0.1.0"
+
+[[package]]
 name = "isle-island"
 version = "0.0.6"
 dependencies = [

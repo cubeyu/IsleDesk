@@ -19,6 +19,7 @@ pub mod iconcache;
 pub mod input;
 pub mod instance;
 pub mod media;
+pub mod pipe;
 pub mod registry;
 pub mod surface;
 pub mod sysctl;
