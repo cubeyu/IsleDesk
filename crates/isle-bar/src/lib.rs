@@ -48,7 +48,7 @@ use isle_core::paint::{Canvas, Rgba};
 use isle_core::status::power_view;
 use isle_core::sysctl::{mem_percent, Brightness, Sampler};
 use isle_core::tokens::{color, size, MaterialKind};
-use isle_win32::sysctl::{read_brightness, read_cpu_times, read_memory};
+use isle_win32::sysctl::{read_cpu_times, read_memory, BrightnessReader};
 use isle_win32::sysstat::VolumeMeter;
 use isle_win32::text::GdiMeasurer;
 use isle_win32::text::{draw_text, measure_text_px, TextAlign};
@@ -314,6 +314,9 @@ struct BarState {
     sampler: Sampler,
     /// 屏亮度（`percent == None` = 读不到，屏上写 `—`，不当 100%）
     brightness: Brightness,
+    /// 亮度的取数器：物理显示器句柄表枚举一次，之后每拍只发一个 `GetMonitorBrightness`。
+    /// `WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE` 时失效重枚举（见 `WndProc` 那一支）。
+    brightness_reader: BrightnessReader,
     /// 这一拍的 CPU / 内存占用百分比；`None` = 这一路没有读数
     cpu: Option<f64>,
     mem: Option<f64>,
@@ -674,7 +677,7 @@ impl BarState {
         let volume = self.meter.read();
         let wifi = isle_win32::sysstat::wifi_reading();
         // 三路各问一次系统：读不到就是读不到，不给 0 / 100 / 满格顶上
-        self.brightness = read_brightness();
+        self.brightness = self.brightness_reader.read();
         // CPU 要两个样本：`Sampler` 管节拍与基线，本拍算不出就是 `None`（屏上 `—`）
         self.cpu = read_cpu_times().and_then(|times| self.sampler.tick(now_ms(), times));
         self.mem = read_memory().and_then(|(avail, total)| mem_percent(avail, total));
@@ -956,6 +959,14 @@ unsafe extern "system" fn wnd_proc(
         WM_PAINT => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
             schedule_resample(hwnd);
+            // 换屏 / 改分辨率后主显示器的物理句柄表可能整个变了：让下一拍重枚举。
+            // 句柄在这里就归还（`invalidate` 内部 Destroy），不等重枚举时才还。
+            if !st_ptr.is_null() {
+                unsafe {
+                    let st = &mut *st_ptr;
+                    st.brightness_reader.invalidate();
+                }
+            }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_BAR_BACKDROP => {
@@ -1144,6 +1155,7 @@ pub fn run() -> i32 {
         texts: SystemTexts::default(),
         sampler: Sampler::new(WIDGET_INTERVAL_MS),
         brightness: Brightness::new(None),
+        brightness_reader: BrightnessReader::new(),
         cpu: None,
         mem: None,
         placed: Vec::new(),
