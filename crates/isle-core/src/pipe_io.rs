@@ -458,6 +458,285 @@ impl ServeLoop {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 等连接这一步怎么被打断（可中断 accept 的决策核心）
+// ---------------------------------------------------------------------------
+
+// 上面那张表管「一个错误码意味着什么」。这一节管另一件更容易写错的事：
+// **`ConnectNamedPipe` 阻塞在那里的时候，停止请求怎么进去。**
+//
+// 同步句柄上的 `ConnectNamedPipe` 会一直等到有客户端来，期间没有任何办法从外面
+// 叫它一声。所以真实现要改成覆盖（`FILE_FLAG_OVERLAPPED`）：`ConnectNamedPipe`
+// 挂起后 `WaitForMultipleObjects([停止事件, IO 事件])`，停止先亮就
+// `CancelIoEx` 把在途 IO 收掉。
+//
+// 这条路上有三个坑，本节的表就是为它们写的：
+
+/// `WaitForMultipleObjects` 句柄数组里的下标：0 = 停止事件，1 = IO 完成事件。
+pub const WAIT_OBJECT_0: u32 = 0;
+/// 等超时（用 `INFINITE` 时不该出现）。
+pub const WAIT_TIMEOUT: u32 = 258;
+/// 等待本身失败。
+pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+
+/// 等两个句柄时先亮的那个。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    /// 停止事件先亮。
+    Stop,
+    /// 连接事件先亮：`ConnectNamedPipe` 已收尾，结果要用 `GetOverlappedResult` 取。
+    Pipe,
+    /// 超时（只有用了有限毫秒数才会出现）。
+    Timeout,
+    /// 认不得的返回码（句柄数组变了、或等待本身失败）。
+    Invalid(u32),
+}
+
+/// 把 `WaitForMultipleObjects` 的返回码翻成"谁先亮"。
+///
+/// `WAIT_OBJECT_0 + n` 的 n 就是句柄下标，所以 1 = 管道。这里**不猜**：不认识的码
+/// 一律 `Invalid`，由门当场停手，而不是当成"再等等"转圈。
+pub fn wake_from_wait(code: u32) -> Wake {
+    match code {
+        WAIT_OBJECT_0 => Wake::Stop,
+        WAIT_TIMEOUT => Wake::Timeout,
+        WAIT_FAILED => Wake::Invalid(code),
+        1 => Wake::Pipe,
+        _ => Wake::Invalid(code),
+    }
+}
+
+/// 一次等连接走到哪了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateState {
+    /// 还没有管道可挂：先建。
+    Idle,
+    /// 管道已建好，该调 `ConnectNamedPipe` 了。
+    Armed,
+    /// `ConnectNamedPipe` 已挂成在途，等停止事件或 IO 完成。
+    Waiting,
+    /// 停止已到，正在取消在途 IO / 正在撤回已经连上的实例。
+    Draining,
+    /// 这一步结束了（连上过，或被停掉）。`reset` 之后才能再用。
+    Done,
+}
+
+/// 门给出的下一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateStep {
+    /// 调 `ConnectNamedPipe`。
+    Connect,
+    /// 去等 `[停止事件, IO 完成事件]`。
+    Wait,
+    /// 调 `GetOverlappedResult`，把结果交给 [`AcceptGate::on_complete`]。
+    Complete,
+    /// 调 `CancelIoEx(handle, &ov)`。
+    Cancel,
+    /// 连接其实已经建好了，但停止也到了：先 `DisconnectNamedPipe` 撤回来再收工。
+    Reclaim,
+    /// 交出去读（`Pipe::serve_connection`）。
+    Serve,
+    /// 收工：不要再建、不要再接。
+    StopNow,
+    /// 原样交给 `ServeLoop::after_accept_error(code)` 判定。
+    Failed(u32),
+}
+
+/// 等连接那一步的状态机。
+///
+/// 只管「`ConnectNamedPipe` 和停止请求撞在一起会怎样」，**不管重试与退避**：失败码
+/// 一律 `Failed(code)` 原样交回 `ServeLoop`，免得同一套策略在仓库里长两份（第四十
+/// 三批把这条写成了规矩）。
+///
+/// 用法只有一条：**先 `arm()`，再按返回的 `GateStep` 逐个动作执行，每执行完一个就
+/// 把结果喂回来**。状态用错（比如没 `arm` 就 `on_connect`）当场 panic——上一轮的教训
+/// 是「漏排一步」被默认分支吞成了静默不干活，这里宁可炸。
+///
+/// 三个坑（都写了测试）：
+///
+/// 1. **停止先到、连接随后也成**：`CancelIoEx` 之后 `GetOverlappedResult` 可能返回 0，
+///    意思是取消晚了一步、连接其实已经建好了。这时候不能报「已取消」就算完——实例
+///    停在已连接状态，下一次 `ConnectNamedPipe` 会直接给
+///    `ERROR_PIPE_CONNECTED`，于是走进一条**谁也没连进来**的假会话。所以先 `Reclaim`。
+/// 2. **停止时对端刚好走了**（232/109）：这不是失败，是这个实例已经干净了，直接收工，
+///    不要报 `Failed` 让上层记一笔无意义的失败。
+/// 3. **停止之后绝不再 `Serve`**：这条是硬不变量，有专门的不变量测试。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcceptGate {
+    state: GateState,
+    stopping: bool,
+}
+
+impl Default for AcceptGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AcceptGate {
+    /// 新的一道门：还没管道。
+    pub fn new() -> Self {
+        Self {
+            state: GateState::Idle,
+            stopping: false,
+        }
+    }
+
+    /// 当前状态。
+    pub fn state(&self) -> GateState {
+        self.state
+    }
+
+    /// 是否已经叫过停。
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    /// 管道建好了：该去接了。
+    ///
+    /// 只接受 `Idle`。想复用一道用过的门，先 `reset()`。
+    pub fn arm(&mut self) -> GateStep {
+        match self.state {
+            GateState::Idle => {
+                self.state = GateState::Armed;
+                GateStep::Connect
+            }
+            other => panic!("arm 只能在 Idle 调，当前是 {other:?}（用过的门要先 reset）"),
+        }
+    }
+
+    /// `ConnectNamedPipe` 同步返回了。
+    pub fn on_connect(&mut self, code: u32) -> GateStep {
+        match self.state {
+            GateState::Armed => {}
+            other => panic!("on_connect 只能在 Armed 调，当前是 {other:?}"),
+        }
+        let step = connect_step(code);
+        match (self.stopping, step) {
+            // 停止已到，但连接也真成了：撤回，别留一个假会话。
+            (true, ConnectStep::Connected) => {
+                self.state = GateState::Draining;
+                GateStep::Reclaim
+            }
+            // 停止已到，IO 还在途：取消它。
+            (true, ConnectStep::Waiting) => {
+                self.state = GateState::Draining;
+                GateStep::Cancel
+            }
+            // 没在停：正常路径。
+            (false, ConnectStep::Connected) => {
+                self.state = GateState::Done;
+                GateStep::Serve
+            }
+            (false, ConnectStep::Waiting) => {
+                self.state = GateState::Waiting;
+                GateStep::Wait
+            }
+            // 其余（含 ClientFled）一律原样上交。
+            (_, _) => {
+                self.state = GateState::Done;
+                GateStep::Failed(code)
+            }
+        }
+    }
+
+    /// 两个句柄里谁先亮了。
+    pub fn on_wake(&mut self, wake: Wake) -> GateStep {
+        match self.state {
+            GateState::Waiting => {}
+            other => panic!("on_wake 只能在 Waiting 调，当前是 {other:?}"),
+        }
+        match wake {
+            Wake::Stop => {
+                self.state = GateState::Draining;
+                GateStep::Cancel
+            }
+            // IO 先亮：结果还在覆盖结构里，必须先 GetOverlappedResult。
+            Wake::Pipe => GateStep::Complete,
+            // 有限超时轮询：没影响，接着等。
+            Wake::Timeout => GateStep::Wait,
+            Wake::Invalid(code) => {
+                self.state = GateState::Done;
+                GateStep::Failed(code)
+            }
+        }
+    }
+
+    /// `GetOverlappedResult` 回来了（或覆盖 IO 的错误码）。
+    ///
+    /// `Waiting` 里是"IO 自己完成了"，`Draining` 里是"取消之后的收尾"，两条分支
+    /// 对 0 / 995 的**含义完全不同**，所以分开写，不合并。
+    pub fn on_complete(&mut self, code: u32) -> GateStep {
+        match self.state {
+            GateState::Waiting => {
+                let step = connect_step(code);
+                match step {
+                    // 这里不可能是"正在停"：叫停会把状态挪到 Draining，
+                    // `on_complete` 就走下面那条分支了。
+                    ConnectStep::Connected => {
+                        self.state = GateState::Done;
+                        GateStep::Serve
+                    }
+                    _ => {
+                        self.state = GateState::Done;
+                        GateStep::Failed(code)
+                    }
+                }
+            }
+            GateState::Draining => match code {
+                // 坑 1：取消晚了一步，连接其实建好了 —— 撤回，别当"已取消"。
+                0 | ERROR_PIPE_CONNECTED => {
+                    self.state = GateState::Done;
+                    GateStep::Reclaim
+                }
+                // 取消成功 / 对端刚好走了：实例已经干净，收工。
+                ERROR_OPERATION_ABORTED | ERROR_NO_DATA | ERROR_BROKEN_PIPE => {
+                    self.state = GateState::Done;
+                    GateStep::StopNow
+                }
+                // 认不得的码：别猜连接状态，交上去记一笔。
+                _ => {
+                    self.state = GateState::Done;
+                    GateStep::Failed(code)
+                }
+            },
+            other => panic!("on_complete 只能在 Waiting / Draining 调，当前是 {other:?}"),
+        }
+    }
+
+    /// 叫停。
+    ///
+    /// 幂等：`Draining` 里再叫一次还是 `Cancel`（`CancelIoEx` 对手上没东西的句柄
+    /// 返回 995，无害）。
+    pub fn stop_requested(&mut self) -> GateStep {
+        self.stopping = true;
+        match self.state {
+            // 还没接：直接把句柄关掉就行，不用取消。
+            GateState::Idle | GateState::Armed => {
+                self.state = GateState::Done;
+                GateStep::StopNow
+            }
+            GateState::Waiting => {
+                self.state = GateState::Draining;
+                GateStep::Cancel
+            }
+            GateState::Draining => GateStep::Cancel,
+            GateState::Done => GateStep::StopNow,
+        }
+    }
+
+    /// 收摊复用：只能从 `Idle` / `Done` 回来。
+    pub fn reset(&mut self) {
+        match self.state {
+            GateState::Idle | GateState::Done => {
+                self.state = GateState::Idle;
+                self.stopping = false;
+            }
+            other => panic!("reset 只能在 Idle / Done 调，当前是 {other:?}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -873,6 +1152,228 @@ mod tests {
             StopReason::CreateFailed { code: 87 },
         ] {
             assert!(!reason.to_string().is_empty(), "{reason:?}");
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    // 可中断 accept：等连接那一步的门
+    // ----------------------------------------------------------------------
+
+    #[test]
+    fn wake_code_table() {
+        assert_eq!(wake_from_wait(WAIT_OBJECT_0), Wake::Stop);
+        assert_eq!(wake_from_wait(1), Wake::Pipe);
+        assert_eq!(wake_from_wait(WAIT_TIMEOUT), Wake::Timeout);
+        assert_eq!(wake_from_wait(WAIT_FAILED), Wake::Invalid(WAIT_FAILED));
+        // 3 个以上句柄 / 乱码：不许当成"再等等"转圈。
+        assert_eq!(wake_from_wait(5), Wake::Invalid(5));
+    }
+
+    #[test]
+    fn gate_arm_starts_at_connect() {
+        let mut g = AcceptGate::new();
+        assert_eq!(g.state(), GateState::Idle);
+        assert!(!g.stopping());
+        assert_eq!(g.arm(), GateStep::Connect);
+        assert_eq!(g.state(), GateState::Armed);
+    }
+
+    #[test]
+    #[should_panic(expected = "arm 只能在 Idle")]
+    fn gate_arm_twice_panics() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.arm();
+    }
+
+    #[test]
+    #[should_panic(expected = "on_connect 只能在 Armed")]
+    fn gate_connect_before_arm_panics() {
+        let mut g = AcceptGate::new();
+        g.on_connect(0);
+    }
+
+    #[test]
+    fn gate_sync_connected_serves() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        assert_eq!(g.on_connect(0), GateStep::Serve);
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_client_beat_us_to_it_serves() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        // 535：客户端在 ConnectNamedPipe 之前就连上了 —— 成功，不是错误。
+        assert_eq!(g.on_connect(ERROR_PIPE_CONNECTED), GateStep::Serve);
+    }
+
+    #[test]
+    fn gate_pending_then_complete_serves() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        assert_eq!(g.on_connect(ERROR_IO_PENDING), GateStep::Wait);
+        assert_eq!(g.state(), GateState::Waiting);
+        assert_eq!(g.on_wake(Wake::Pipe), GateStep::Complete);
+        assert_eq!(g.on_complete(0), GateStep::Serve);
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_timeout_keeps_waiting() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        // 用 INFINITE 时不该出现；真用了有限毫秒数，就接着等，不算错。
+        assert_eq!(g.on_wake(Wake::Timeout), GateStep::Wait);
+        assert_eq!(g.state(), GateState::Waiting);
+    }
+
+    #[test]
+    fn gate_stop_before_connect_needs_no_cancel() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        assert_eq!(g.stop_requested(), GateStep::StopNow);
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_stop_while_pending_cancels() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        assert_eq!(g.stop_requested(), GateStep::Cancel);
+        assert_eq!(g.state(), GateState::Draining);
+        // 幂等：再叫一次还是取消，不会把状态弄乱。
+        assert_eq!(g.stop_requested(), GateStep::Cancel);
+    }
+
+    #[test]
+    fn gate_stop_via_wake_cancels() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        assert_eq!(g.on_wake(Wake::Stop), GateStep::Cancel);
+        assert_eq!(g.state(), GateState::Draining);
+    }
+
+    #[test]
+    fn gate_cancel_lost_race_reclaims_instead_of_serving() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        g.stop_requested();
+        // 坑 1：取消晚了一步，连接其实建好了。既不能 Serve，也不能当"已取消"收工。
+        assert_eq!(g.on_complete(0), GateStep::Reclaim);
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_cancel_lost_race_with_connected_code_reclaims() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        g.on_wake(Wake::Stop);
+        assert_eq!(g.on_complete(ERROR_PIPE_CONNECTED), GateStep::Reclaim);
+    }
+
+    #[test]
+    fn gate_cancel_wins_stops() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        g.stop_requested();
+        assert_eq!(g.on_complete(ERROR_OPERATION_ABORTED), GateStep::StopNow);
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_cancel_after_client_fled_is_stop_not_failure() {
+        // 坑 2：停止和对端走掉撞一起，这不是失败。
+        for code in [ERROR_NO_DATA, ERROR_BROKEN_PIPE] {
+            let mut g = AcceptGate::new();
+            g.arm();
+            g.on_connect(ERROR_IO_PENDING);
+            g.stop_requested();
+            assert_eq!(g.on_complete(code), GateStep::StopNow, "code={code}");
+        }
+    }
+
+    #[test]
+    fn gate_unknown_connect_error_passes_code_through() {
+        // 门不二次分类：5（ACCESS_DENIED）该由 ServeLoop 判成 Permission。
+        let mut g = AcceptGate::new();
+        g.arm();
+        assert_eq!(g.on_connect(5), GateStep::Failed(5));
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_unknown_wake_stops_instead_of_spinning() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(ERROR_IO_PENDING);
+        assert_eq!(g.on_wake(Wake::Invalid(7)), GateStep::Failed(7));
+        assert_eq!(g.state(), GateState::Done);
+    }
+
+    #[test]
+    fn gate_reset_allows_reuse() {
+        let mut g = AcceptGate::new();
+        g.arm();
+        g.on_connect(0);
+        g.reset();
+        assert_eq!(g.state(), GateState::Idle);
+        assert!(!g.stopping());
+        assert_eq!(g.arm(), GateStep::Connect);
+    }
+
+    #[test]
+    fn gate_never_serves_after_stop() {
+        // 硬不变量：任何时刻叫过停，之后一律不许 Serve。
+        // 三个叫停点：还没接（Armed）、在途（Waiting）、在途且刚等到停止事件。
+        for stop_at in 0..3 {
+            let mut g = AcceptGate::new();
+            g.arm();
+            if stop_at >= 1 {
+                assert_eq!(g.on_connect(ERROR_IO_PENDING), GateStep::Wait);
+            }
+            if stop_at == 2 {
+                assert_eq!(g.on_wake(Wake::Stop), GateStep::Cancel);
+            }
+            assert!(
+                !matches!(g.stop_requested(), GateStep::Serve),
+                "stop_at={stop_at}"
+            );
+
+            // 停止之后，按当前状态把合法的后续动作全试一遍。
+            match g.state() {
+                GateState::Draining | GateState::Waiting => {
+                    for code in [
+                        0,
+                        ERROR_PIPE_CONNECTED,
+                        ERROR_OPERATION_ABORTED,
+                        ERROR_NO_DATA,
+                    ] {
+                        let mut h = g;
+                        assert!(
+                            !matches!(h.on_complete(code), GateStep::Serve),
+                            "stop_at={stop_at} code={code} 叫停之后仍给 Serve"
+                        );
+                    }
+                    assert!(!matches!(g.stop_requested(), GateStep::Serve));
+                }
+                GateState::Done => {
+                    // 只能是收工，不能再往回走。
+                    assert_eq!(g.stop_requested(), GateStep::StopNow);
+                    // 想复用必须先 reset；reset 之后才允许重新 arm。
+                    let mut h = g;
+                    h.reset();
+                    assert_eq!(h.state(), GateState::Idle);
+                }
+                other => panic!("叫停之后不该停在 {other:?}"),
+            }
         }
     }
 }
