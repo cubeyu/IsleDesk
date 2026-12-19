@@ -1,7 +1,8 @@
 //! `isled-bar` —— 顶栏独立表面进程。
 //!
 //! 用法：直接跑（无参数）。它自己建 `IsleDeskBarSurface` 窗口并跑消息泵。
-//! `--help` 打印几何与令牌后退出（参数全部来自 `isle_core::tokens`，别在这里另写一套）。
+//! `--help` 打印几何、令牌与挂件位次后退出（参数全部来自 `isle_core::tokens` 与
+//! `isle_core::bar_widgets`，别在这里另写一套）。
 
 #[cfg(windows)]
 fn main() {
@@ -31,25 +32,74 @@ fn main() {
             g.refresh_rect().x,
             g.exit_rect().x
         );
-        // 右段挂件：三枚读数填进「刷新左侧」的挂件带。运行期宽度走 GDI 真度量；
-        // 这里只为打印带宽容，用默认估算无害 —— `band` 只由段宽与两枚按钮决定，与文本无关。
+        // 右段挂件：位次与优先级只有一张真值表（`isle_core::bar_widgets::SYSTEM_ROWS`），
+        // 这里照它打印，不自带「三枚」的旧清单。宽度用「全部读不到（全 `—`）」这个真实可能的
+        // 状态算：读数更长就更宽；文本宽这里走纯文本估算器（`layout` = `Estimate`），
+        // 运行期是 GDI 真度量，两边的像素数会有出入。
         use isle_core::bar_widgets::{
-            system_widgets, SystemTexts, WidgetRules, ID_POWER, ID_VOLUME, ID_WIFI,
+            layout as widgets_layout, system_widgets_ext, BarWidgets, SystemTexts, WidgetRules,
+            DASH, SYSTEM_ROWS,
         };
+        use isle_core::sysctl::{Bluetooth, Brightness};
         let rules = WidgetRules::bar();
-        let t = SystemTexts::default();
-        let ws = system_widgets(&t);
+        // 常态：蓝牙这一路没提供（无硬件 / 未接），亮度与监控「读不到」但照样占位
+        let all_dash = SystemTexts {
+            power: DASH.to_string(),
+            volume: DASH.to_string(),
+            wifi: DASH.to_string(),
+            ..SystemTexts::default()
+        }
+        .with_brightness(Brightness::new(None))
+        .with_monitor(None, None);
+        // 蓝牙有硬件时多占一格（`Off` 这条取数路径还没接，见 docs/进度.md）
+        let with_bt = all_dash.clone().with_bluetooth(Bluetooth::Off);
         let seg = isle_core::layout::Rect::new(g.right_x, 0, g.right_w, g.height);
-        let plan = isle_core::bar_widgets::layout(seg, 144, &ws, rules);
-        let ids: Vec<&str> = ws.iter().map(|w| w.id).collect();
+        let ws_normal = system_widgets_ext(&all_dash);
+        let ws_bt = system_widgets_ext(&with_bt);
+        let plan_normal = widgets_layout(seg, g.dpi, &ws_normal, rules);
+        let plan_bt = widgets_layout(seg, g.dpi, &ws_bt, rules);
+        let used = |p: &BarWidgets<'_>| {
+            p.placed
+                .last()
+                .zip(p.band)
+                .map_or(0, |(l, b)| b.right() - l.rect.x)
+        };
         println!(
-            "  挂件：{} 枚 {:?}（带宽 {} px = 刷新左侧那一段；id 常量 {ID_POWER}/{ID_VOLUME}/{ID_WIFI}）",
-            ws.len(),
-            ids,
-            plan.band.map_or(0, |b| b.w)
+            "  挂件位次（{} 枚，从右往左；优先级高的最后才被丢）：",
+            SYSTEM_ROWS.len()
+        );
+        for (i, placed) in plan_normal.placed.iter().enumerate() {
+            let priority = SYSTEM_ROWS
+                .iter()
+                .find(|(id, _)| *id == placed.id)
+                .map_or(0, |(_, p)| *p);
+            println!(
+                "    {}. {}（优先级 {}）宽 {} px",
+                i + 1,
+                placed.id,
+                priority,
+                placed.rect.w
+            );
+        }
+        let band_w = plan_normal.band.map_or(0, |b| b.w);
+        println!(
+            "  挂件带：段宽 {} px − 固定开销（内边距 / 两枚按钮 / 间距）{} px = {} px",
+            g.right_w,
+            g.right_w - band_w,
+            band_w
         );
         println!(
-            "  读数口径：电量 / 音量 / Wi-Fi 都走 isle_core::status（读不到就是 `—`）；文本宽由 GDI 真度量给，拿不到 DC 时不排字（不退回估算）"
+            "  全 `{}` 时的占宽 @dpi{}（估算器，非 GDI 真度量）：常态 {} 枚 = {} px；蓝牙有硬件时 {} 枚 = {} px（读数更长就更宽，塞不下按优先级从前往后丢）",
+            DASH,
+            g.dpi,
+            plan_normal.placed.len(),
+            used(&plan_normal),
+            plan_bt.placed.len(),
+            used(&plan_bt)
+        );
+        println!(
+            "  读数口径：电量 / 音量 / Wi-Fi 走 isle_core::status；屏亮度 / CPU / 内存走 isle_win32::sysctl（CPU 要两个样本才算得出）；蓝牙由 RadioProbe 定四态 —— 没硬件（`Absent`）不画，有硬件才占位，`Off` 这条取数路径还没接。读不到一律 `{}`；文本宽由 GDI 真度量给，拿不到 DC 时不排字（不退回估算）",
+            DASH
         );
         return;
     }
