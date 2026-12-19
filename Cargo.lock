@@ -57,6 +57,7 @@ name = "isle-core"
 version = "0.0.6"
 dependencies = [
  "isle-appearance",
+ "isle-ipc",
  "serde",
  "thiserror",
  "time",

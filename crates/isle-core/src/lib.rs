@@ -13,6 +13,7 @@ pub mod dock;
 pub mod glass;
 pub mod hotkey;
 pub mod input;
+pub mod ipc_host;
 pub mod island;
 pub mod island_content;
 pub mod island_hover;

@@ -26,6 +26,7 @@ repository = "https://github.com/cubeyu/IsleDesk"
 [workspace.dependencies]
 isle-appearance = { path = "crates/isle-appearance" }
 isle-core = { path = "crates/isle-core" }
+isle-ipc = { path = "crates/isle-ipc" }
 isle-bar = { path = "crates/isle-bar" }
 isle-dock = { path = "crates/isle-dock" }
 isle-island = { path = "crates/isle-island" }

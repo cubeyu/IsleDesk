@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 isle-appearance = { workspace = true }
+isle-ipc = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
