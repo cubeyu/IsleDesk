@@ -25,10 +25,8 @@ repository.workspace = true
 name = "isled-kernel"
 path = "src/main.rs"
 
-[dependencies]
-isle-core = { workspace = true }
-
 [target.'cfg(windows)'.dependencies]
+isle-core = { workspace = true }
 isle-win32 = { workspace = true }
 isle-bar = { workspace = true }
 isle-dock = { workspace = true }

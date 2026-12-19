@@ -17,10 +17,8 @@ repository.workspace = true
 name = "isled-dock"
 path = "src/main.rs"
 
-[dependencies]
-isle-core = { workspace = true }
-
 [target.'cfg(windows)'.dependencies]
+isle-core = { workspace = true }
 isle-win32 = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
