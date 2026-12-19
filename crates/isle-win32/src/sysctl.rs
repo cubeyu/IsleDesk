@@ -17,7 +17,7 @@
 //! 越界怎么判、探针怎么落四态一律在 `isle-core::sysctl`（Linux 上可单测）。**本文件在云主机上
 //! 只做到 `cargo check --target x86_64-pc-windows-msvc` 过类型检查，行为未验。**
 
-use isle_core::sysctl::{Bluetooth, Brightness, CpuTimes, RadioProbe};
+use isle_core::sysctl::{Bluetooth, Brightness, CpuTimes, RadioProbe, TableState};
 use windows_sys::Win32::Devices::Bluetooth::{
     BluetoothFindDeviceClose, BluetoothFindFirstDevice, BluetoothFindFirstRadio,
     BluetoothFindNextDevice, BluetoothFindRadioClose, BLUETOOTH_DEVICE_INFO,
@@ -75,11 +75,125 @@ pub fn read_memory() -> Option<(u64, u64)> {
 ///
 /// 换算：`percent = round((cur − min) / (max − min) × 100)`，`max == min`（除零）与越界都按读不到处理。
 /// 具体档位（五档）与文本在 `isle_core::sysctl::Brightness`，这里只给百分比。
+/// **一次性**路径：每次调用都重新枚举物理显示器（枚举完立刻归还句柄）。
+///
+/// 一秒一拍长期轮询的调用方（顶栏）**不要**用它 —— 请持有一个 [`BrightnessReader`]，
+/// 那条路只在表脏时枚举一次，干净时每拍只发一个 `GetMonitorBrightness`。
+/// 本函数留着是给「只读一次」的场景与既有调用点，行为与改动前逐字一致。
 pub fn read_brightness() -> Brightness {
-    match brightness_percent() {
-        Some(p) => Brightness::new(Some(p)),
-        None => Brightness::new(None),
+    BrightnessReader::new().read()
+}
+
+/// 物理显示器的**防御性上限**：一个 `HMONITOR` 背后挂 4 块以上物理显示器在桌面上不现实，
+/// 到 4 就只取前 4 块（多出来的不接受、也不用归还 —— 它们没被写进表）。
+const MAX_PHYSICAL: u32 = 4;
+
+/// 主屏亮度的缓存读取器：**句柄表枚举一次，之后每拍只发一个 `GetMonitorBrightness`**。
+///
+/// 为什么要有它（这是本类的全部理由，别的都没动）：`GetPhysicalMonitorsFromHMONITOR` +
+/// `DestroyPhysicalMonitor` 是 DXVA2 的枚举路径，改动前**每调一次 `read_brightness` 就
+/// 走一遍**。顶栏 `TIMER_WIDGETS` 一秒一拍、跑在自己的窗口消息线程上（调用链见
+/// `docs/进度.md` 第二十六批），枚举开销直接压在消息泵上。缓存后：
+///
+/// | | 改动前（1 块物理显示器） | 改动后（稳态） |
+/// |---|---|---|
+/// | 每秒 `MonitorFromPoint` | 1 | 0 |
+/// | 每秒 `GetNumberOfPhysicalMonitorsFromHMONITOR` | 1 | 0 |
+/// | 每秒 `GetPhysicalMonitorsFromHMONITOR` | 1 | 0 |
+/// | 每秒 `GetMonitorBrightness` | 1 | 1 |
+/// | 每秒 `DestroyPhysicalMonitor` | 1 | 0 |
+/// | **合计每秒调用** | **5** | **1** |
+///
+/// 表在 `WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE` 时由调用方 [`invalidate`](Self::invalidate)，
+/// 换屏 / 改分辨率后下一拍自动重枚举；`Drop` 里把剩下的句柄一次还完，不泄漏。
+///
+/// **不改线程模型**：取数仍在调用方的线程上（顶栏是它自己的窗口消息线程），本类型不建线程。
+pub struct BrightnessReader {
+    state: TableState,
+    table: Vec<PhysicalMonitor>,
+}
+
+impl BrightnessReader {
+    /// 空表、未加载。第一次 [`read`](Self::read) 时才枚举。
+    pub fn new() -> Self {
+        Self {
+            state: TableState::new(),
+            table: Vec::new(),
+        }
     }
+
+    /// 让下一拍重新枚举，并**立刻**归还现有句柄（`WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE` 时调）。
+    pub fn invalidate(&mut self) {
+        destroy_all(&mut self.table);
+        self.state = self.state.invalidate();
+    }
+
+    /// 表里句柄数（日志 / 诊断用；失效后是失效前的数字）。
+    pub fn handles(&self) -> usize {
+        self.state.handles()
+    }
+
+    /// 读主屏亮度百分比。**只有表脏时才枚举。**
+    ///
+    /// `GetMonitorBrightness` 失败**不会**让表失效：台式外接屏常不支持 DDC/CI，每次都失败；
+    /// 若失败就重枚举，等于把「每秒 1 次」变回「每秒 5 次」，比不加缓存还差。拓扑变化的
+    /// 唯一信号是 `WM_DISPLAYCHANGE`，由调用方转成 [`invalidate`](Self::invalidate)。
+    pub fn read(&mut self) -> Brightness {
+        if self.state.dirty() {
+            self.reload();
+        }
+        match self.table.first() {
+            Some(m) => Brightness::new(brightness_of(m)),
+            None => Brightness::new(None),
+        }
+    }
+
+    /// 枚举一轮，把结果落进表。失败 = 空表 + `Stale`（下一拍再试，频率与无缓存时同级）。
+    fn reload(&mut self) {
+        destroy_all(&mut self.table);
+        // 主显示器（左上角那个点落在哪块屏上，就是哪块屏）
+        let point = POINT { x: 0, y: 0 };
+        let monitor: HMONITOR = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) };
+        if monitor.is_null() {
+            self.state = self.state.loaded(0);
+            return;
+        }
+        let mut count: u32 = 0;
+        if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count) } == 0
+            || count == 0
+        {
+            self.state = self.state.loaded(0);
+            return;
+        }
+        let want = count.min(MAX_PHYSICAL) as usize;
+        let mut buf: Vec<PhysicalMonitor> = vec![PhysicalMonitor::EMPTY; want];
+        if unsafe { GetPhysicalMonitorsFromHMONITOR(monitor, want as u32, buf.as_mut_ptr()) } == 0 {
+            self.state = self.state.loaded(0);
+            return;
+        }
+        self.table = buf;
+        self.state = self.state.loaded(self.table.len());
+    }
+}
+
+impl Default for BrightnessReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for BrightnessReader {
+    fn drop(&mut self) {
+        destroy_all(&mut self.table);
+    }
+}
+
+/// 归还整张句柄表（`PHYSICAL_MONITOR` 柄是系统资源，不归还就是泄漏）。
+fn destroy_all(table: &mut Vec<PhysicalMonitor>) {
+    for item in table.iter() {
+        unsafe { DestroyPhysicalMonitor(item.handle) };
+    }
+    table.clear();
 }
 
 /// 上层在 [`read_cpu_times`] / [`read_memory`] / [`read_brightness`] / [`read_bluetooth`]
@@ -95,33 +209,6 @@ pub fn last_error() -> u32 {
 /// `FILETIME` → `u64`（100 ns 计数）。两个 `u32` 拼回去，**不做任何单位换算**。
 fn filetime_to_u64(t: FILETIME) -> u64 {
     (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
-}
-
-/// DDC/CI 取主显示器亮度百分比。任何一步失败都 `None`。
-fn brightness_percent() -> Option<u8> {
-    // 主显示器（左上角那个点落在哪块屏上，就是哪块屏）
-    let point = POINT { x: 0, y: 0 };
-    let monitor: HMONITOR = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) };
-    if monitor.is_null() {
-        return None;
-    }
-    // 只取第一块物理显示器；最多 4 块是为了给多口显卡留余量，多出来的手柄照样销毁
-    const MAX: usize = 4;
-    let mut count: u32 = 0;
-    if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count) } == 0 || count == 0 {
-        return None;
-    }
-    let want = count.min(MAX as u32);
-    let mut list: [PhysicalMonitor; MAX] = [PhysicalMonitor::EMPTY; MAX];
-    if unsafe { GetPhysicalMonitorsFromHMONITOR(monitor, want, list.as_mut_ptr()) } == 0 {
-        return None;
-    }
-    let percent = brightness_of(&list[0]);
-    // 拿到几个就销毁几个（这个手柄是系统分配的资源，不销毁就泄漏）
-    for item in list.iter().take(want as usize) {
-        unsafe { DestroyPhysicalMonitor(item.handle) };
-    }
-    percent
 }
 
 /// 单块物理显示器的亮度百分比；`GetMonitorBrightness` 失败 / `max == min` / 越界 → `None`。
@@ -151,6 +238,10 @@ fn brightness_of(monitor: &PhysicalMonitor) -> Option<u8> {
 // **不引第三方 crate。**
 
 /// `PHYSICAL_MONITOR`（`LowLevelMonitorConfigurationAPI.h`）：一个手柄 + 128 个 `u16` 的描述串。
+///
+/// `Copy` 只为「先填一张 `EMPTY` 表再交给 `GetPhysicalMonitorsFromHMONITOR` 写」这件事；
+/// 句柄的**所有权**仍按「一次建、一次 `DestroyPhysicalMonitor`」记（见 [`destroy_all`]）。
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct PhysicalMonitor {
     handle: isize,

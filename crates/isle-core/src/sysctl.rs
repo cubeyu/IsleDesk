@@ -380,6 +380,77 @@ pub fn rate_text(bytes_per_sec: u64) -> String {
     }
 }
 
+/// 物理显示器句柄表的缓存状态（**纯逻辑，不含句柄**）。
+///
+/// 顶栏一秒一拍读亮度，而 `GetPhysicalMonitorsFromHMONITOR` + `DestroyPhysicalMonitor`
+/// 这一对是 DXVA2 的**枚举**路径：每次都要重新问系统「这块屏背后有几块物理显示器」、
+/// 再把句柄逐个归还。取数层因此把句柄表缓存起来 —— 只有状态为脏时才重枚举，
+/// 干净时每拍只发一个 `GetMonitorBrightness`。
+///
+/// 状态转移放在 `isle-core` 而不是取数层，是因为**取数层整体 `#![cfg(windows)]`**：
+/// 放那边在 Linux 上一条测试都编不出来。句柄表本身在
+/// `isle_win32::sysctl::BrightnessReader` 里。
+///
+/// 三态而不是一个 `bool dirty`：`Stale { handles }` 记住失效前的句柄数，日志里才能写出
+/// 「从 3 块变 1 块」这种事实，而不是只有一句「重新枚举了」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableState {
+    /// 还没枚举过
+    Unloaded,
+    /// 表可用，`handles` 是表里句柄数（**至少 1**，见 [`TableState::loaded`]）
+    Loaded { handles: usize },
+    /// 需要重枚举；`handles` 是失效前表里的句柄数
+    Stale { handles: usize },
+}
+
+impl TableState {
+    /// 初始态：未加载。
+    pub fn new() -> Self {
+        Self::Unloaded
+    }
+
+    /// 下一拍要不要重新枚举。
+    pub fn dirty(&self) -> bool {
+        !matches!(self, Self::Loaded { .. })
+    }
+
+    /// 枚举结束后的状态。
+    ///
+    /// **`handles == 0` 不算新鲜**：一块物理显示器都没拿到，说明这一轮枚举没有结果；
+    /// 落 `Loaded { handles: 0 }` 会让状态永远干净、之后再也不重枚举，顶栏就永久停在
+    /// 那个 `None` 上。落 `Stale { handles: 0 }` 才对 —— 下一拍再试（与没有缓存时的
+    /// 频率同级，不会因为加了缓存反而更差）。
+    pub fn loaded(self, handles: usize) -> Self {
+        if handles == 0 {
+            Self::Stale { handles: 0 }
+        } else {
+            Self::Loaded { handles }
+        }
+    }
+
+    /// 失效（`WM_DISPLAYCHANGE` / 句柄已归还）。未加载时失效仍是未加载 —— 没有表可脏。
+    pub fn invalidate(self) -> Self {
+        match self {
+            Self::Unloaded => Self::Unloaded,
+            Self::Loaded { handles } | Self::Stale { handles } => Self::Stale { handles },
+        }
+    }
+
+    /// 表里句柄数（未加载为 0）。只给日志用。
+    pub fn handles(&self) -> usize {
+        match self {
+            Self::Unloaded => 0,
+            Self::Loaded { handles } | Self::Stale { handles } => *handles,
+        }
+    }
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,5 +751,56 @@ mod tests {
         // 基线已被这一拍替换：从 500 起算 busy == 0 ⇒ Some(0.0)
         let pct = s.tick(1000, cpu(600, 300, 300));
         assert!(close(pct, 0.0), "实得 {pct:?}");
+    }
+    #[test]
+    fn 句柄表新状态是未加载且脏() {
+        let st = TableState::new();
+        assert_eq!(st, TableState::Unloaded);
+        assert!(st.dirty());
+        assert_eq!(st.handles(), 0);
+        assert_eq!(TableState::default(), TableState::Unloaded);
+    }
+
+    #[test]
+    fn 装载之后不脏且句柄数对得上() {
+        let st = TableState::new().loaded(1);
+        assert_eq!(st, TableState::Loaded { handles: 1 });
+        assert!(!st.dirty());
+        assert_eq!(st.handles(), 1);
+    }
+
+    #[test]
+    fn 装载零个句柄不算新鲜() {
+        // 枚举没结果：必须留在脏态，否则下一拍不会再试，屏上永久 `—`
+        let st = TableState::new().loaded(0);
+        assert_eq!(st, TableState::Stale { handles: 0 });
+        assert!(st.dirty());
+    }
+
+    #[test]
+    fn 失效后变脏且记住失效前的句柄数() {
+        let st = TableState::new().loaded(3).invalidate();
+        assert_eq!(st, TableState::Stale { handles: 3 });
+        assert!(st.dirty());
+        assert_eq!(st.handles(), 3);
+    }
+
+    #[test]
+    fn 连续失效是幂等的() {
+        let once = TableState::new().loaded(2).invalidate();
+        assert_eq!(once.invalidate(), once);
+        assert!(once.invalidate().dirty());
+    }
+
+    #[test]
+    fn 未加载时失效仍是未加载() {
+        assert_eq!(TableState::Unloaded.invalidate(), TableState::Unloaded);
+    }
+
+    #[test]
+    fn 重新装载回到干净态() {
+        let st = TableState::new().loaded(4).invalidate().loaded(1);
+        assert_eq!(st, TableState::Loaded { handles: 1 });
+        assert!(!st.dirty());
     }
 }
