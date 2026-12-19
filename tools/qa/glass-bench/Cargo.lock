@@ -41,11 +41,11 @@ dependencies = [
 
 [[package]]
 name = "isle-appearance"
-version = "0.0.3"
+version = "0.0.6"
 
 [[package]]
 name = "isle-core"
-version = "0.0.3"
+version = "0.0.6"
 dependencies = [
  "isle-appearance",
  "serde",
@@ -56,11 +56,12 @@ dependencies = [
 
 [[package]]
 name = "isle-win32"
-version = "0.0.3"
+version = "0.0.6"
 dependencies = [
  "isle-appearance",
  "isle-core",
  "windows",
+ "windows-future",
  "windows-sys",
 ]
 

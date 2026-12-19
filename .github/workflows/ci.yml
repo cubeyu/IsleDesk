@@ -54,6 +54,15 @@ jobs:
       - name: Check design tokens are in sync
         run: python3 tools/gen_tokens.py --check
 
+      # 台账门禁：`docs/进度.md` 的三处 PR 计数、两张表编号唯一性、版本三处、
+      # CHANGELOG 首版必须互相自洽。同一件事实被写了两遍就必然有一遍会烂，
+      # 2026-12-19 那次「表头 39 / 表内 37 行 / 实际 48」就是靠人眼漏掉的。
+      # 负控必须一起跑：断言不红的门禁等于没写。
+      - name: Ledger and version consistency
+        run: |
+          python3 tools/qa/ledger_check.py
+          bash tools/qa/ledger_check_negctl.sh
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
