@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  IsleDesk v0.0.4 绿色版打包脚本：把 release 产物组装成可直接解压运行的 zip。
+  IsleDesk 绿色版打包脚本：把 release 产物组装成可直接解压运行的 zip。
 
 .DESCRIPTION
   流程（每步打印耗时，可重复执行，先清输出目录）：
@@ -13,7 +13,7 @@
   全部文本文件以 UTF-8 无 BOM 写出。
 
 .PARAMETER Version
-  发布版本号，默认 0.0.4。用于 zip 文件名与 README.txt 标注。
+  发布版本号，默认 0.0.6（与 Cargo.toml 的 [workspace.package] version 对齐）。用于 zip 文件名与 README.txt 标注。
 
 .PARAMETER ExePath
   编译产物 isled.exe 路径，默认 target/release/isled.exe。
@@ -25,12 +25,12 @@
   仓库根目录（查找 LICENSE / THIRD-PARTY.md），默认脚本上级目录。
 
 .EXAMPLE
-  pwsh tools/package.ps1 -Version 0.0.4 -ExePath target/release/isled.exe
+  pwsh tools/package.ps1 -Version 0.0.6 -ExePath target/release/isled.exe
 #>
 
 [CmdletBinding()]
 param(
-    [string]$Version = '0.0.4',
+    [string]$Version = '0.0.6',
     [string]$ExePath = 'target/release/isled.exe',
     [string]$OutDir = 'dist',
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)

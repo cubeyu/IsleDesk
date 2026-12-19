@@ -41,11 +41,11 @@ dependencies = [
 
 [[package]]
 name = "isle-appearance"
-version = "0.0.4"
+version = "0.0.6"
 
 [[package]]
 name = "isle-bar"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-core",
  "isle-win32",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "isle-core"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-appearance",
  "serde",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "isle-dock"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-core",
  "isle-win32",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "isle-island"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-core",
  "isle-win32",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "isle-kernel"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-bar",
  "isle-core",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "isle-selftest"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-appearance",
  "isle-core",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "isle-stage"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-core",
  "isle-win32",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "isle-win32"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-appearance",
  "isle-core",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "isled"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-appearance",
  "isle-core",
@@ -348,7 +348,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "verify-rig"
-version = "0.0.4"
+version = "0.0.6"
 dependencies = [
  "isle-core",
  "isle-win32",

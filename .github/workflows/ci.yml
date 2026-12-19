@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION: 0.0.4
+  VERSION: 0.0.6
 
 jobs:
   linux-tests:
@@ -303,61 +303,41 @@ jobs:
           draft: false
           prerelease: true
           body: |
-            ## IsleDesk v${{ env.VERSION }} (pre-release)
+            ## IsleDesk ${{ env.VERSION }}（预发布 / pre-release）
 
-            Download `isled-v${{ env.VERSION }}-win64.zip`, unzip it, run `isled.exe`.
+            下载 `isled-${{ env.VERSION }}-win64.zip` → 解压 → 双击 `isled.exe`。免安装、不写注册表、不接管任务栏。
+            版本记录见仓库根 `CHANGELOG.md`。
 
-            **What this build does**
+            **这一版是什么**
 
-            - **Repeatable portable packaging**: `tools/package.ps1` produces a green portable zip with README,
-              LICENSE, THIRD-PARTY.md, autostart / uninstall scripts and `SHA256SUMS.txt`; checksums cover every
-              payload file and the archive itself.
-            - **CI prerelease pipeline**: the release job packages on a Windows runner and uploads the versioned
-              zip and checksums as Release assets.
-            - **Performance baseline and retest procedure** are documented in `RUNBOOK.md` §10: idle CPU, working
-              set, handles / threads, steady-hover CPU delta, frame budget, build time and binary size.
+            四个表面（Dock、灵动岛、顶栏、台前调度）各自是独立的 `WS_POPUP` 分层窗口，各自带一块 DComp 玻璃，
+            各自能被鼠标点到、有命中测试；真图标从系统取（与系统图标像素相关性 r ≥ 0.97）；顶栏挂 CPU / 内存 /
+            电量 / 音量 / 亮度 / 蓝牙六枚读数（蓝牙态有意留空位）；`crates/isle-kernel` 一个进程承载全部表面。
 
-            **Not in this build**
+            **这一版验证过什么**
 
-            - No changes to `bins/` or `crates/` business code; no new Rust features.
-            - No tag or formal release is cut here; this pre-release is published by the maintainer.
+            - Linux：`cargo test --workspace` 370 条全绿；`fmt --check`、`clippy -D warnings`（host + gnu 双目标）全绿。
+            - Windows：GitHub Actions 在 `windows-latest` 上编译，并**实跑**自检（建窗、玻璃亮度差、Dock 悬停、
+              岛展开、右键菜单、真窗口缩略图），随后跑启动 / 存活 / 退出 / 无残留的烟雾测试。
 
-            **Known issues**
+            **这一版没验证什么（请勿当成已完成）**
 
-            - Steady-hover 5 s CPU delta measured 234–438 ms on a loaded machine, above the 50 ms target; needs a
-              quiet-machine retest to separate scheduler contention from residual repaint.
-            - Local vblank is a degraded tick; per-frame wall time cannot be measured externally without
-              instrumenting `bins/`.
-            - Unsigned binary: SmartScreen may warn on first launch; choose "More info → Run anyway".
-            - Tray menu is Chinese-only; the config schema may still change before v1.0.
-
-            ---
-
-            ## IsleDesk v${{ env.VERSION }}（预发布）
-
-            下载 `isled-v${{ env.VERSION }}-win64.zip` → 解压 → 双击 `isled.exe`。
-
-            **本版做了什么**
-
-            - **可重复的绿色版打包**：`tools/package.ps1` 产出免安装 zip，内含 README、LICENSE、THIRD-PARTY.md、
-              自启 / 卸载脚本与 `SHA256SUMS.txt`；校验和覆盖全部 payload 文件与归档自身。
-            - **CI 预发布流水线**：release job 在 Windows runner 上打包，并把带版本号的 zip 与校验和文件
-              作为 Release 资产上传。
-            - **性能基线与复测口径**写入 `RUNBOOK.md` §10：空闲 CPU、工作集、句柄 / 线程、悬停稳态 CPU 增量、
-              帧预算、构建用时与 exe 体积。
-
-            **本版没有**
-
-            - 未改动 `bins/`、`crates/` 业务代码；未新增 Rust 功能。
-            - 本提交不打 tag、不正式发版；预发布由维护者统一出 v0.0.4。
+            - 没有在任何真实桌面上评估过观感：没有做整屏 A/B，没有测浅玻璃上白字的对比度，七枚挂件的密度也没人看过。
+            - 读数正确性未核对：CPU / 内存 / 亮度 / 蓝牙没有一次人工比对过系统值；亮度取数缓存能不能真的稳住帧，未测。
+            - 验收台 `verify-rig` 目前只是纯函数 + 单测，没在 Windows 上对着真窗口跑过。
+            - 没有挂过 ≥6 h 浸泡测试；换分辨率 / 换 DPI 的实机复测也没做。
 
             **已知问题**
 
-            - 悬停稳态 5 s CPU 增量在本机高负载下测得 234–438 ms，未达 ≤50 ms 建议阈值；需在空载机器复测，
-              区分后台调度抢占与残留 repaint。
-            - 本机 vblank 为降级节拍；不改代码前提下帧级 wall-clock 耗时外部不可测。
-            - 程序未签名：首次运行 SmartScreen 可能提示拦截，选「更多信息 → 仍要运行」。
+            - 程序未签名：首次运行 SmartScreen 可能拦截，选「更多信息 → 仍要运行」。
+            - 悬停稳态 5 s CPU 增量在本机高负载下测得 234–438 ms，未达 ≤50 ms 建议阈值，需空载复测。
             - 托盘菜单仅中文；v1.0 前配置 schema 可能调整。
+
+            ---
+
+            Four independently clickable layered surfaces (dock, island, bar, stage manager) sharing one DComp
+            glass module, one process. Verified by Linux unit tests plus a real Windows CI run of the self-test and
+            smoke test only — visual quality and readout correctness are **not** verified yet.
 
   # 无人值守反馈通道：任一 job 失败时，把失败步骤的日志尾部提交回仓库 .ci/last-error.log，
   # 便于在没有 Actions 日志读取权限的环境里定位问题。成功后不提交任何东西。
