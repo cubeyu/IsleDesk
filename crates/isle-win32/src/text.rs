@@ -45,7 +45,7 @@ pub fn is_wide_text(text: &str) -> bool {
     text.chars().any(|c| (c as u32) > 0x2E80)
 }
 
-/// 建一个与 [`draw_text`] **同参数**的字体。
+/// 建一个与 [`draw_text`] 用同一组字高 / 字体族（[`TextStyle`] 的 `font_px` / `cjk`）的字体。
 ///
 /// 度量与绘制必须共用这一份：否则「量出来的宽」和「画出来的宽」会悄悄分叉，
 /// 字要么被裁一截、要么右边空一大片。
@@ -74,9 +74,27 @@ fn create_font(font_px: i32, cjk: bool) -> HGDIOBJ {
     }
 }
 
-/// 把 `text` 画进 `target` 的 `(x, y, w, h)` 矩形，`font_px` 为字高像素、`rgb` 为字色、
-/// `alpha` 为整体不透明度（0..1）。返回是否真的画上了（字体建不出来 / 矩形为空给 `false`）。
-#[allow(clippy::too_many_arguments)]
+/// 一次落字的样式：字高像素、字色、整体不透明度（0..1）、对齐、字体族。
+///
+/// 这五项在调用点几乎都是常量字面量，拼进参数表会把 `draw_text` 顶到 11 参
+/// （`clippy::too_many_arguments` 8 参起报）。几何 `(x, y, w, h)` **刻意不收**：
+/// 各表面的矩形来自不同来源（`BarGeom` 派生值 / `isle_core::layout::Rect` /
+/// `Geom::title_rect`），收成结构体就得先裁决用哪一套 `Rect`，那条历史不在本次范围内。
+pub struct TextStyle {
+    /// 字高（像素）。DPI 换算由调用方做完，这里不再乘。
+    pub font_px: i32,
+    /// 字色（`R, G, B`），合成时按 `alpha` 预乘。
+    pub rgb: (u8, u8, u8),
+    /// 整体不透明度（0..1）；非有限值按 1.0 处理。
+    pub alpha: f32,
+    /// 水平对齐。
+    pub align: TextAlign,
+    /// `true` 走中文字体族（`Microsoft YaHei UI`），`false` 走拉丁（`Segoe UI`）。
+    pub cjk: bool,
+}
+
+/// 把 `text` 画进 `target` 的 `(x, y, w, h)` 矩形，样式见 [`TextStyle`]。
+/// 返回是否真的画上了（字体建不出来 / 矩形为空给 `false`）。
 pub fn draw_text(
     target: &mut Dib,
     text: &str,
@@ -84,13 +102,9 @@ pub fn draw_text(
     y: i32,
     w: i32,
     h: i32,
-    font_px: i32,
-    rgb: (u8, u8, u8),
-    alpha: f32,
-    align: TextAlign,
-    cjk: bool,
+    style: &TextStyle,
 ) -> bool {
-    if text.is_empty() || font_px <= 0 || w <= 0 || h <= 0 {
+    if text.is_empty() || style.font_px <= 0 || w <= 0 || h <= 0 {
         return false;
     }
     // 夹到目标 DIB 内，越界部分直接不画（不 panic、不写坏内存）。
@@ -114,7 +128,7 @@ pub fn draw_text(
 
     let drawn = unsafe {
         let dc = mask.hdc() as HDC;
-        let hfont = create_font(font_px, cjk);
+        let hfont = create_font(style.font_px, style.cjk);
         if hfont.is_null() {
             false
         } else {
@@ -131,7 +145,7 @@ pub fn draw_text(
             let flags = DT_SINGLELINE
                 | DT_VCENTER
                 | DT_NOPREFIX
-                | match align {
+                | match style.align {
                     TextAlign::Left => DT_LEFT,
                     TextAlign::Center => DT_CENTER,
                     TextAlign::Right => DT_RIGHT,
@@ -149,13 +163,13 @@ pub fn draw_text(
     }
 
     // 按掩码合成（预乘 alpha）。
-    let a_max = if alpha.is_finite() {
-        alpha.clamp(0.0, 1.0)
+    let a_max = if style.alpha.is_finite() {
+        style.alpha.clamp(0.0, 1.0)
     } else {
         1.0
     };
     let tw = target.width();
-    let (sr, sg, sb) = (rgb.0 as f32, rgb.1 as f32, rgb.2 as f32);
+    let (sr, sg, sb) = (style.rgb.0 as f32, style.rgb.1 as f32, style.rgb.2 as f32);
     let mask_px = mask.pixels();
     let dst = target.pixels();
     for row in 0..rh {
@@ -212,8 +226,8 @@ pub fn measure_text_px(text: &str, font_px: i32, cjk: bool) -> i32 {
 ///
 /// 为什么不拿 [`measure_text_px`] 凑合：那是按字符分箱的**估算**（拉丁 0.55 em / CJK 1.0 em），
 /// 顶栏 / 舞台留白够用，但岛上的读数要顶到电池图标边上，估宽错 2 px 就是「字压到图形上」或
-/// 「和图标之间空一道缝」。真度量直接问 GDI：字体由 [`create_font`] 建，与 [`draw_text`]
-/// 同参数，所以**量出来的宽 = 画出来的宽**。
+/// 「和图标之间空一道缝」。真度量直接问 GDI：字体由 [`create_font`] 建，字高与字体族取的是
+/// [`TextStyle`] 里同样那两个字段，所以**量出来的宽 = 画出来的宽**。
 ///
 /// 成本控制：一张内存 DC + 按（字号, 中文字体?）缓存的 `HFONT`，量一条文本只是一次
 /// `SelectObject` + `GetTextExtentPoint32W`。句柄是 `*mut c_void`（不是 `Send`），

@@ -907,11 +907,13 @@ fn draw_right(
         r.y,
         r.w,
         r.h,
-        font_px,
-        (255, 255, 255),
-        alpha,
-        isle_win32::text::TextAlign::Right,
-        isle_win32::text::is_wide_text(text),
+        &isle_win32::text::TextStyle {
+            font_px,
+            rgb: (255, 255, 255),
+            alpha,
+            align: isle_win32::text::TextAlign::Right,
+            cjk: isle_win32::text::is_wide_text(text),
+        },
     );
 }
 
@@ -930,11 +932,13 @@ fn draw_left(
         r.y,
         r.w,
         r.h,
-        font_px,
-        (255, 255, 255),
-        alpha,
-        isle_win32::text::TextAlign::Left,
-        isle_win32::text::is_wide_text(text),
+        &isle_win32::text::TextStyle {
+            font_px,
+            rgb: (255, 255, 255),
+            alpha,
+            align: isle_win32::text::TextAlign::Left,
+            cjk: isle_win32::text::is_wide_text(text),
+        },
     );
 }
 

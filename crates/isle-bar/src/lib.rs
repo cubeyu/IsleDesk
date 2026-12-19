@@ -49,7 +49,7 @@ use isle_core::status::power_view;
 use isle_core::tokens::{color, size, MaterialKind};
 use isle_win32::sysstat::VolumeMeter;
 use isle_win32::text::GdiMeasurer;
-use isle_win32::text::{draw_text, measure_text_px, TextAlign};
+use isle_win32::text::{draw_text, measure_text_px, TextAlign, TextStyle};
 
 /// 顶层窗口类名（验收脚本按这个名字找窗口）。
 pub const CLASS_NAME: &str = "IsleDeskBarSurface";
@@ -497,11 +497,13 @@ impl BarState {
             0,
             clock_w,
             h,
-            self.clock_font,
-            (t1.r, t1.g, t1.b),
-            0.96,
-            TextAlign::Left,
-            false,
+            &TextStyle {
+                font_px: self.clock_font,
+                rgb: (t1.r, t1.g, t1.b),
+                alpha: 0.96,
+                align: TextAlign::Left,
+                cjk: false,
+            },
         );
         let date_x = pad + clock_w + geom.gap / 2;
         draw_text(
@@ -511,11 +513,13 @@ impl BarState {
             0,
             geom.left_w - date_x - pad,
             h,
-            self.date_font,
-            (t2.r, t2.g, t2.b),
-            0.90,
-            TextAlign::Left,
-            true,
+            &TextStyle {
+                font_px: self.date_font,
+                rgb: (t2.r, t2.g, t2.b),
+                alpha: 0.90,
+                align: TextAlign::Left,
+                cjk: true,
+            },
         );
         let btns = [
             (geom.refresh_rect(), "刷新", 0usize),
@@ -529,11 +533,13 @@ impl BarState {
                 b.y,
                 b.w,
                 b.h,
-                self.btn_font,
-                (t1.r, t1.g, t1.b),
-                if self.hover == Some(idx) { 1.0 } else { 0.86 },
-                TextAlign::Center,
-                true,
+                &TextStyle {
+                    font_px: self.btn_font,
+                    rgb: (t1.r, t1.g, t1.b),
+                    alpha: if self.hover == Some(idx) { 1.0 } else { 0.86 },
+                    align: TextAlign::Center,
+                    cjk: true,
+                },
             );
         }
 
@@ -551,11 +557,13 @@ impl BarState {
                     p.rect.y,
                     p.rect.w,
                     p.rect.h,
-                    self.widget_font,
-                    (t2.r, t2.g, t2.b),
-                    0.92,
-                    TextAlign::Center,
-                    cjk,
+                    &TextStyle {
+                        font_px: self.widget_font,
+                        rgb: (t2.r, t2.g, t2.b),
+                        alpha: 0.92,
+                        align: TextAlign::Center,
+                        cjk,
+                    },
                 );
             }
         }

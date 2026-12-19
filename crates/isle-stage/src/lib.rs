@@ -43,7 +43,7 @@ use isle_core::dock::Rect;
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
 use isle_core::paint::{Canvas, Rgba};
 use isle_core::tokens::{color, motion, size, MaterialKind};
-use isle_win32::text::{draw_text, TextAlign};
+use isle_win32::text::{draw_text, TextAlign, TextStyle};
 use isle_win32::wincap::{capture_thumbnail, list_stage_windows, StageWindow};
 
 /// 顶层窗口类名（验收脚本按这个名字找窗口）。
@@ -625,11 +625,13 @@ impl StageState {
                 tr.y,
                 tr.w,
                 tr.h,
-                self.title_font,
-                (t1.r, t1.g, t1.b),
-                0.94,
-                TextAlign::Left,
-                true,
+                &TextStyle {
+                    font_px: self.title_font,
+                    rgb: (t1.r, t1.g, t1.b),
+                    alpha: 0.94,
+                    align: TextAlign::Left,
+                    cjk: true,
+                },
             );
             if self
                 .cards
@@ -645,11 +647,13 @@ impl StageState {
                     th.y,
                     th.w,
                     th.h,
-                    self.title_font,
-                    (t3.r, t3.g, t3.b),
-                    0.85,
-                    TextAlign::Center,
-                    true,
+                    &TextStyle {
+                        font_px: self.title_font,
+                        rgb: (t3.r, t3.g, t3.b),
+                        alpha: 0.85,
+                        align: TextAlign::Center,
+                        cjk: true,
+                    },
                 );
             }
         }
