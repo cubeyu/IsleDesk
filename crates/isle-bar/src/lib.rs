@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use isle_core::bar_widgets::{
-    hit_rects, layout_with as widgets_layout, system_widgets, Hit as WidgetHit, SystemTexts,
+    hit_rects, layout_with as widgets_layout, system_widgets_ext, Hit as WidgetHit, SystemTexts,
     WidgetRules, ID_POWER, ID_VOLUME, ID_WIFI,
 };
 use isle_core::dock::Rect;
@@ -46,7 +46,9 @@ use isle_core::glass::{PanelSpec, Params, Plate, Sample};
 use isle_core::layout::Rect as LRect;
 use isle_core::paint::{Canvas, Rgba};
 use isle_core::status::power_view;
+use isle_core::sysctl::{mem_percent, Brightness, Sampler};
 use isle_core::tokens::{color, size, MaterialKind};
+use isle_win32::sysctl::{read_brightness, read_cpu_times, read_memory};
 use isle_win32::sysstat::VolumeMeter;
 use isle_win32::text::GdiMeasurer;
 use isle_win32::text::{draw_text, measure_text_px, TextAlign, TextStyle};
@@ -67,6 +69,9 @@ const TIMER_WIDGETS: usize = 4;
 
 const CLOCK_MS: u32 = 1000;
 const WIDGET_MS: u32 = 1000;
+/// 采样节拍（毫秒）= `WIDGET_MS`：顶栏读数本来就一秒刷一次，采样与刷新同一个节拍，
+/// 不另起一个定时器。`Sampler` 内部还有半拍抖动保护，两次 tick 靠得太近时不出读数。
+const WIDGET_INTERVAL_MS: u64 = WIDGET_MS as u64;
 const POLL_MS: u32 = 400;
 const DEBOUNCE_MS: u32 = 200;
 const MIN_RESAMPLE_GAP_MS: u64 = 300;
@@ -303,8 +308,15 @@ struct BarState {
     date_font: i32,
     btn_font: i32,
     widget_font: i32,
-    /// 右段三枚读数的文本（降级已完成：读不到的写 `—`）
+    /// 右段读数的文本（降级已完成：读不到的写 `—`）
     texts: SystemTexts,
+    /// 采样节拍：谁管「两次 CPU 采样隔多久」「基线该不该换」
+    sampler: Sampler,
+    /// 屏亮度（`percent == None` = 读不到，屏上写 `—`，不当 100%）
+    brightness: Brightness,
+    /// 这一拍的 CPU / 内存占用百分比；`None` = 这一路没有读数
+    cpu: Option<f64>,
+    mem: Option<f64>,
     /// 排好的挂件（客户区坐标 + 自己拥有的一份文本）；命中与绘制都看它
     placed: Vec<PlacedSnap>,
     /// 挂件带（客户区坐标）；诊断用，`None` = 段窄到没有带
@@ -669,7 +681,14 @@ impl BarState {
         let power = power_view(isle_win32::sysstat::power_reading());
         let volume = self.meter.read();
         let wifi = isle_win32::sysstat::wifi_reading();
-        let texts = SystemTexts::new(power, volume, wifi);
+        // 三路各问一次系统：读不到就是读不到，不给 0 / 100 / 满格顶上
+        self.brightness = read_brightness();
+        // CPU 要两个样本：`Sampler` 管节拍与基线，本拍算不出就是 `None`（屏上 `—`）
+        self.cpu = read_cpu_times().and_then(|times| self.sampler.tick(now_ms(), times));
+        self.mem = read_memory().and_then(|(avail, total)| mem_percent(avail, total));
+        let texts = SystemTexts::new(power, volume, wifi)
+            .with_brightness(self.brightness)
+            .with_monitor(self.cpu, self.mem);
         if texts == self.texts && self.laid_out {
             return false;
         }
@@ -698,7 +717,7 @@ impl BarState {
                 );
                 return;
             };
-            let ws = system_widgets(&self.texts);
+            let ws = system_widgets_ext(&self.texts);
             let plan = widgets_layout(seg, dpi, &ws, WidgetRules::bar(), measurer);
             let placed: Vec<PlacedSnap> = plan
                 .placed
@@ -727,7 +746,7 @@ impl BarState {
             })
             .collect();
         println!(
-            "顶栏: 挂件 排布 {} 枚 [{}] 丢弃 {:?} 带 {:?} overflow={} 读数 电量={:?} 音量={:?} Wi-Fi={:?}",
+            "顶栏: 挂件 排布 {} 枚 [{}] 丢弃 {:?} 带 {:?} overflow={} 读数 电量={:?} 音量={:?} Wi-Fi={:?} 亮度={:?} CPU={:?} 内存={:?}",
             self.placed.len(),
             summary.join(" "),
             dropped,
@@ -735,7 +754,10 @@ impl BarState {
             overflow,
             self.texts.power,
             self.texts.volume,
-            self.texts.wifi
+            self.texts.wifi,
+            self.brightness.percent,
+            self.cpu,
+            self.mem
         );
     }
 
@@ -1128,6 +1150,10 @@ pub fn run() -> i32 {
         btn_font: scale(size::FONT_SCALE[2], dpi),
         widget_font: scale(WidgetRules::bar().font_dip, dpi),
         texts: SystemTexts::default(),
+        sampler: Sampler::new(WIDGET_INTERVAL_MS),
+        brightness: Brightness::new(None),
+        cpu: None,
+        mem: None,
         placed: Vec::new(),
         widget_band: None,
         widgets_ok: false,
@@ -1162,10 +1188,13 @@ pub fn run() -> i32 {
         rb.w, rb.h, rb.x, eb.w, eb.h, eb.x, state.clock_font, state.date_font, state.btn_font
     );
     println!(
-        "顶栏: 挂件 电量={:?} 音量={:?} Wi-Fi={:?} 字体 {}px 带 {:?} 测量器={} 轮询 {}ms",
+        "顶栏: 挂件 电量={:?} 音量={:?} Wi-Fi={:?} 亮度={:?} CPU={:?} 内存={:?} 字体 {}px 带 {:?} 测量器={} 轮询 {}ms",
         state.texts.power,
         state.texts.volume,
         state.texts.wifi,
+        state.brightness.percent,
+        state.cpu,
+        state.mem,
         state.widget_font,
         state.widget_band,
         if state.measurer.is_some() {
