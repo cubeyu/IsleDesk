@@ -47,6 +47,43 @@ expect_fail() {
   fi
 }
 
+# $1 用例名  —— 「改坏了」改成「换一种同样合法的写法」，必须仍然全绿
+expect_pass() {
+  local name="$1"
+  local out rc
+  out="$(python3 "$TMP/r/tools/qa/ledger_check.py" --root "$TMP/r" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "ok    正控「$name」→ rc=0"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL  正控「$name」被判漂移 —— 新写法没被认，闸比文档还紧"
+    printf '%s\n' "$out" | sed 's/^/        /'
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# 把「待开」表里第一行 `已合入 main（PR #N）` 的状态列换成 $1，用来测「提交 <sha>」写法。
+# 不写死行号：合并数一变、行号就漂，负控自己会变成纸面的。
+rewrite_status() {
+  python3 - "$TMP/r/docs/进度.md" "$1" <<'PY'
+import re, sys
+p, new = sys.argv[1], sys.argv[2]
+lines = open(p, encoding="utf-8").read().split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if "已合入 main（PR #" in l and l.startswith("| "):
+        cells = re.split(r"(?<!\\)\|", l)
+        if len(cells) == 7:
+            cells[5] = " " + new + " "
+            lines[i] = "|".join(cells)
+            hit += 1
+            break
+assert hit == 1, hit
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+PY
+}
+
 echo "== 正例：真实文档应当全绿 =="
 out="$(python3 "$ROOT/tools/qa/ledger_check.py" --root "$ROOT" 2>&1)"
 if [ $? -eq 0 ]; then
@@ -239,6 +276,18 @@ assert hit == 1, hit
 open(p, "w", encoding="utf-8").write("\n".join(lines))
 FIXPY
 expect_fail "§1 两行粘成一行" "§1「当前状态快照」表有行不是 3 列"
+
+echo
+echo "== 正控 13：状态写「已合入 main（提交 <sha>）」（无 PR、直接一次提交推上 main 的批次）=="
+prepare
+rewrite_status "已合入 main（提交 6b1afb0c）"
+expect_pass "提交 sha 写法"
+
+echo
+echo "== 负控 14：「提交 <sha>」里写的不是 sha =="
+prepare
+rewrite_status "已合入 main（提交 未定）"
+expect_fail "提交 sha 写非十六进制" "状态既不是 待做 / 待推"
 
 echo
 echo "---- $PASS pass / $FAIL fail ----"

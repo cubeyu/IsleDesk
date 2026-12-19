@@ -10,7 +10,10 @@
   5. §4「待开」表每行必须正好 5 列 —— 单元格里写了未转义的 `|` 会把这一行拆成 6 列，
      表格在渲染时就散架，编号列还在、行已经读不懂；
   6. §4「待开」表的「状态」列必须以 `待做` / `待推` / `已合入 main（PR #N）` /
-     `已合并(PR #N)` 开头，别的写法（`待开`、`已完成`、空）一律算漂移；
+     `已合并(PR #N)` / `已合入 main（提交 <sha>）` 开头，别的写法（`待开`、`已完成`、
+     空）一律算漂移。最后那种是给「未经 PR、直接一次提交推上 main」的批次用的
+     —— 2026-12-20 十六道本地提交就是这么落 main 的，硬要编个 PR 号才是真造假，
+     所以只校验 sha 字形（7–40 位小写十六进制），不校验它真在 main 上（离线闸做不到）；
   7. 状态列里声称的 PR 号必须在 §4「已合并」表里；且 §1 的「进行中」写「无」时，
      「待开」表里不许再留 `待推` —— 分支全合完了还挂待推，就是这一批真实发生过的错；
   8. §7「变更记录」表每行必须正好 4 列 —— 这条表是唯一逐轮追加、只增不改的表，
@@ -249,16 +252,20 @@ def main() -> int:
         idx, branch, _module, _pre, status = cells
         m = re.match(r"^(待做|待推)\b", status)
         m2 = re.match(r"^(?:已合入 main|已合并)（?\(?PR\s*#(\d+)", status)
+        m3 = re.match(r"^已合入 main（提交\s*`?([0-9a-f]{7,40})`?）", status)
         if m2:
             status_prs.add(int(m2.group(1)))
             done_rows += 1
             m = m2
+        elif m3:
+            done_rows += 1
+            m = m3
         elif m and m.group(1) == "待推":
             pending_todo.append(f"#{idx} {branch}")
         elif not m:
             problems.append(
                 f"§4「待开」表第 {idx} 行的状态既不是 待做 / 待推 / 已合入 main（PR #N）"
-                f" / 已合并(PR #N)：{status[:40]!r}"
+                f" / 已合并(PR #N) / 已合入 main（提交 <sha>）：{status[:40]!r}"
             )
     ghost2 = sorted(n for n in status_prs if n not in set(merged))
     if ghost2:
