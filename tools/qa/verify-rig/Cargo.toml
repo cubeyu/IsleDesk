@@ -1,0 +1,24 @@
+[package]
+name = "verify-rig"
+description = "IsleDesk 验收台：把 A–D 四条实机验收固化成程序（取证在 Win32，判定是纯函数）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# 判定逻辑只用 std；取证与真实读数才需要 Windows。
+[target.'cfg(windows)'.dependencies]
+isle-core = { workspace = true }
+isle-win32 = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "verify-rig"
+path = "src/main.rs"

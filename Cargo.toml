@@ -12,6 +12,7 @@ members = [
     "crates/isle-win32",
     "crates/isle-selftest",
     "bins/isled",
+    "tools/qa/verify-rig",
 ]
 
 [workspace.package]
