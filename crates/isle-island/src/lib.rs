@@ -58,6 +58,7 @@ use isle_core::island::Metrics;
 use isle_core::island_content;
 use isle_core::island_hover::{self, Action as HoverAction, Event as HoverEvent, IslandHover};
 use isle_core::media::{self, MediaWatch, Playback, Track, TrackView};
+use isle_core::media_log;
 use isle_core::paint::{Canvas, Rgba};
 use isle_core::status::{power_view, ChangeWatch, PowerView, Volume};
 use isle_core::textfit::Measurer;
@@ -166,6 +167,17 @@ struct MediaShared {
     reads: AtomicU32,
 }
 
+/// 把这一手记进 `ISLED_TRANSPORT_LOG`（变量未设 → 不记）。写失败吞掉：验收靠日志，
+/// 但不该让只读目录把媒体线程弄崩。
+fn log_transport(cmd: isle_win32::media::Transport, outcome: isle_core::media::TransportOutcome) {
+    let Some(path) = isle_core::transport_log::log_path() else {
+        return;
+    };
+    let (result, hr) = isle_core::transport_log::from_outcome(outcome);
+    let line = isle_core::transport_log::Line::new(cmd.into(), result, hr);
+    let _ = isle_core::transport_log::append(&path, now_ms(), &line);
+}
+
 fn spawn_media_worker(hwnd_key: isize, shared: Arc<MediaShared>, stop: Arc<AtomicBool>) {
     let spawned = std::thread::Builder::new()
         .name("isle-island-media".to_string())
@@ -177,6 +189,9 @@ fn spawn_media_worker(hwnd_key: isize, shared: Arc<MediaShared>, stop: Arc<Atomi
                         // 「会话接受」只说明请求送到了并获准，播放器是否真动仍是实机事（验收 B）。
                         let outcome = isle_win32::media::control(cmd);
                         println!("岛: 媒体指令 {cmd:?} → {}", outcome.describe());
+                        // 落盘「有日志」那一半（A–D ②）：哪一手、什么时候发的、会话怎么答的。
+                        // 播放器是否真动**不在这里**证明 —— 那要看 media_log 点前点后两行。
+                        log_transport(cmd, outcome);
                     }
                 }
                 let snap = isle_win32::media::snapshot();
@@ -211,6 +226,10 @@ struct Media {
     updates: u32,
     /// 为什么没显示媒体态（诊断行照实写，不写「大概」）
     why_off: &'static str,
+    /// 上一次落盘的媒体读数键；`None` = 上一轮没显示媒体态（或还没写过）
+    logged: Option<(String, Option<String>, Playback, Option<u8>)>,
+    /// 上一次落盘的时刻（毫秒），心跳用
+    log_ms: u64,
 }
 
 impl Media {
@@ -231,6 +250,8 @@ impl Media {
             key: None,
             updates: 0,
             why_off: "还没读到快照",
+            logged: None,
+            log_ms: 0,
         }
     }
 
@@ -324,6 +345,9 @@ impl Media {
             };
         }
 
+        // ①的对账只认「产品说它画了什么」：真画出来时把这两行原样落一行（未设变量就不写）
+        self.log_drawn(display.as_ref(), playback, ratio);
+
         // 喂给 `MediaWatch` 的视图：显示中就比显示的那个；不显示时用「未在播放」视图占位
         // （只为键稳定 —— 它不会上屏；停止态里位置在 `changed_with` 里也不参与比较）。
         let probe = match &display {
@@ -336,6 +360,37 @@ impl Media {
             self.updates = self.updates.saturating_add(1);
         }
         changed
+    }
+
+    /// 把**刚画出来的**媒体两行记一行（`ISLED_MEDIA_LOG`）。
+    ///
+    /// 只在真画出来时写：岛没进媒体态时它画的是电量 / 音量，没有「媒体两行」可交代 ——
+    /// 缺行本身就是「没验」，不能被读成「空 == 空」。
+    ///
+    /// 内容不变不写（暂停一小时的同一行不必刷上千遍），但每 `media_log::HEARTBEAT_MS` 至少写
+    /// 一条，让「最后一行有多旧」能当活性判据用。
+    fn log_drawn(&mut self, view: Option<&TrackView>, playback: Playback, ratio: Option<f32>) {
+        let Some(v) = view else {
+            // 退回电量 / 音量：清键，等下一次真显示时立刻写一条
+            self.logged = None;
+            self.log_ms = 0;
+            return;
+        };
+        let pct = ratio.map(|r| (r * 100.0).round().clamp(0.0, 100.0) as u8);
+        let line = media_log::Line::new(v.line1.clone(), v.line2.clone(), playback, pct);
+        let now = now_ms();
+        let key = line.key();
+        let changed = self.logged.as_ref() != Some(&key);
+        let heartbeat = now.saturating_sub(self.log_ms) >= media_log::HEARTBEAT_MS;
+        if !changed && !heartbeat {
+            return;
+        }
+        if let Some(path) = media_log::log_path() {
+            // 写不动就算了：验收靠日志，不该让一个只读目录把岛画崩
+            let _ = media_log::append(&path, now, &line);
+        }
+        self.logged = Some(key);
+        self.log_ms = now;
     }
 
     /// 诊断一行：现在是什么形态、为什么、读了几轮。

@@ -22,11 +22,14 @@ fn usage() {
          \n\
          用法：\n\
            verify-rig --list                 只列四条验收的判据，不碰系统\n\
-           verify-rig check <a|b|c|d|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
+           verify-rig check <a|b|c|d|m|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
+                                     [--readout 路径] [--media-log 路径]\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
            --mem-external PCT   D 项对账用：任务管理器同一时刻的内存百分比\n\
+           --readout 路径       D 项对账用：顶栏读数行文件（缺省取环境变量 ISLED_READOUT_LOG）\n\
+           --media-log 路径     M 项对账用：媒体读数行文件（缺省取环境变量 ISLED_MEDIA_LOG）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL / 9 用法错\n\
          \n\
@@ -39,9 +42,15 @@ fn list() {
         "A 启窗   ：四表面窗口（IsleDeskBarSurface / Island / Dock / Stage）都在、isled.exe 进程在"
     );
     println!("B 活性   ：同一窗口两帧的像素差 —— changed_px >= 1419 且 max_delta >= 64（阈值见 judge.rs）");
+    println!(
+        "M 媒体   ：岛屏上两行 / 状态词 / 进度比 对 GSMTC 同一时刻读数；四项逐项比，行龄 <= 3.5 s；\
+         屏上那一侧读 --media-log（缺省 ISLED_MEDIA_LOG）里的最后一条完整行"
+    );
     println!("C 时序   ：WM_MOUSEMOVE 直投后按 25 ms 采宽，<= 500 ms 到 480 px 算过；收回需真 WM_MOUSELEAVE，未核实");
     println!(
-        "D 读数   ：isle_core::sysctl::mem_percent 与本机 --mem-external 值比，|差| <= 3.0 pp 算过"
+        "D 读数   ：① 内存 —— isle_core::sysctl::mem_percent 与本机 --mem-external 值比，|差| <= 3.0 pp；\
+         ② 顶栏三读数 —— 电量 / 音量 / Wi-Fi 对 GetSystemPowerStatus / Core Audio / GetAdaptersAddresses，\
+         屏上那一侧读 --readout（缺省 ISLED_READOUT_LOG）里的最后一行，行龄 <= 2 s"
     );
 }
 
@@ -56,7 +65,7 @@ fn main() {
         return;
     }
     if args.first().map(String::as_str) != Some("check") {
-        eprintln!("只认 `--list` 与 `check <a|b|c|d|all>`，其余一律拒绝执行。");
+        eprintln!("只认 `--list` 与 `check <a|b|c|d|m|all>`，其余一律拒绝执行。");
         usage();
         std::process::exit(9);
     }
@@ -79,6 +88,12 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("verify-rig-evidence"));
     let mem_external = arg_value(&args, "--mem-external").and_then(|v| v.parse::<f64>().ok());
+    let readout_log = arg_value(&args, "--readout")
+        .map(PathBuf::from)
+        .or_else(isle_core::readout::log_path);
+    let media_log = arg_value(&args, "--media-log")
+        .map(PathBuf::from)
+        .or_else(isle_core::media_log::log_path);
 
     #[cfg(windows)]
     {
@@ -86,12 +101,14 @@ fn main() {
             which,
             evidence_dir,
             mem_external,
+            readout_log,
+            media_log,
         });
         std::process::exit(code);
     }
     #[cfg(not(windows))]
     {
-        let _ = (which, evidence_dir, mem_external);
+        let _ = (which, evidence_dir, mem_external, readout_log, media_log);
         eprintln!(
             "这条命令只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。\n\
              判定逻辑本身是纯函数，已在 Linux 上单测：`cargo test -p verify-rig`。"

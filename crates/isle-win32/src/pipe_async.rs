@@ -86,6 +86,19 @@ impl Event {
         Ok(Self { handle })
     }
 
+    /// 手动复位事件：置位之后一直亮，直到显式 `ResetEvent`。
+    ///
+    /// 停止标志必须用它。自动复位的停止事件在第一次等待里就被吃掉，而
+    /// `Transport::sleep` 的返回值是 `()`——它没法把「刚才被叫停」告诉宿主，
+    /// 于是退避睡眠里收到的那次退出请求就丢了，线程从此退不出来。
+    pub fn manual() -> Result<Self, WinError> {
+        let handle = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if handle.is_null() {
+            return Err(WinError::last("CreateEventW"));
+        }
+        Ok(Self { handle })
+    }
+
     pub fn handle(&self) -> HANDLE {
         self.handle
     }
@@ -182,6 +195,11 @@ impl Op {
         }
     }
 
+    /// 完成事件本身。三句柄等待（`wait_io_rw`）要它，别处不用。
+    pub fn event(&self) -> &Event {
+        &self.done
+    }
+
     /// `CancelIoEx`。返回值只是给日志用：手上没有在途操作时它给 995（
     /// `ERROR_NOT_FOUND`），那不代表决策错了，所以**调用方不该据此改道**。
     pub fn cancel(&self, pipe: &PipeAsync) -> u32 {
@@ -229,6 +247,11 @@ impl ReadOp {
 
     pub fn wait(&self, stop: &Event, ms: u32) -> Wake {
         self.op.wait(stop, ms)
+    }
+
+    /// 读完成事件（读写同时在途时 `wait_io_rw` 一起等三个）。
+    pub fn event(&self) -> &Event {
+        self.op.event()
     }
 
     pub fn result(&self, pipe: &PipeAsync) -> (u32, u32) {
@@ -298,6 +321,11 @@ impl WriteOp {
         self.op.wait(stop, ms)
     }
 
+    /// 写完成事件（读写同时在途时 `wait_io_rw` 一起等三个）。
+    pub fn event(&self) -> &Event {
+        self.op.event()
+    }
+
     /// 取结果并解除在途。**取消之后也必须调**（那份完成结果不收走，缓冲就不算还回来）。
     pub fn result(&mut self, pipe: &PipeAsync) -> (u32, u32) {
         let got = self.op.result(pipe);
@@ -320,6 +348,23 @@ impl PipeAsync {
     /// `FILE_FLAG_OVERLAPPED` 一个标志，其余（单实例、字节模式、拒绝远程）一字不改。
     pub fn create_server() -> Result<Self, WinError> {
         let path = wide(&server_path()?);
+        Self::create_at(&path)
+    }
+
+    /// 指定管道名建一个实例（测试用；产品路径走 [`PipeAsync::create_server`]）。
+    ///
+    /// 名字只允许是短名，前缀（`\\.\pipe\`）由 [`isle_core::pipe_io::pipe_path`] 补，
+    /// 校验也走它——测试里的名字和产品名字必须同一条规则，否则「测试好用、产品建不出」
+    /// 这种差异要到真机上才发现。
+    pub fn create_server_named(name: &str) -> Result<Self, WinError> {
+        let path =
+            isle_core::pipe_io::pipe_path(name).map_err(|_| WinError::unsupported("管道名"))?;
+        let path = wide(&path);
+        Self::create_at(&path)
+    }
+
+    /// 建管道的唯一实现：名字差异只在上面的两层。
+    fn create_at(path: &[u16]) -> Result<Self, WinError> {
         let handle = unsafe {
             CreateNamedPipeW(
                 path.as_ptr(),
@@ -336,6 +381,15 @@ impl PipeAsync {
             return Err(WinError::last("CreateNamedPipeW"));
         }
         Ok(Self { handle })
+    }
+
+    /// 接管一个已有句柄（设置台侧 `CreateFileW` 打开的那根）。
+    ///
+    /// 所有权跟着进来：`Drop` 里会 `CloseHandle`，调用方交出来之后不许再关。
+    /// 句柄必须是 `FILE_FLAG_OVERLAPPED` 打开的，否则 `ReadFile` 的完成事件永远
+    /// 不会亮，`wait` 会一直等到超时。
+    pub fn from_handle(handle: HANDLE) -> Self {
+        Self { handle }
     }
 
     pub fn raw_handle(&self) -> RawHandle {

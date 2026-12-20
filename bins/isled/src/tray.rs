@@ -558,13 +558,15 @@ fn persist_and_notify(st: &mut KernelState) {
     notify_reload();
 }
 
-/// 把 `st.config` 写到 `config_path`（父目录不存在则创建）。
+/// 把 `st.config` 写到 `config_path`。
+///
+/// 走 `config::store`，不再直接 `fs::write` 覆盖：托盘每改一次设置就覆盖一次，
+/// 而这个进程自己正用 `ReadDirectoryChangesW` 守着同一个目录 —— 直接覆盖既可能
+/// 留下半截文件（下次启动整份配置回默认值），又会无谓地把四个表面重画一遍。
 fn persist(st: &mut KernelState) -> Result<(), String> {
-    let text = st.config.to_toml().map_err(|e| e.to_string())?;
-    if let Some(parent) = st.config_path.parent() {
-        let _ = isle_core::paths::ensure_dir(parent);
-    }
-    std::fs::write(&st.config_path, text).map_err(|e| e.to_string())
+    isle_core::config::store(&st.config_path, &st.config)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// 按当前配置同步开机自启注册表（路径含空格时由 `autostart::command_line` 加引号）。

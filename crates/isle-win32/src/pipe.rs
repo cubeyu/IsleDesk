@@ -81,6 +81,31 @@ impl Pipe {
         Ok(Self { handle })
     }
 
+    /// 指定短名建一个实例（测试用；产品路径走 [`Pipe::create_server`]）。
+    ///
+    /// 名字的校验与拼前缀都走 `isle_core::pipe_io::pipe_path`，和产品那条同一个规则——
+    /// 测试里的名字能建、产品建不出，这种差异只会在真机上暴露。
+    pub fn create_server_named(name: &str) -> Result<Self, WinError> {
+        let path = pipe_io::pipe_path(name).map_err(|_| WinError::unsupported("管道名解不出来"))?;
+        let path = wide(&path);
+        let handle = unsafe {
+            CreateNamedPipeW(
+                path.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                PIPE_BUFFER,
+                PIPE_BUFFER,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(WinError::last("CreateNamedPipeW"));
+        }
+        Ok(Self { handle })
+    }
+
     /// 服务端：阻塞等一个客户端。默认阻塞模式（`PIPE_WAIT`），所以这里会停到有人连上为止
     /// —— 调用方必须自带线程，不许在 UI 线程上直接调。
     pub fn accept(&self) -> Result<(), WinError> {

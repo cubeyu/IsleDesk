@@ -15,6 +15,8 @@
 
 #![cfg(windows)]
 
+pub mod ipc;
+
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -287,6 +289,11 @@ impl Kernel {
             screen_w,
             screen_h,
         }
+    }
+
+    /// 现在这份开关。IPC 线程要照着它答 `Seats`，而且是**落实之后**的那一份。
+    pub fn components(&self) -> Components {
+        self.comp
     }
 
     fn slot(&mut self, surface: Surface) -> &mut Slot {
@@ -702,6 +709,10 @@ pub fn run() -> i32 {
     let mut kernel = Kernel::new(comp, dpi, sw, sh);
     kernel.realize("启动");
 
+    // IPC 线程排在 `realize` 之后起：它照 `components` 答 `Seats`，拿的必须是**落实完**
+    // 的那一份。建不起来也只是少一条通路，四个表面照跑（见 `ipc` 模块第 1 条）。
+    let mut ipc = ipc::KernelIpc::spawn(kernel.components());
+
     let (tx, rx) = channel::<Instant>();
     let _watcher = spawn_watcher(dir.to_string_lossy().to_string(), tx);
 
@@ -716,12 +727,15 @@ pub fn run() -> i32 {
                 let (t_event, t_debounce_end, extra) = wait_debounced(&rx, first);
                 println!("内核: 监听到变更，去抖窗口内又收到 {extra} 条");
                 kernel.reload(&path, t_event, t_debounce_end);
+                // 落实完了才回灌：顺序反了，`Seats` 会在表面其实没起来时说它起来了。
+                ipc.update(kernel.components());
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(200)),
         }
     }
 
+    ipc.stop();
     kernel.stop_all();
     unsafe {
         DestroyWindow(control as HWND);

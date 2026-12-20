@@ -52,13 +52,8 @@ impl NowPlaying {
     }
 }
 
-/// 媒体传输指令。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transport {
-    TogglePlayPause,
-    Next,
-    Previous,
-}
+/// 媒体传输指令：定义在 `isle_core::media`（那里才是唯一词表），这里原样转出。
+pub use isle_core::media::Transport;
 
 /// 让调用线程具备 WinRT 所需的 MTA 环境；离开作用域自动减计数。
 struct Apartment(windows::Win32::System::Com::CO_MTA_USAGE_COOKIE);

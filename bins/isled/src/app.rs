@@ -277,18 +277,10 @@ fn run_kernel(
     let initial = loaded.config.theme.start.resolve(registry::system_theme());
     report_config(&loaded, verbose);
 
-    // 首次运行：把内置默认值落盘。
+    // 首次运行：把内置默认值落盘（走 `config::store`，父目录由它建）。
     if loaded.source.is_none() {
-        match loaded.config.to_toml() {
-            Ok(text) => {
-                if let Some(parent) = config_path.parent() {
-                    let _ = isle_core::paths::ensure_dir(parent);
-                }
-                if let Err(e) = std::fs::write(config_path, text) {
-                    log("warn", &format!("写入默认配置失败：{e}"), verbose);
-                }
-            }
-            Err(e) => log("warn", &format!("序列化默认配置失败：{e}"), verbose),
+        if let Err(e) = isle_core::config::store(config_path, &loaded.config) {
+            log("warn", &format!("写入默认配置失败：{e}"), verbose);
         }
     }
 

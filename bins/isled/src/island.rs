@@ -1461,6 +1461,19 @@ fn on_up(s: &mut IslandSurface) {
     }
 }
 
+/// 把这一手记进 `ISLED_TRANSPORT_LOG`（变量未设 → 不记）。与 `isle-island` 同一份词表、
+/// 同一个时钟（`monotonic_ms`）—— ② 要把这行与 `ISLED_MEDIA_LOG` 里点前点后那两行按时间对起来，
+/// 两个表面用两套时钟，对账就对不上。
+fn log_transport(cmd: isle_core::media::Transport, outcome: isle_core::media::TransportOutcome) {
+    let Some(path) = isle_core::transport_log::log_path() else {
+        return;
+    };
+    let (result, hr) = isle_core::transport_log::from_outcome(outcome);
+    let line = isle_core::transport_log::Line::new(cmd.into(), result, hr);
+    let ms = isle_win32::glass::monotonic_ms();
+    let _ = isle_core::transport_log::append(&path, ms, &line);
+}
+
 fn act(s: &mut IslandSurface, index: usize, action: Action) {
     let now = clock::now_unix() * 1000;
     s.state.touch(now);
@@ -1468,6 +1481,7 @@ fn act(s: &mut IslandSurface, index: usize, action: Action) {
         Action::TogglePlay => {
             std::thread::spawn(|| {
                 let outcome = media::control(media::Transport::TogglePlayPause);
+                log_transport(media::Transport::TogglePlayPause, outcome);
                 log(
                     &format!("媒体指令 TogglePlayPause → {}", outcome.describe()),
                     true,
@@ -1477,12 +1491,14 @@ fn act(s: &mut IslandSurface, index: usize, action: Action) {
         Action::Next => {
             std::thread::spawn(|| {
                 let outcome = media::control(media::Transport::Next);
+                log_transport(media::Transport::Next, outcome);
                 log(&format!("媒体指令 Next → {}", outcome.describe()), true);
             });
         }
         Action::Previous => {
             std::thread::spawn(|| {
                 let outcome = media::control(media::Transport::Previous);
+                log_transport(media::Transport::Previous, outcome);
                 log(&format!("媒体指令 Previous → {}", outcome.describe()), true);
             });
         }

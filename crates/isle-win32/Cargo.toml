@@ -39,3 +39,9 @@ windows = { workspace = true }
 windows-future = "0.3.2"
 isle-appearance = { workspace = true }
 isle-core = { workspace = true }
+
+# 真管道那一层（`pipe_driver`）的测试要发一条真请求、解一条真应答，
+# 所以借设置台那套 `ClientSession` / `Envelope`——这也正是产品侧的对手方，
+# 拿自造字节替身验等于少验一层。
+[target.'cfg(windows)'.dev-dependencies]
+isle-ipc = { workspace = true }

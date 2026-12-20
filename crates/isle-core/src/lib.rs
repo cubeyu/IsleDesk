@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anim;
+pub mod api;
 pub mod bar_widgets;
 pub mod components;
 pub mod config;
@@ -20,11 +21,16 @@ pub mod island_content;
 pub mod island_hover;
 pub mod layout;
 pub mod media;
+pub mod media_log;
 pub mod paint;
 pub mod paths;
 pub mod pipe_io;
 pub mod pix;
 pub mod preview;
+pub mod readout;
+pub mod respond;
+pub mod respond_live;
+pub mod settings_client;
 pub mod status;
 pub mod surface;
 pub mod sysctl;
@@ -32,6 +38,7 @@ pub mod textfit;
 /// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。
 pub mod tokens;
+pub mod transport_log;
 
 pub use bar_widgets::{
     frozen_buttons, hit_rects, layout as bar_widgets_layout,

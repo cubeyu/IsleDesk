@@ -5,6 +5,8 @@
 //! 2. 阈值**集中在上半部分成常量**，每个常量旁边写清数从哪来；
 //! 3. 判「多条」时**全部报出来**，不许只取第一条。
 
+use isle_core::readout::{Readout, BLANK, LOG_ENV};
+
 /// 判「画面有活性」的像素数下限。
 ///
 /// 来源：M1 实测玻璃活性 `changed_px = 11358`（见 `docs/进度.md` 的 M1 验收 B/C）。
@@ -219,6 +221,499 @@ pub fn collapse_verdict(series: &[(u32, u32)], rest_width: u32, budget_ms: u32) 
     }
 }
 
+// ---------------------------------------------------------------------------
+// 帧裁切与灰度：纯字节运算，所以放这里而不是 `evidence`（那里 Linux 编不过、测不了）
+// ---------------------------------------------------------------------------
+
+/// 从一帧 BGRA（`w × h`，每像素 4 字节）里裁一块，返回新缓冲。
+///
+/// 越界、宽高非正、源缓冲长度不是 `w * h * 4` 都返回 `None`。
+/// **不补边、不拉伸**：补出来的边会把「这块区域根本没画东西」变成「画了一片黑」，
+/// 判定就被骗过去了。
+pub fn crop_bgra(bgra: &[u8], w: i32, h: i32, x: i32, y: i32, cw: i32, ch: i32) -> Option<Vec<u8>> {
+    if w <= 0 || h <= 0 || cw <= 0 || ch <= 0 || x < 0 || y < 0 {
+        return None;
+    }
+    if bgra.len() != (w as usize).checked_mul(h as usize)?.checked_mul(4)? {
+        return None;
+    }
+    let x1 = x.checked_add(cw)?;
+    let y1 = y.checked_add(ch)?;
+    if x1 > w || y1 > h {
+        return None;
+    }
+    let stride = (w as usize) * 4;
+    let row_bytes = (cw as usize) * 4;
+    let mut out = Vec::with_capacity(row_bytes * ch as usize);
+    for row in y..y1 {
+        let start = row as usize * stride + x as usize * 4;
+        out.extend_from_slice(&bgra[start..start + row_bytes]);
+    }
+    Some(out)
+}
+
+/// BGRA → 单通道灰度，BT.601 整数式 `(77R + 150G + 29B) >> 8`。
+///
+/// 取整会带零点几级的差，[`THUMB_CELL_MIN_DELTA`] 与 [`ICON_MIN_R`] 的余量就是为它留的。
+/// 尾巴不足 4 字节的残块直接丢（`chunks_exact`）：帧长本来就是 `w * h * 4`，
+/// 出现残块说明上游拼错了，不该在这里「勉强凑一个像素」。
+pub fn bgra_to_gray(bgra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bgra.len() / 4);
+    for px in bgra.chunks_exact(4) {
+        let b = u32::from(px[0]);
+        let g = u32::from(px[1]);
+        let r = u32::from(px[2]);
+        out.push(((77 * r + 150 * g + 29 * b) >> 8) as u8);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// M3：图标像素相关 + 缩略图格差
+// ---------------------------------------------------------------------------
+
+/// 图标「跟真图标是同一张」的相关系数下限。
+///
+/// 来源：M3 实测三枚图标对真图标位图 `r = 0.9741 / 0.9989 / 0.9973`（`docs/进度.md` M3 节）。
+/// 取最低值 0.9741 再往下留余量到 0.95：DComp 取整、缩放重采样会让同一张图标掉零点几，
+/// 但「画了个占位方块」要蒙到 0.95 以上做不到。低于 0.95 就是没对上，不许为了变绿往下调。
+pub const ICON_MIN_R: f64 = 0.95;
+
+/// 缩略图对账用的网格列数。
+///
+/// 来源：M3 实测「真窗口缩略图 60/64 格不同」——格数是 8×8，必须两边一样，
+/// 否则「60 格不同」连分母都没有。
+pub const THUMB_COLS: usize = 8;
+
+/// 缩略图对账用的网格行数（8 × 8 = 64 格）。
+pub const THUMB_ROWS: usize = 8;
+
+/// 单格算「不同」的平均亮度差下限（0–255 的灰度级）。
+///
+/// **经验值，待真机校准**：同一张缩略图连抓两帧（窗口内容没变）每格平均差在 1–2 级以内，
+/// 取 8 级足够跨过压缩噪声；而两个不同窗口的缩略图，图标与标题那一块平均差是几十级。
+/// 这不是从实测数据反推的定标值，写在这里是承认它得拿真机数据校一次。
+pub const THUMB_CELL_MIN_DELTA: f64 = 8.0;
+
+/// 判「这些格子确实不是同一张图」的最少不同格数：64 的 62.5%。
+///
+/// 来源：M3 实测 60/64 不同，往下留余量取 40。**这条只证明「格子不是同一张图」**，
+/// 不证明缩略图内容就是那个窗口 —— 后者要看图，文档里也这么写。
+pub const THUMB_MIN_DIFFERING: usize = 40;
+
+/// 皮尔逊相关系数。两序列长度不等、样本少于 2、任一侧方差为 0 都返回 `None`。
+///
+/// 方差为 0（整片同色）时相关性**数学上无定义**，不是「相关为 0」：这里必须给 `None`
+/// 让上层判「未核实」。不然一张纯色占位图会被判成「不相关 → 失败」，其实是没测到。
+pub fn pearson(a: &[f64], b: &[f64]) -> Option<f64> {
+    if a.len() != b.len() || a.len() < 2 {
+        return None;
+    }
+    let n = a.len() as f64;
+    let mean_a = a.iter().sum::<f64>() / n;
+    let mean_b = b.iter().sum::<f64>() / n;
+    let mut cov = 0.0;
+    let mut var_a = 0.0;
+    let mut var_b = 0.0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let dx = x - mean_a;
+        let dy = y - mean_b;
+        cov += dx * dy;
+        var_a += dx * dx;
+        var_b += dy * dy;
+    }
+    if var_a <= 0.0 || var_b <= 0.0 {
+        return None;
+    }
+    // 浮点累计会让完全相关的两列算出 1.0000000000000002，钳回量程，免得下游出 NaN 级怪数。
+    Some((cov / (var_a.sqrt() * var_b.sqrt())).clamp(-1.0, 1.0))
+}
+
+/// 图标判定：`r` 拿不到（尺寸不一致 / 纯色 / 样本不足）一律 `Unverified`。
+pub fn icon_verdict(r: Option<f64>) -> Verdict {
+    match r {
+        Some(r) if r >= ICON_MIN_R => Verdict::Pass,
+        Some(r) => Verdict::Fail {
+            expected: format!("图标像素相关系数 r >= {ICON_MIN_R}"),
+            actual: format!("r = {r:.4}"),
+        },
+        None => Verdict::unverified("位图尺寸不一致 / 样本不足 / 有一侧整片同色，相关系数无定义"),
+    }
+}
+
+/// 两条同尺寸 u8 位图直接算相关系数再判。尺寸不一致是 `Unverified`，不是 `Fail`。
+pub fn icon_verdict_from_pixels(ours: &[u8], real: &[u8]) -> Verdict {
+    if ours.len() != real.len() || ours.is_empty() {
+        return Verdict::unverified(format!(
+            "位图尺寸不一致（{} B vs {} B），没得比",
+            ours.len(),
+            real.len()
+        ));
+    }
+    let a: Vec<f64> = ours.iter().map(|v| f64::from(*v)).collect();
+    let b: Vec<f64> = real.iter().map(|v| f64::from(*v)).collect();
+    icon_verdict(pearson(&a, &b))
+}
+
+/// 把一张 `w × h` 的单通道位图切成 `cols × rows` 格，返回每格平均亮度。
+///
+/// 尺寸对不上、任一维为 0、网格比像素还密都返回 `None`（切不出非空格子就没法取均值）。
+pub fn grid_means(px: &[u8], w: usize, h: usize, cols: usize, rows: usize) -> Option<Vec<f64>> {
+    if w == 0 || h == 0 || cols == 0 || rows == 0 || cols > w || rows > h {
+        return None;
+    }
+    if px.len() != w.checked_mul(h)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(cols * rows);
+    for cy in 0..rows {
+        let y0 = cy * h / rows;
+        let y1 = (cy + 1) * h / rows;
+        for cx in 0..cols {
+            let x0 = cx * w / cols;
+            let x1 = (cx + 1) * w / cols;
+            let mut sum: u64 = 0;
+            let mut n: u64 = 0;
+            for y in y0..y1 {
+                let row = &px[y * w + x0..y * w + x1];
+                for v in row {
+                    sum += u64::from(*v);
+                    n += 1;
+                }
+            }
+            // `cols > w` / `rows > h` 已在前面挡掉，这里 n >= 1。
+            out.push(sum as f64 / n as f64);
+        }
+    }
+    Some(out)
+}
+
+/// 两组格均值里差到 `>= tol` 的格数。两组格数不等返回 `None`。
+pub fn grid_changed_cells(a: &[f64], b: &[f64], tol: f64) -> Option<usize> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    Some(
+        a.iter()
+            .zip(b.iter())
+            .filter(|(x, y)| (*x - *y).abs() >= tol)
+            .count(),
+    )
+}
+
+/// 缩略图「是不是同一张图」判定：两张 `w × h` 位图按 8×8 切格比平均亮度。
+pub fn thumbnail_verdict(
+    ours: &[u8],
+    other: &[u8],
+    w: usize,
+    h: usize,
+    cols: usize,
+    rows: usize,
+) -> Verdict {
+    let (Some(ma), Some(mb)) = (
+        grid_means(ours, w, h, cols, rows),
+        grid_means(other, w, h, cols, rows),
+    ) else {
+        return Verdict::unverified(format!(
+            "缩略图取不到格均值（{w}×{h} 位图 / {cols}×{rows} 网格）"
+        ));
+    };
+    let cells = cols * rows;
+    match grid_changed_cells(&ma, &mb, THUMB_CELL_MIN_DELTA) {
+        Some(n) if n >= THUMB_MIN_DIFFERING => Verdict::Pass,
+        Some(n) => Verdict::Fail {
+            expected: format!(
+                "至少 {THUMB_MIN_DIFFERING}/{cells} 格平均亮度差 >= {THUMB_CELL_MIN_DELTA}"
+            ),
+            actual: format!("只有 {n}/{cells} 格不同"),
+        },
+        None => Verdict::unverified("两侧格数不一致（网格参数不是同一套）"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A–D ④：顶栏三枚读数对账（电量 / 音量 / Wi-Fi）
+// ---------------------------------------------------------------------------
+
+/// 电量读数允许的偏差（百分点）。
+///
+/// **经验值，待真机校准**：`GetSystemPowerStatus` 的 `BatteryLifePercent` 是整数、我们每秒采
+/// 一次，两边采样差一两秒电量就可能动；取 1 pp。这一条从未对过真值。
+pub const BATTERY_TOLERANCE_PP: u8 = 1;
+
+/// 音量读数允许的偏差（百分点）。系统滑块整格拖动 + 我们每秒采，取 2 pp。同样**待真机校准**。
+pub const VOLUME_TOLERANCE_PP: u8 = 2;
+
+/// `GetSystemPowerStatus` 那一侧的情形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemBattery {
+    /// `BatteryFlag = 128`：本机没有电池（台式机、部分虚拟机）
+    NoBattery,
+    /// 有电池，`BatteryLifePercent`
+    Percent(u8),
+}
+
+/// 屏上 Wi-Fi 那一枚画的东西。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenWifi {
+    /// `—`（无无线网卡）
+    Dash,
+    /// 「断」
+    Off,
+    /// 「连」
+    On,
+}
+
+impl ScreenWifi {
+    /// 打印用的字面。
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Dash => "—",
+            Self::Off => "断",
+            Self::On => "连",
+        }
+    }
+}
+
+/// 无线侧实际状态，来自 `GetAdaptersAddresses` 里 `IF_TYPE_IEEE80211` 的适配器与 `OperStatus`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiLink {
+    /// 一个 `IF_TYPE_IEEE80211` 适配器都没有（台式机 / 只有有线）
+    NoWirelessAdapter,
+    /// 有无线适配器，但没有一条 `OperStatus = IfOperStatusUp`
+    Down,
+    /// 至少一条无线适配器 up
+    Up,
+}
+
+/// 电量对账。屏上 `None` 表示画的是 `—`。
+///
+/// 关键一条：「没有电池」与「电量 0%」是两回事。台式机应画 `—`，画成 `0%` 或干脆空着不算过，
+/// 这与 Wi-Fi 那条「台式机写 — 不是断」是同一个坑。
+pub fn battery_verdict(screen: Option<u8>, system: Option<SystemBattery>) -> Verdict {
+    let Some(system) = system else {
+        return Verdict::unverified("GetSystemPowerStatus 没取到");
+    };
+    match (screen, system) {
+        (None, SystemBattery::NoBattery) => Verdict::Pass,
+        (None, SystemBattery::Percent(t)) => Verdict::Fail {
+            expected: format!("屏上是 {t}%"),
+            actual: "屏上画的是 —".to_string(),
+        },
+        (Some(a), SystemBattery::NoBattery) => Verdict::Fail {
+            expected: "无电池（BatteryFlag = 128）时屏上应画 —".to_string(),
+            actual: format!("屏上画了 {a}%"),
+        },
+        (Some(a), SystemBattery::Percent(t)) => {
+            let diff = a.abs_diff(t);
+            if diff <= BATTERY_TOLERANCE_PP {
+                Verdict::Pass
+            } else {
+                Verdict::Fail {
+                    expected: format!("|差| <= {BATTERY_TOLERANCE_PP} pp（系统值 {t}%）"),
+                    actual: format!("屏上 {a}%，差 {diff} pp"),
+                }
+            }
+        }
+    }
+}
+
+/// 音量对账。两侧任何一侧拿不到都是 `Unverified`。
+pub fn volume_verdict(screen: Option<u8>, system: Option<u8>) -> Verdict {
+    match (screen, system) {
+        (None, _) => Verdict::unverified("屏上音量这一路读不到（—），没有可对的值"),
+        (_, None) => Verdict::unverified("系统音量没给（滑块那一侧读不到）"),
+        (Some(a), Some(t)) => {
+            let diff = a.abs_diff(t);
+            if diff <= VOLUME_TOLERANCE_PP {
+                Verdict::Pass
+            } else {
+                Verdict::Fail {
+                    expected: format!("|差| <= {VOLUME_TOLERANCE_PP} pp（系统值 {t}%）"),
+                    actual: format!("屏上 {a}%，差 {diff} pp"),
+                }
+            }
+        }
+    }
+}
+
+/// Wi-Fi 三态对账。
+///
+/// 判据按**适配器在不在**分，不按「有线通不通」分：一个无线适配器都没有就该画 `—`，
+/// 有适配器但全 down 才画「断」。这条是 A–D ④ 里「有线 + 无线」「只有有线」各看一次的落点 ——
+/// 「只有有线」时无线适配器通常仍在且 down，于是画「断」是对的；台式机连适配器都没有，
+/// 画「断」就是错。
+pub fn wifi_verdict(screen: Option<ScreenWifi>, link: Option<WifiLink>) -> Verdict {
+    let Some(link) = link else {
+        return Verdict::unverified("GetAdaptersAddresses 没取到");
+    };
+    let Some(screen) = screen else {
+        return Verdict::unverified("屏上 Wi-Fi 这一枚没读到");
+    };
+    let (want, why) = match link {
+        WifiLink::NoWirelessAdapter => (
+            ScreenWifi::Dash,
+            "一个 IF_TYPE_IEEE80211 适配器都没有：应画 —，不是「断」",
+        ),
+        WifiLink::Down => (
+            ScreenWifi::Off,
+            "有无线适配器但没有一条 OperStatus up：应画「断」",
+        ),
+        WifiLink::Up => (ScreenWifi::On, "有无线适配器 up：应画「连」"),
+    };
+    if screen == want {
+        Verdict::Pass
+    } else {
+        Verdict::Fail {
+            expected: why.to_string(),
+            actual: format!("屏上画的是「{}」", screen.word()),
+        }
+    }
+}
+
+/// 一条判定拆出来的几项：**任意一项 FAIL 就整体 FAIL**；否则任意一项未核实就整体未核实；
+/// 全过才是 PASS。空表不算过（没有可对账的项 = 什么都没验）。
+///
+/// 为什么要有它：D 项现在是「内存 + 顶栏三读数」两条判据合在一格里，只取第一条会把另一条
+/// 的不合格吞掉（判「多条」时不许只取第一条，见模块文档第 3 条）。
+pub fn all_of(items: &[(&str, Verdict)]) -> Verdict {
+    if items.is_empty() {
+        return Verdict::unverified("没有可对账的项");
+    }
+    let mut fails: Vec<(String, String)> = Vec::new();
+    let mut whys: Vec<String> = Vec::new();
+    for (name, v) in items {
+        match v {
+            Verdict::Pass => {}
+            Verdict::Fail { expected, actual } => {
+                fails.push((format!("{name}：{expected}"), format!("{name}：{actual}")))
+            }
+            Verdict::Unverified { why } => whys.push(format!("{name}：{why}")),
+        }
+    }
+    if !fails.is_empty() {
+        let join = |v: &[(String, String)], second: bool| {
+            v.iter()
+                .map(|(e, a)| if second { a.as_str() } else { e.as_str() })
+                .collect::<Vec<_>>()
+                .join("；")
+        };
+        return Verdict::Fail {
+            expected: join(&fails, false),
+            actual: join(&fails, true),
+        };
+    }
+    if !whys.is_empty() {
+        return Verdict::unverified(whys.join("；"));
+    }
+    Verdict::Pass
+}
+
+// ---------------------------------------------------------------------------
+// A–D ④ 的另一半：屏上那一侧从哪来
+// ---------------------------------------------------------------------------
+
+/// 读数行允许的最大年龄（毫秒）。顶栏 1 s 一轮，取两个轮询周期。
+///
+/// 超过这个年龄就别拿它和「此刻的系统值」对：电量在充电时 5 s 就能动 1 pp，而容差正是
+/// 1 pp —— 把旧行当新行比，等于自己给自己制造误判。
+pub const READOUT_MAX_AGE_MS: u64 = 2_000;
+
+/// 屏上数字：`61` / `61%` → 61；`—` / 空 / 非数字 / 超 255 → `None`（**不猜**）。
+///
+/// 只认纯数字：`+61`、`-1`、`6 1`、`6.1` 全部判无 —— 这几个都不是我们画得出来的文本，
+/// 出现就说明文件被别的东西写过，宁可未核实。
+pub fn screen_percent(text: &str) -> Option<u8> {
+    let t = text.trim();
+    let t = t.strip_suffix('%').unwrap_or(t);
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.parse().ok()
+}
+
+/// 屏上 Wi-Fi 那一枚：`连` / `断` / `—`；其余（含空串）→ `None`。
+pub fn screen_wifi(text: &str) -> Option<ScreenWifi> {
+    let t = text.trim();
+    if t == BLANK {
+        return Some(ScreenWifi::Dash);
+    }
+    match t {
+        "连" => Some(ScreenWifi::On),
+        "断" => Some(ScreenWifi::Off),
+        _ => None,
+    }
+}
+
+/// 屏上那一侧：一条读数行解出来的三个值，外加这一行的时间戳。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenSide {
+    /// 顶栏写这一行时的单调毫秒（`GetTickCount64`）
+    pub at_ms: u64,
+    /// `None` = 屏上画的是 `—`
+    pub power: Option<u8>,
+    /// `None` = 屏上画的是 `—`
+    pub volume: Option<u8>,
+    /// `None` = 屏上那枚不是三个合法字之一（文件被别的东西写过）
+    pub wifi: Option<ScreenWifi>,
+}
+
+impl ScreenSide {
+    /// 从读数行解出来的 [`Readout`] 直接转 —— 不另算一遍，屏上画什么这里就是什么。
+    pub fn of(at_ms: u64, r: &Readout) -> Self {
+        Self {
+            at_ms,
+            power: screen_percent(&r.power),
+            volume: screen_percent(&r.volume),
+            wifi: screen_wifi(&r.wifi),
+        }
+    }
+}
+
+/// 系统那一侧：三个真实读数，各自可能取不到。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SystemSide {
+    /// `GetSystemPowerStatus`
+    pub power: Option<SystemBattery>,
+    /// Core Audio 主音量
+    pub volume: Option<u8>,
+    /// `GetAdaptersAddresses`
+    pub wifi: Option<WifiLink>,
+}
+
+/// A–D ④ 合成：屏上三枚对系统三侧，一次出三项、逐项报。
+///
+/// 三条前置判定各自独立（[`battery_verdict`] / [`volume_verdict`] / [`wifi_verdict`]），
+/// 这里只负责两件事：**年龄**和**合并**。年龄必须是前置 —— 一行两分钟前的 `power=61`
+/// 与此刻系统的 61% 同时成立，不能算「对上了」。
+pub fn readout_verdict(screen: Option<&ScreenSide>, system: &SystemSide, now_ms: u64) -> Verdict {
+    let Some(screen) = screen else {
+        return Verdict::unverified(format!(
+            "没读到读数行：顶栏启动时是否设了 {LOG_ENV}？文件里至少要有一条完整行"
+        ));
+    };
+    let age = match now_ms.checked_sub(screen.at_ms) {
+        Some(a) => a,
+        // 时间戳比现在还大：要么是时间戳被写坏，要么是上一次开机的残留（`GetTickCount64` 归零）
+        None => {
+            return Verdict::unverified(format!(
+                "读数行时间戳 {} 大于当前 {now_ms}：可能是上一次开机留下的文件",
+                screen.at_ms
+            ))
+        }
+    };
+    if age > READOUT_MAX_AGE_MS {
+        return Verdict::unverified(format!(
+            "读数行是 {age} ms 前的（上限 {READOUT_MAX_AGE_MS} ms），屏上此刻是什么不知道"
+        ));
+    }
+    all_of(&[
+        ("电量", battery_verdict(screen.power, system.power)),
+        ("音量", volume_verdict(screen.volume, system.volume)),
+        ("Wi-Fi", wifi_verdict(screen.wifi, system.wifi)),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +895,467 @@ mod tests {
             "FAIL"
         );
         assert!(!Verdict::unverified("x").is_pass());
+    }
+
+    // ---- 帧裁切与灰度 ----
+
+    /// 造一帧 4×4 BGRA：灰度值 = 行 * 4 + 列，B = G = R = 该值。
+    fn frame4() -> Vec<u8> {
+        let mut v = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4u8 {
+            for x in 0..4u8 {
+                let g = y * 4 + x;
+                v.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn 裁块按行取且不串行() {
+        let f = frame4();
+        let c = crop_bgra(&f, 4, 4, 1, 1, 2, 2).unwrap();
+        // 取的是 (1,1)-(2,2)：灰度 5、6 / 9、10
+        let gray = bgra_to_gray(&c);
+        assert_eq!(gray, vec![5, 6, 9, 10]);
+    }
+
+    #[test]
+    fn 裁块越界与非正尺寸都不补边() {
+        let f = frame4();
+        assert_eq!(crop_bgra(&f, 4, 4, 3, 0, 2, 1), None);
+        assert_eq!(crop_bgra(&f, 4, 4, 0, 3, 1, 2), None);
+        assert_eq!(crop_bgra(&f, 4, 4, 0, 0, 0, 1), None);
+        assert_eq!(crop_bgra(&f, 4, 4, -1, 0, 1, 1), None);
+        // 源缓冲长度不是 w*h*4
+        assert_eq!(crop_bgra(&f[..10], 4, 4, 0, 0, 1, 1), None);
+    }
+
+    #[test]
+    fn 灰度权重按_bt601_且端点不偏() {
+        // 纯黑 → 0、纯白 → 255（77+150+29 = 256，移位刚好等于原值）
+        assert_eq!(bgra_to_gray(&[0, 0, 0, 255]), vec![0]);
+        assert_eq!(bgra_to_gray(&[255, 255, 255, 255]), vec![255]);
+        // 单通道纯色：B=255 → 28、G=255 → 149、R=255 → 76
+        assert_eq!(bgra_to_gray(&[255, 0, 0, 255]), vec![28]);
+        assert_eq!(bgra_to_gray(&[0, 255, 0, 255]), vec![149]);
+        assert_eq!(bgra_to_gray(&[0, 0, 255, 255]), vec![76]);
+    }
+
+    #[test]
+    fn 灰度丢残块且长度等于像素数() {
+        assert_eq!(bgra_to_gray(&[1, 2, 3, 4, 5, 6, 7]), vec![2]); // 1 + 1 字节尾巴
+        assert!(bgra_to_gray(&[]).is_empty());
+        assert_eq!(bgra_to_gray(&frame4()).len(), 16);
+    }
+
+    // ---- 相关系数 ----
+
+    #[test]
+    fn 相关系数完全正相关是_1() {
+        let r = pearson(&[1.0, 2.0, 3.0, 4.0], &[2.0, 4.0, 6.0, 8.0]).unwrap();
+        assert!((r - 1.0).abs() < 1e-12, "r = {r}");
+    }
+
+    #[test]
+    fn 相关系数反向是负一() {
+        let r = pearson(&[1.0, 2.0, 3.0], &[9.0, 5.0, 1.0]).unwrap();
+        assert!((r + 1.0).abs() < 1e-12, "r = {r}");
+    }
+
+    #[test]
+    fn 相关系数样本不足或整片同色返回_none() {
+        assert_eq!(pearson(&[1.0], &[2.0]), None);
+        assert_eq!(pearson(&[1.0, 2.0], &[1.0]), None);
+        assert_eq!(pearson(&[], &[]), None);
+        // 一侧方差为 0：数学上无定义，必须给 None 让上层判未核实
+        assert_eq!(pearson(&[5.0, 5.0, 5.0], &[1.0, 2.0, 3.0]), None);
+    }
+
+    #[test]
+    fn 图标实测三枚的_r_都判过() {
+        assert_eq!(icon_verdict(Some(0.9741)), Verdict::Pass);
+        assert_eq!(icon_verdict(Some(0.9989)), Verdict::Pass);
+        assert_eq!(icon_verdict(Some(0.9973)), Verdict::Pass);
+        assert_eq!(icon_verdict(Some(ICON_MIN_R)), Verdict::Pass);
+    }
+
+    #[test]
+    fn 图标_r_不达标是失败并给出_r() {
+        match icon_verdict(Some(0.42)) {
+            Verdict::Fail { expected, actual } => {
+                assert!(expected.contains("0.95"));
+                assert!(actual.contains("0.4200"));
+            }
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 图标位图尺寸不一致是未核实不是失败() {
+        let v = icon_verdict_from_pixels(&[0u8, 1, 2], &[0u8, 1]);
+        assert!(matches!(v, Verdict::Unverified { .. }), "实得 {v:?}");
+        assert!(!v.is_pass());
+    }
+
+    #[test]
+    fn 图标同图重采样仍判过_占位方块判不过() {
+        // 一条灰阶渐变当「真图标」，我们这边加一点点取整噪声
+        let real: Vec<u8> = (0..=255u8).collect();
+        let ours: Vec<u8> = real.iter().map(|v| v.saturating_add(1)).collect();
+        assert_eq!(icon_verdict_from_pixels(&ours, &real), Verdict::Pass);
+        // 纯色占位方块：方差为 0 → 未核实（不是「失败」，因为相关没定义）
+        let flat = vec![200u8; 256];
+        assert!(matches!(
+            icon_verdict_from_pixels(&flat, &real),
+            Verdict::Unverified { .. }
+        ));
+    }
+
+    // ---- 缩略图格差 ----
+
+    /// 造一张 8 格棋盘图：每格由 (cx+cy) 奇偶决定 220 或 30。
+    fn checker(w: usize, h: usize, cols: usize, rows: usize, flip: bool) -> Vec<u8> {
+        let mut px = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let cx = x * cols / w;
+                let cy = y * rows / h;
+                let odd = (cx + cy) % 2 == 1;
+                let on = odd != flip;
+                px[y * w + x] = if on { 220 } else { 30 };
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn 网格均值按块取且尺寸不对返回_none() {
+        // 4×4 位图切 2×2 网格：左上 10、右上 20、左下 30、右下 40
+        let mut px = vec![0u8; 16];
+        for y in 0..4 {
+            for x in 0..4 {
+                px[y * 4 + x] = match (x < 2, y < 2) {
+                    (true, true) => 10,
+                    (false, true) => 20,
+                    (true, false) => 30,
+                    (false, false) => 40,
+                };
+            }
+        }
+        let m = grid_means(&px, 4, 4, 2, 2).unwrap();
+        assert_eq!(m, vec![10.0, 20.0, 30.0, 40.0]);
+        // 位数对不上、维为 0、网格比像素密，全返回 None
+        assert_eq!(grid_means(&px, 4, 4, 0, 2), None);
+        assert_eq!(grid_means(&px, 3, 4, 2, 2), None);
+        assert_eq!(grid_means(&px, 0, 0, 1, 1), None);
+        assert_eq!(grid_means(&px, 1, 1, 2, 1), None);
+        assert_eq!(grid_changed_cells(&[1.0], &[1.0, 2.0], 8.0), None);
+    }
+
+    #[test]
+    fn 一张棋盘反过来_64_格全不同判过() {
+        let a = checker(64, 64, THUMB_COLS, THUMB_ROWS, false);
+        let b = checker(64, 64, THUMB_COLS, THUMB_ROWS, true);
+        let v = thumbnail_verdict(&a, &b, 64, 64, THUMB_COLS, THUMB_ROWS);
+        assert_eq!(v, Verdict::Pass, "实得 {v:?}");
+    }
+
+    #[test]
+    fn 同一张缩略图两次抓帧判不过() {
+        let a = checker(64, 64, THUMB_COLS, THUMB_ROWS, false);
+        let v = thumbnail_verdict(&a, &a, 64, 64, THUMB_COLS, THUMB_ROWS);
+        match v {
+            Verdict::Fail { expected, actual } => {
+                assert!(expected.contains("40/64"));
+                assert!(actual.contains("只有 0/64"));
+            }
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 缩略图取不到格均值是未核实() {
+        let a = checker(64, 64, 8, 8, false);
+        let v = thumbnail_verdict(&a, &a[..10], 64, 64, 8, 8);
+        assert!(matches!(v, Verdict::Unverified { .. }), "实得 {v:?}");
+    }
+
+    // ---- 顶栏三枚读数 ----
+
+    #[test]
+    fn 电量四象限都对得上() {
+        assert_eq!(
+            battery_verdict(Some(61), Some(SystemBattery::Percent(61))),
+            Verdict::Pass
+        );
+        // 采样差 1 pp 算过
+        assert_eq!(
+            battery_verdict(Some(61), Some(SystemBattery::Percent(62))),
+            Verdict::Pass
+        );
+        // 无电池时画 — 才对
+        assert_eq!(
+            battery_verdict(None, Some(SystemBattery::NoBattery)),
+            Verdict::Pass
+        );
+        // 无电池却画了 0%：这是「台式机画成没电」的坑
+        let v = battery_verdict(Some(0), Some(SystemBattery::NoBattery));
+        assert!(matches!(v, Verdict::Fail { .. }), "实得 {v:?}");
+        // 有电池却画 —：读数没接上
+        let v = battery_verdict(None, Some(SystemBattery::Percent(66)));
+        assert!(matches!(v, Verdict::Fail { .. }), "实得 {v:?}");
+        // 差 2 pp 超容差
+        assert!(!battery_verdict(Some(61), Some(SystemBattery::Percent(63))).is_pass());
+        // 系统侧没取到：未核实
+        assert!(matches!(
+            battery_verdict(Some(61), None),
+            Verdict::Unverified { .. }
+        ));
+    }
+
+    #[test]
+    fn 音量两档容差与缺失() {
+        assert_eq!(volume_verdict(Some(10), Some(10)), Verdict::Pass);
+        assert_eq!(volume_verdict(Some(10), Some(12)), Verdict::Pass);
+        let v = volume_verdict(Some(10), Some(30));
+        match v {
+            Verdict::Fail { actual, .. } => assert!(actual.contains("差 20")),
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+        assert!(matches!(
+            volume_verdict(None, Some(10)),
+            Verdict::Unverified { .. }
+        ));
+        assert!(matches!(
+            volume_verdict(Some(10), None),
+            Verdict::Unverified { .. }
+        ));
+    }
+
+    #[test]
+    fn 无线三态与台式机写断的错() {
+        // 无适配器 → —
+        assert_eq!(
+            wifi_verdict(Some(ScreenWifi::Dash), Some(WifiLink::NoWirelessAdapter)),
+            Verdict::Pass
+        );
+        // 台式机上画「断」是错的（这正是 A–D ④ 要抓的）
+        let v = wifi_verdict(Some(ScreenWifi::Off), Some(WifiLink::NoWirelessAdapter));
+        match v {
+            Verdict::Fail { expected, actual } => {
+                assert!(expected.contains("不是「断」"));
+                assert!(actual.contains("断"));
+            }
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+        // 只有有线（适配器在、全 down）→ 断，画「—」反而不对
+        assert_eq!(
+            wifi_verdict(Some(ScreenWifi::Off), Some(WifiLink::Down)),
+            Verdict::Pass
+        );
+        assert!(!wifi_verdict(Some(ScreenWifi::Dash), Some(WifiLink::Down)).is_pass());
+        // 有线 + 无线都通、无线 up → 连
+        assert_eq!(
+            wifi_verdict(Some(ScreenWifi::On), Some(WifiLink::Up)),
+            Verdict::Pass
+        );
+        assert!(!wifi_verdict(Some(ScreenWifi::On), Some(WifiLink::Down)).is_pass());
+        // 两侧缺失都是未核实
+        assert!(matches!(
+            wifi_verdict(None, Some(WifiLink::Up)),
+            Verdict::Unverified { .. }
+        ));
+        assert!(matches!(
+            wifi_verdict(Some(ScreenWifi::On), None),
+            Verdict::Unverified { .. }
+        ));
+        assert_eq!(ScreenWifi::Dash.word(), "—");
+    }
+
+    // ---------------- 读数行 → 屏上那一侧 ----------------
+
+    fn line_readout(power: &str, volume: &str, wifi: &str) -> Readout {
+        Readout {
+            power: power.into(),
+            volume: volume.into(),
+            wifi: wifi.into(),
+        }
+    }
+
+    #[test]
+    fn 屏上数字带不带百分号都认() {
+        assert_eq!(screen_percent("61"), Some(61));
+        assert_eq!(screen_percent("61%"), Some(61));
+        assert_eq!(screen_percent(" 0 "), Some(0));
+        assert_eq!(screen_percent("100"), Some(100));
+    }
+
+    #[test]
+    fn 屏上数字的垃圾一律判无() {
+        for t in [
+            "—", "", "   ", "abc", "-1", "+61", "6 1", "6.1", "61%%", "256",
+        ] {
+            assert_eq!(screen_percent(t), None, "`{t}` 不该给出数字");
+        }
+    }
+
+    #[test]
+    fn 屏上wifi三态与垃圾() {
+        assert_eq!(screen_wifi("连"), Some(ScreenWifi::On));
+        assert_eq!(screen_wifi("断"), Some(ScreenWifi::Off));
+        assert_eq!(screen_wifi("—"), Some(ScreenWifi::Dash));
+        assert_eq!(screen_wifi(" 连 "), Some(ScreenWifi::On));
+        for t in ["", "开", "yes", "Connect"] {
+            assert_eq!(screen_wifi(t), None, "`{t}` 不该给出三态");
+        }
+    }
+
+    #[test]
+    fn 屏侧转换_横线是_none_而不是零() {
+        let s = ScreenSide::of(1_000, &line_readout("—", "—", "—"));
+        assert_eq!(
+            (s.power, s.volume, s.wifi),
+            (None, None, Some(ScreenWifi::Dash))
+        );
+        let s = ScreenSide::of(1_000, &line_readout("0", "0", "断"));
+        assert_eq!((s.power, s.volume), (Some(0), Some(0)));
+    }
+
+    // ---------------- 三项合并 ----------------
+
+    #[test]
+    fn 三项全对上才算过() {
+        let screen = ScreenSide::of(1_000, &line_readout("61", "10", "连"));
+        let system = SystemSide {
+            power: Some(SystemBattery::Percent(61)),
+            volume: Some(10),
+            wifi: Some(WifiLink::Up),
+        };
+        assert_eq!(
+            readout_verdict(Some(&screen), &system, 1_500),
+            Verdict::Pass
+        );
+    }
+
+    #[test]
+    fn 一项对不上就整体失败且点名是哪项() {
+        let screen = ScreenSide::of(1_000, &line_readout("61", "70", "连"));
+        let system = SystemSide {
+            power: Some(SystemBattery::Percent(61)),
+            volume: Some(10),
+            wifi: Some(WifiLink::Up),
+        };
+        match readout_verdict(Some(&screen), &system, 1_500) {
+            Verdict::Fail { expected, actual } => {
+                assert!(expected.contains("音量"), "expected={expected}");
+                assert!(actual.contains("音量"), "actual={actual}");
+                assert!(
+                    !expected.contains("电量"),
+                    "电量对上了不该被点名：{expected}"
+                );
+            }
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 多项失败全部报出来() {
+        let screen = ScreenSide::of(1_000, &line_readout("61", "70", "断"));
+        let system = SystemSide {
+            power: Some(SystemBattery::Percent(61)),
+            volume: Some(10),
+            wifi: Some(WifiLink::Up),
+        };
+        match readout_verdict(Some(&screen), &system, 1_500) {
+            Verdict::Fail { actual, .. } => {
+                assert!(actual.contains("音量"));
+                assert!(actual.contains("Wi-Fi"));
+            }
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 对上的项与未核实的项混在一起时整体未核实() {
+        let screen = ScreenSide::of(1_000, &line_readout("61", "10", "连"));
+        let system = SystemSide {
+            power: Some(SystemBattery::Percent(61)),
+            volume: None,
+            wifi: Some(WifiLink::Up),
+        };
+        match readout_verdict(Some(&screen), &system, 1_500) {
+            Verdict::Unverified { why } => assert!(why.contains("音量"), "why={why}"),
+            other => panic!("应为 Unverified，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 台式机无电池_屏上横线算对上() {
+        let screen = ScreenSide::of(1_000, &line_readout("—", "0", "—"));
+        let system = SystemSide {
+            power: Some(SystemBattery::NoBattery),
+            volume: Some(0),
+            wifi: Some(WifiLink::NoWirelessAdapter),
+        };
+        assert_eq!(
+            readout_verdict(Some(&screen), &system, 1_500),
+            Verdict::Pass
+        );
+    }
+
+    #[test]
+    fn 读数行太旧或来自上一次开机都判未核实() {
+        let screen = ScreenSide::of(1_000, &line_readout("61", "10", "连"));
+        let system = SystemSide {
+            power: Some(SystemBattery::Percent(61)),
+            volume: Some(10),
+            wifi: Some(WifiLink::Up),
+        };
+        // 刚好到上限算还能用，超过上限就不知道屏上此刻是什么
+        assert_eq!(
+            readout_verdict(Some(&screen), &system, 1_000 + READOUT_MAX_AGE_MS),
+            Verdict::Pass
+        );
+        match readout_verdict(Some(&screen), &system, 1_000 + READOUT_MAX_AGE_MS + 1) {
+            Verdict::Unverified { why } => assert!(why.contains("前的"), "why={why}"),
+            other => panic!("应为 Unverified，实得 {other:?}"),
+        }
+        // 时间戳比现在还大：上一次开机留下的文件
+        assert!(matches!(
+            readout_verdict(Some(&screen), &system, 500),
+            Verdict::Unverified { .. }
+        ));
+    }
+
+    #[test]
+    fn 没读数行判未核实并说明要设什么() {
+        match readout_verdict(None, &SystemSide::default(), 1_000) {
+            Verdict::Unverified { why } => assert!(why.contains(LOG_ENV), "why={why}"),
+            other => panic!("应为 Unverified，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 空表不当过() {
+        assert!(matches!(all_of(&[]), Verdict::Unverified { .. }));
+        assert_eq!(all_of(&[("a", Verdict::Pass)]), Verdict::Pass);
+        assert!(matches!(
+            all_of(&[("a", Verdict::Pass), ("b", Verdict::unverified("x"))]),
+            Verdict::Unverified { .. }
+        ));
+        assert!(matches!(
+            all_of(&[
+                ("a", Verdict::unverified("x")),
+                (
+                    "b",
+                    Verdict::Fail {
+                        expected: "e".into(),
+                        actual: "z".into()
+                    }
+                )
+            ]),
+            Verdict::Fail { .. }
+        ));
     }
 }

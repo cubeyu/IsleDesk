@@ -8,14 +8,20 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# 判定逻辑只用 std；取证与真实读数才需要 Windows。
-[target.'cfg(windows)'.dependencies]
+# `isle-core` 不是 Windows 专有：读数行的解与三枚文本的类型都在里面，判定要复用它
+# （第二份解析器迟早与写侧分叉）。`isle-win32` 才是只有取证/真实读数需要的。
+[dependencies]
 isle-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 isle-win32 = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Power",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

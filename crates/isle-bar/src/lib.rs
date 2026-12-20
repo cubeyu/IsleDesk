@@ -696,6 +696,15 @@ impl BarState {
             return false;
         }
         self.texts = texts;
+        // 屏上那三个字原样落一行（只在设了 `ISLED_READOUT_LOG` 时写）：A–D ④ 的「屏上」
+        // 一侧因此不用 OCR。写失败只吞掉这一次 —— 诊断口坏掉不该影响顶栏。
+        if let Some(path) = isle_core::readout::log_path() {
+            let _ = isle_core::readout::append(
+                &path,
+                now_ms(),
+                &isle_core::readout::Readout::of(&self.texts),
+            );
+        }
         self.layout_widgets();
         self.widget_updates = self.widget_updates.saturating_add(1);
         true

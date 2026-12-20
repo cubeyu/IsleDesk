@@ -4,7 +4,11 @@
 //! - A 启窗：四表面窗口都在、`isled.exe` 进程在（**不自己起进程**，起进程仍归人工）；
 //! - B 玻璃活性：同一窗口两帧的像素差；
 //! - C 悬停时序：`WM_MOUSEMOVE` 直投后按 25 ms 采宽，看多久到 480 / 回 192；
-//! - D 读数对账：`isle_core::sysctl::mem_percent(read_memory())` 与外部给的同一时刻值比。
+//! - D 读数对账：两条判据合成一格 —— ① `isle_core::sysctl::mem_percent(read_memory())` 与外部
+//!   给的同一时刻值比；② 顶栏三枚读数（电量 / 音量 / Wi-Fi）与系统三侧比。第②条屏上那一侧
+//!   读 `ISLED_READOUT_LOG` 那行（顶栏自己落的同一份文本），**不靠 OCR**。
+//! - M 媒体对账（A–D ① 的另一半）：岛屏上两行 / 状态 / 进度比，与 `isle_win32::media::snapshot()`
+//!   同一时刻的 GSMTC 读数比。屏上那一侧读 `ISLED_MEDIA_LOG` 的最后一条完整行，同样不靠 OCR。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -28,6 +32,10 @@ pub struct Args {
     pub which: Vec<String>,
     pub evidence_dir: PathBuf,
     pub mem_external: Option<f64>,
+    /// 顶栏读数行文件（`--readout`，缺省取 `ISLED_READOUT_LOG`）。
+    pub readout_log: Option<PathBuf>,
+    /// 媒体读数行文件（`--media-log`，缺省取 `ISLED_MEDIA_LOG`）。
+    pub media_log: Option<PathBuf>,
 }
 
 struct Report {
@@ -49,14 +57,16 @@ pub fn go(args: Args) -> i32 {
             "b" => reports.push(check_b(&args)),
             "c" => reports.push(check_c(&args)),
             "d" => reports.push(check_d(&args)),
+            "m" => reports.push(check_media(&args)),
             "all" => {
                 reports.push(check_a(&args));
                 reports.push(check_b(&args));
                 reports.push(check_c(&args));
                 reports.push(check_d(&args));
+                reports.push(check_media(&args));
             }
             other => {
-                eprintln!("不认识的项 `{other}`（只认 a / b / c / d / all）");
+                eprintln!("不认识的项 `{other}`（只认 a / b / c / d / m / all）");
                 return 9;
             }
         }
@@ -69,15 +79,24 @@ pub fn go(args: Args) -> i32 {
 fn print_table(reports: &[Report]) {
     println!("{:<6}{:<8}说明", "项", "结论");
     for r in reports {
-        let detail = match &r.verdict {
-            Verdict::Pass => "判据满足".to_string(),
-            Verdict::Fail { expected, actual } => format!("期望 {expected}；实得 {actual}"),
-            Verdict::Unverified { why } => format!("未核实：{why}"),
-        };
-        println!("{:<6}{:<8}{}", r.name, r.verdict.label(), detail);
+        println!(
+            "{:<6}{:<8}{}",
+            r.name,
+            r.verdict.label(),
+            detail(&r.verdict)
+        );
         for line in &r.evidence {
             println!("        · {line}");
         }
+    }
+}
+
+/// 一条判定的说明文本。打印表与证据行共用一份，别让两处各写一遍措辞。
+fn detail(v: &Verdict) -> String {
+    match v {
+        Verdict::Pass => "判据满足".to_string(),
+        Verdict::Fail { expected, actual } => format!("期望 {expected}；实得 {actual}"),
+        Verdict::Unverified { why } => format!("未核实：{why}"),
     }
 }
 
@@ -240,6 +259,8 @@ fn check_c(_args: &Args) -> Report {
 
 fn check_d(args: &Args) -> Report {
     let mut evidence = Vec::new();
+
+    // ① 内存：我们的读数对任务管理器同一时刻的值（外部值只能人工给）。
     let ours = isle_win32::sysctl::read_memory()
         .and_then(|(avail, total)| isle_core::sysctl::mem_percent(avail, total));
     evidence.push(format!("本机读数 mem_percent = {ours:?}"));
@@ -247,9 +268,140 @@ fn check_d(args: &Args) -> Report {
         Some(v) => format!("外部（任务管理器）同一时刻值 = {v:.1}%"),
         None => "外部值没给（`--mem-external <百分点>`）".to_string(),
     });
-    let verdict = judge::mem_verdict(ours, args.mem_external);
+    let mem = judge::mem_verdict(ours, args.mem_external);
+    evidence.push(format!("内存：{} {}", mem.label(), detail(&mem)));
+
+    // ② 顶栏三枚：屏上那一侧读顶栏自己落的那行，不再靠 OCR（抓帧里是像素，没有 OCR 就没有
+    // 「屏上写的是几」；第二十一批起顶栏把同一份 SystemTexts 落进 ISLED_READOUT_LOG）。
+    let (line, where_from) = match args.readout_log.as_deref() {
+        None => (
+            None,
+            format!(
+                "读数文件没给（`--readout <路径>` 或环境变量 {}）",
+                isle_core::readout::LOG_ENV
+            ),
+        ),
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(text) => (
+                isle_core::readout::last(&text),
+                format!("读数文件 {}", p.display()),
+            ),
+            Err(e) => (None, format!("读数文件 {} 读不了：{e}", p.display())),
+        },
+    };
+    evidence.push(where_from);
+    let screen = line.as_ref().map(|(ms, r)| judge::ScreenSide::of(*ms, r));
+    if let Some((ms, r)) = &line {
+        evidence.push(format!(
+            "屏上读数（t={ms}）：power={} volume={} wifi={}",
+            r.power, r.volume, r.wifi
+        ));
+    }
+    let system = judge::SystemSide {
+        power: evidence::power_status(),
+        volume: evidence::volume_percent(),
+        wifi: evidence::wifi_link(),
+    };
+    evidence.push(format!(
+        "系统侧：电量 {:?} / 音量 {:?} / 无线 {:?}",
+        system.power, system.volume, system.wifi
+    ));
+    let readout = judge::readout_verdict(screen.as_ref(), &system, evidence::now_ms());
+    evidence.push(format!(
+        "顶栏三读数：{} {}",
+        readout.label(),
+        detail(&readout)
+    ));
+
+    let verdict = judge::all_of(&[("内存", mem), ("顶栏三读数", readout)]);
     Report {
         name: "D 读数".to_string(),
+        verdict,
+        evidence,
+    }
+}
+
+/// GSMTC 读数 → 判定侧的系统值。空字符串一律当缺失（GSMTC 常给空串而不是 `None`）。
+fn system_media_of(np: &isle_win32::media::NowPlaying) -> verify_rig::media::SystemMedia {
+    let opt = |s: &str| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    };
+    verify_rig::media::SystemMedia {
+        track: isle_core::media::Track {
+            title: np.title.clone(),
+            artist: opt(&np.artist),
+            album: opt(&np.album),
+        },
+        playback: isle_core::media::Playback::from_status(np.status),
+        position_s: np.position,
+        duration_s: np.duration,
+    }
+}
+
+/// A–D ① 的另一半：屏上两行 / 状态 / 进度比 对同一次 GSMTC 读数。
+///
+/// 屏上那一侧不抓帧、不 OCR：岛自己把画出去的那两行落进 `ISLED_MEDIA_LOG`（第六十四批），
+/// 这里读最后一条完整行。行龄与「状态词可解」由 `media::media_log_verdict` 先过一遍 ——
+/// 过期或不合法的行判「未核实」，不拿它和此刻的系统值比。
+fn check_media(args: &Args) -> Report {
+    let mut evidence = Vec::new();
+
+    let (text, where_from) = match args.media_log.as_deref() {
+        None => (
+            None,
+            format!(
+                "媒体读数文件没给（`--media-log <路径>` 或环境变量 {}）",
+                isle_core::media_log::LOG_ENV
+            ),
+        ),
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(text) => (Some(text), format!("媒体读数文件 {}", p.display())),
+            Err(e) => (None, format!("媒体读数文件 {} 读不了：{e}", p.display())),
+        },
+    };
+    evidence.push(where_from);
+    if let Some((ms, line)) = text.as_deref().and_then(isle_core::media_log::last) {
+        evidence.push(format!(
+            "落盘（t={ms}）：state={} ratio={:?} line1={} line2={:?}",
+            line.state.word(),
+            line.ratio_pct,
+            line.line1,
+            line.line2
+        ));
+    }
+
+    let now = match isle_win32::media::snapshot() {
+        Some(np) => {
+            evidence.push(format!(
+                "GSMTC：status={} title={} artist={:?} album={:?} pos={:.1}s dur={:.1}s",
+                np.status, np.title, np.artist, np.album, np.position, np.duration
+            ));
+            np
+        }
+        None => {
+            evidence.push("GSMTC 这次没有会话说得出在放什么（`snapshot()` 返回 None）".to_string());
+            return Report {
+                name: "M 媒体".to_string(),
+                verdict: Verdict::unverified("系统侧读不到当前曲目 —— 先在本机放一首歌再跑这一项"),
+                evidence,
+            };
+        }
+    };
+
+    let system = system_media_of(&now);
+    let text = match &text {
+        Some(t) => t.as_str(),
+        None => "",
+    };
+    let verdict = verify_rig::media::media_log_verdict(text, evidence::now_ms(), &system);
+    evidence.push(format!(
+        "媒体对账：{} {}",
+        verdict.label(),
+        detail(&verdict)
+    ));
+    Report {
+        name: "M 媒体".to_string(),
         verdict,
         evidence,
     }

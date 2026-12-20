@@ -24,6 +24,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub enum ConfigError {
     #[error("读取配置失败：{0}")]
     Io(#[from] std::io::Error),
+    #[error("写入配置失败：{0}")]
+    Write(std::io::Error),
     #[error("解析 TOML 失败：{0}")]
     Parse(String),
     #[error("配置迁移失败：{0}")]
@@ -886,6 +888,103 @@ fn detect_old_version(text: &str) -> Option<u32> {
 }
 
 // ---------------------------------------------------------------------------
+// 写入
+// ---------------------------------------------------------------------------
+
+/// 一次写入的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreOutcome {
+    /// 盘上已经是这份内容：没碰盘，也没产生备份。
+    Unchanged,
+    /// 已经落盘。
+    Written {
+        /// 写进去的字节数（含注释头）
+        bytes: usize,
+        /// 被替换的那份的备份路径（`config.toml.bak-<时间戳>`）；新建文件时为 `None`
+        backup: Option<PathBuf>,
+    },
+}
+
+/// 把配置写到 `path`。
+///
+/// 四条契约，每条对着一个已知会出事的场景：
+///
+/// 1. **先自检再写**：`to_toml()` 的产物必须能被 [`Config::parse`] 原样读回，读不回
+///    就不写盘 —— 否则「存进去、下次读不出来」的表现是配置静默回默认值，用户不知道
+///    发生过什么。
+/// 2. **内容没变不碰盘**：内核用 `ReadDirectoryChangesW` 守着 `%APPDATA%\IsleDesk`，
+///    任何一次写都会在 200 ms 去抖后触发表面重建。设置台在轮询里重复保存同一份配置
+///    不该让四个表面跟着抖。
+/// 3. **先备份再替换**：原文件存在就先复制一份 `.bak-<时间戳>`（[`backup_config`]）。
+///    备份失败就中止，不碰原文件。
+/// 4. **原子替换**：先写同目录的 `<文件名>.tmp`，再 `rename` 盖上去。直接覆盖时进程
+///    中途被杀或磁盘写满，留下的半截文件下次 [`load`] 判 `fatal`，整份配置回默认值。
+///    `rename` 在 Windows 上走 `MOVEFILE_REPLACE_EXISTING`，能覆盖已存在文件；目标
+///    被别的进程独占打开时会失败 —— 如实报错，不假装写成功。
+///
+/// 没做的一件事：**不 fsync**。掉电窗口还在（`rename` 之后内容可能还没进盘）。这一层
+/// 要么做全套（含父目录 fsync，Windows 上没有等价物），要么不做；半个 `sync_all` 只会
+/// 让人以为保住了。
+pub fn store(path: &Path, cfg: &Config) -> Result<StoreOutcome, ConfigError> {
+    // 结构版本高于本程序：写下去等于把用户的配置文件锁成「下次启动读不了」。
+    if cfg.schema_version > SCHEMA_VERSION {
+        return Err(ConfigError::Migration(MigrationError::UnsupportedVersion {
+            file: cfg.schema_version,
+            code: SCHEMA_VERSION,
+        }));
+    }
+    let text = cfg.to_toml()?;
+    let (back, _) = Config::parse(&text)?;
+    if back != *cfg {
+        return Err(ConfigError::Serialize(
+            "序列化往返不一致（写进去读不回原值），拒绝写盘".into(),
+        ));
+    }
+
+    match std::fs::read_to_string(path) {
+        Ok(old) if old == text => return Ok(StoreOutcome::Unchanged),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // 读不动（被独占打开、没权限）不许当成「空」直接盖掉。
+        Err(e) => return Err(ConfigError::Write(e)),
+    }
+    let existed = path.is_file();
+
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(ConfigError::Write)?;
+        }
+    }
+
+    let backup = if existed {
+        Some(backup_config(path).map_err(ConfigError::Write)?)
+    } else {
+        None
+    };
+
+    let tmp = tmp_path(path);
+    if let Err(e) = std::fs::write(&tmp, text.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ConfigError::Write(e));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ConfigError::Write(e));
+    }
+    Ok(StoreOutcome::Written {
+        bytes: text.len(),
+        backup,
+    })
+}
+
+/// 同目录临时文件：`<文件名>.tmp`。放同目录是为了让 `rename` 落在同一个卷上。
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+// ---------------------------------------------------------------------------
 // 迁移
 // ---------------------------------------------------------------------------
 
@@ -1383,5 +1482,145 @@ lon = 114.0
         assert!(issues.iter().any(|i| i.key == "dock.toggle_hotkey"));
         let (fixed, _) = cfg.sanitized();
         assert_eq!(fixed.dock.toggle_hotkey, "Ctrl+Alt+D");
+    }
+
+    // -----------------------------------------------------------------------
+    // 写入侧（store）
+    // -----------------------------------------------------------------------
+
+    /// 每个测试一个独立临时目录，`Drop` 时整个删掉。
+    struct TmpDir(PathBuf);
+
+    impl TmpDir {
+        fn new(tag: &str) -> Self {
+            let mut p = std::env::temp_dir();
+            p.push(format!("isledesk-store-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).expect("建临时目录");
+            TmpDir(p)
+        }
+
+        fn config(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+
+        /// 目录里除 `config.toml` 之外还剩哪些文件名（用来看备份与 tmp 残留）。
+        fn others(&self) -> Vec<String> {
+            let mut out: Vec<String> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != "config.toml")
+                .collect();
+            out.sort();
+            out
+        }
+    }
+
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tweaked() -> Config {
+        let mut cfg = Config::default();
+        cfg.appearance.lat = 31.2304;
+        cfg.appearance.lon = 121.4737;
+        cfg
+    }
+
+    #[test]
+    fn store_写下去能原样读回且不留备份与残留() {
+        let d = TmpDir::new("roundtrip");
+        let cfg = tweaked();
+        let out = store(&d.config(), &cfg).unwrap();
+        let StoreOutcome::Written { bytes, backup } = out else {
+            panic!("首次写应该是 Written，实得 {out:?}");
+        };
+        assert_eq!(backup, None, "新建文件不该有备份");
+        assert!(bytes > 0);
+        assert_eq!(d.others(), Vec::<String>::new(), "不许留 .tmp");
+
+        let loaded = load(&d.config());
+        assert_eq!(loaded.fatal, None);
+        assert_eq!(loaded.config, cfg, "写进去的要读回原值");
+        assert_eq!(loaded.source, Some(d.config()));
+    }
+
+    #[test]
+    fn store_内容没变不碰盘() {
+        let d = TmpDir::new("unchanged");
+        let cfg = tweaked();
+        store(&d.config(), &cfg).unwrap();
+        let before = std::fs::metadata(d.config()).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(store(&d.config(), &cfg).unwrap(), StoreOutcome::Unchanged);
+        let after = std::fs::metadata(d.config()).unwrap().modified().unwrap();
+        assert_eq!(before, after, "Unchanged 不许重写（内核靠 mtime 判变化）");
+        assert_eq!(d.others(), Vec::<String>::new(), "Unchanged 不许产生备份");
+    }
+
+    #[test]
+    fn store_内容变了先留一份旧的再替换() {
+        let d = TmpDir::new("backup");
+        let first = Config::default();
+        store(&d.config(), &first).unwrap();
+        let old_text = std::fs::read_to_string(d.config()).unwrap();
+
+        let second = tweaked();
+        let StoreOutcome::Written { backup, .. } = store(&d.config(), &second).unwrap() else {
+            panic!("内容变了必须真写");
+        };
+        let backup = backup.expect("替换已有文件必须备份");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            old_text,
+            "备份内容必须是替换前那份"
+        );
+        assert_eq!(load(&d.config()).config, second);
+        assert!(d.others().iter().all(|n| n.contains(".bak-")));
+    }
+
+    #[test]
+    fn store_目录不存在会建出来() {
+        let d = TmpDir::new("mkdir");
+        let nested = d.0.join("a").join("b").join("config.toml");
+        store(&nested, &tweaked()).unwrap();
+        assert!(nested.is_file());
+    }
+
+    #[test]
+    fn store_写不进去时报错且不动原文件() {
+        let d = TmpDir::new("fail");
+        let cfg = tweaked();
+        store(&d.config(), &cfg).unwrap();
+        let before = std::fs::read_to_string(d.config()).unwrap();
+
+        // 上次崩溃留下的怪东西：`.tmp` 位置上是个目录，`File::create` 必然失败。
+        std::fs::create_dir_all(d.0.join("config.toml.tmp")).unwrap();
+        let err = store(&d.config(), &Config::default()).unwrap_err();
+        assert!(matches!(err, ConfigError::Write(_)), "实得 {err:?}");
+        assert_eq!(
+            std::fs::read_to_string(d.config()).unwrap(),
+            before,
+            "写失败不许把原文件弄坏"
+        );
+    }
+
+    #[test]
+    fn store_拒写高于本程序的版本() {
+        let d = TmpDir::new("future");
+        let mut cfg = tweaked();
+        cfg.schema_version = SCHEMA_VERSION + 1;
+        let err = store(&d.config(), &cfg).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::Migration(MigrationError::UnsupportedVersion { .. })
+            ),
+            "实得 {err:?}"
+        );
+        assert!(!d.config().exists(), "拒写时一个字节都不许落盘");
     }
 }

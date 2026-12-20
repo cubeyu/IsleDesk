@@ -50,6 +50,30 @@ impl Playback {
         }
     }
 
+    /// 状态词（小写 token）。屏上画的是三角 / 双竖条，不画词 —— 词只进对账文件与日志。
+    ///
+    /// 词表在这里定死，`verify-rig` 与 `media_log` 都调它：判定侧不许另写一套拼写。
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Paused => "paused",
+            Self::Stopped => "stopped",
+            Self::Closed => "closed",
+        }
+    }
+
+    /// 词 → 状态。只认 [`Playback::word`] 写出去的四个词：大小写不同、别名一律当不认识
+    /// （宁可未核实，也不把别的程序写的词当自己的读数）。
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word.trim() {
+            "playing" => Some(Self::Playing),
+            "paused" => Some(Self::Paused),
+            "stopped" => Some(Self::Stopped),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
     /// 曲目区该画什么图标。
     pub fn glyph(self) -> Glyph {
         match self {
@@ -492,6 +516,22 @@ fn playback_of(glyph: Glyph) -> Playback {
 /// 控制指令的等待上限（毫秒）。`wait_strict` 与日志文案共用这一个数。
 pub const CONTROL_WAIT_MS: u64 = 400;
 
+/// 媒体传输指令（三手）。
+///
+/// 定在 core 而不是 `isle-win32`：它一个 WinRT 类型都不带，却要被**三处**共用 —— Windows 侧
+/// 发指令（`isle-win32::media::control`）、岛与 `isled.exe` 发完记日志、`verify-rig` 判 ②。
+/// 放在 win32 里，另外两处就得各写一套「Prev / Previous」的映射，那正是词表漂移的开始。
+/// `isle-win32::media` 用 `pub use` 把它原样转出去，调用点的写法不变。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// 播放 / 暂停
+    TogglePlayPause,
+    /// 下一首
+    Next,
+    /// 上一首
+    Previous,
+}
+
 /// 一次传输指令的结论。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportOutcome {
@@ -565,6 +605,21 @@ pub fn hresult_hex(code: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 状态词四向互转且别名不认() {
+        for p in [
+            Playback::Playing,
+            Playback::Paused,
+            Playback::Stopped,
+            Playback::Closed,
+        ] {
+            assert_eq!(Playback::from_word(p.word()), Some(p));
+        }
+        assert_eq!(Playback::from_word("Playing"), None);
+        assert_eq!(Playback::from_word("play"), None);
+        assert_eq!(Playback::from_word(""), None);
+    }
 
     const D144: u32 = 144;
 
