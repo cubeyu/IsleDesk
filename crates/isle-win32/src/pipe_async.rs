@@ -188,11 +188,18 @@ impl Op {
     pub fn result(&self, pipe: &PipeAsync) -> (u32, u32) {
         let mut n: u32 = 0;
         let ok = unsafe { GetOverlappedResult(pipe.handle, self.ov.as_ref(), &mut n, 0) };
-        if ok != 0 {
+        let got = if ok != 0 {
             (0, n)
         } else {
             (unsafe { GetLastError() }, n)
-        }
+        };
+        // 同步完成时，内核在 `WriteFile` / `ReadFile` 返回之前就把完成事件点亮了，而这条路
+        // 上没有人等过它：信号一直留着，下一次三句柄等待会把它读成「这一侧完成了」，宿主
+        // 在那一侧还是 `Idle` 时就炸（第六十六批合进 main 后第一次在真 Windows 上跑，
+        // `pipe_driver` 那条健康请求测试就是这么挂的）。`prepare` 只清「发之前」的残留，
+        // 清不到「同步完成留下的」，收结果这一处是所有路径都必经的位置，就在这里收掉。
+        self.done.clear();
+        got
     }
 
     /// 完成事件本身。三句柄等待（`wait_io_rw`）要它，别处不用。

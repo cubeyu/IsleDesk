@@ -47,6 +47,41 @@ pub const WRITE_WAIT_MS: u32 = 2_000;
 /// `CreateFileW` 拿 `ERROR_FILE_NOT_FOUND`（内核还没起）时的重试间隔。
 pub const CONNECT_SLEEP_MS: u64 = 20;
 
+/// 这个错码是不是「对端没了」。
+///
+/// 真机上对端走掉时给的码不止 109：`DisconnectNamedPipe` 之后客户端那次 `ReadFile`
+/// 拿到的是 **233**（`ERROR_PIPE_NOT_CONNECTED`），不再有 0 字节那条路。只看 109 的话，
+/// 同一件事在这里报成「真错」，`settings_client` 就会把它记成 `Io(233)` 而不是
+/// `Closed` —— 状态机看着还在连着，下一次写才炸。判定不另写一套，直接用
+/// [`pipe_io::io_kind`] 那张表：那边已经把 109 / 232 / 233 定成了 `BrokenPipe`。
+fn gone(code: u32) -> bool {
+    pipe_io::io_kind(code) == std::io::ErrorKind::BrokenPipe
+}
+
+/// 写侧遇到「对端没了」的码，归成 109 报出去。
+///
+/// 写失败本来就是要报错的，这里不改成别的语义，只是把同一个事实的几个码收成一个，
+/// 否则上层要按 109 / 232 / 233 各写一遍分支。
+fn write_err(code: u32) -> i32 {
+    if gone(code) {
+        pipe_io::ERROR_BROKEN_PIPE as i32
+    } else {
+        code as i32
+    }
+}
+
+/// 读侧遇到「对端没了」的码，直接报 `Closed`。
+///
+/// `Incoming` 里本来就有「对端关了」这一档，同一个事实不该在 0 字节时走 `Closed`、
+/// 在 233 时走错误码 —— 两条路的区别只是内核当时肯不肯给 0。
+fn read_err(code: u32) -> Result<Incoming, i32> {
+    if gone(code) {
+        Ok(Incoming::Closed)
+    } else {
+        Err(code as i32)
+    }
+}
+
 /// 把读到的一段搬进调用方的 `buf`，装不下的尾巴追加进 `spare`。
 ///
 /// 做成自由函数而不是 `&mut self` 的方法：读缓冲在 `self.read` 里，`filled(n)` 借的是
@@ -160,7 +195,7 @@ impl Link for PipeLink {
                 // 同步写完也要取结果：字节数只在 GetOverlappedResult 里
                 let (code, n) = self.write.result(&self.pipe);
                 if code != 0 {
-                    return Err(code as i32);
+                    return Err(write_err(code));
                 }
                 n
             } else if code == pipe_io::ERROR_IO_PENDING {
@@ -168,7 +203,7 @@ impl Link for PipeLink {
                     Pending::Done => {
                         let (code, n) = self.write.result(&self.pipe);
                         if code != 0 {
-                            return Err(code as i32);
+                            return Err(write_err(code));
                         }
                         n
                     }
@@ -180,7 +215,7 @@ impl Link for PipeLink {
                     }
                 }
             } else {
-                return Err(code as i32);
+                return Err(write_err(code));
             };
             if n == 0 {
                 // 0 字节写成功 = 对面关了但不肯报错，按「管道没了」处理
@@ -205,7 +240,7 @@ impl Link for PipeLink {
         let n = if code == 0 {
             let (code, n) = self.read.result(&self.pipe);
             if code != 0 {
-                return Err(code as i32);
+                return read_err(code);
             }
             n
         } else if code == pipe_io::ERROR_IO_PENDING {
@@ -213,7 +248,7 @@ impl Link for PipeLink {
                 Pending::Done => {
                     let (code, n) = self.read.result(&self.pipe);
                     if code != 0 {
-                        return Err(code as i32);
+                        return read_err(code);
                     }
                     n
                 }
@@ -230,7 +265,7 @@ impl Link for PipeLink {
                 }
             }
         } else {
-            return Err(code as i32);
+            return read_err(code);
         };
 
         if n == 0 {
@@ -338,6 +373,28 @@ mod tests {
                 assert_eq!(e.op, "CreateFileW");
                 assert_eq!(e.code, ERROR_FILE_NOT_FOUND);
             }
+        }
+    }
+
+    /// 断连码归口：109 / 232 / 233 是同一件事，别的码不是。
+    ///
+    /// 真机上「对端关掉读侧」给的是 233，不是 109 —— 这条测试把那张表钉住，不再靠
+    /// 「Windows 大概给 109」这种印象写分支。
+    #[test]
+    fn 断连码归口() {
+        for code in [pipe_io::ERROR_BROKEN_PIPE, ERROR_NO_DATA, 233] {
+            assert!(gone(code), "{code} 该算对端没了");
+            assert_eq!(write_err(code), pipe_io::ERROR_BROKEN_PIPE as i32);
+            assert!(matches!(read_err(code), Ok(Incoming::Closed)));
+        }
+        for code in [
+            0,
+            pipe_io::ERROR_OPERATION_ABORTED,
+            pipe_io::ERROR_SEM_TIMEOUT,
+        ] {
+            assert!(!gone(code), "{code} 不是对端没了");
+            assert_eq!(write_err(code), code as i32);
+            assert_eq!(read_err(code).unwrap_err(), code as i32);
         }
     }
 
