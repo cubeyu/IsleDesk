@@ -737,6 +737,490 @@ impl AcceptGate {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 读这一步怎么被打断（可中断读的决策核心）
+// ---------------------------------------------------------------------------
+
+// 上一节解决的是「没人来连的时候怎么停」。这一节解决它后半截：
+// **连接已经在了，`ReadFile` 挂在那儿等数据的时候怎么停。**
+//
+// 同步句柄上的 `ReadFile` 和同步 `ConnectNamedPipe` 一样叫不动，所以读也得走覆盖 IO。
+// 但读和接有一处本质区别：accept 取消之后把半个连接撤掉就干净了，而**读取消之后内核
+// 还会往你那张缓冲区里写**——不把完成结果取走就复用缓冲区，等于让内核往一块已经还给
+// 别处用的内存里写。代价不是丢一帧，是内存被写花。所以这里的坑跟 accept 不是同一批：
+
+/// 覆盖读走到哪了。与 [`GateState`] 一一对应，`Armed` 在这里是"该发读了"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoState {
+    /// 没有在途读。
+    Idle,
+    /// `arm` 之后：该调 `ReadFile` 了。
+    Armed,
+    /// 读已经交给内核（同步完成也算），结果还没取。
+    Waiting,
+    /// 停止已到：正在取消在途读 / 正在收尾。
+    Draining,
+    /// 这一轮读结束了。`reset` 之后才能再发。
+    Done,
+}
+
+/// 读这道门给出的下一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoStep {
+    /// 调 `ReadFile(handle, &buf[..cap], NULL, NULL, &ov)`。
+    ///
+    /// 覆盖句柄上 `lpNumberOfBytesRead` 必须传 `NULL`：字节数只从
+    /// `GetOverlappedResult` 来，所以下面对"同步返回 0"的处理仍然是 `Complete`。
+    Issue,
+    /// 去等 `[停止事件, IO 完成事件]`。
+    Wait,
+    /// 调 `GetOverlappedResult`，结果交给 [`ReadGate::on_complete`]。
+    Complete,
+    /// 调 `CancelIoEx(handle, &ov)`。
+    Cancel,
+    /// 这一段（n ≥ 1 字节）交给解码器；之后 `reset` 再读下一段。
+    Deliver(usize),
+    /// 对端走了（读到 0 字节，或 `ERROR_BROKEN_PIPE` / `ERROR_NO_DATA`）。
+    Eof,
+    /// 收工：别再发读，在途的那个已经收干净了。
+    StopNow,
+    /// 真错。109/232/233 已经在门里翻成 [`IoStep::Eof`] 了，这里不会出现。
+    Failed(u32),
+}
+
+/// 等一段读那一步的状态机。
+///
+/// 只管「`ReadFile` 和停止请求撞在一起会怎样」，重试、退避、续挂一概不管——那是
+/// [`ServeLoop`] 的事（第四十三批定下的规矩：同一套策略不许在仓库里长两份）。
+///
+/// 用法和 [`AcceptGate`] 一样：**`arm()` → 按 `IoStep` 逐个动作、每做完一个把结果喂
+/// 回来**；状态用错当场 panic。
+///
+/// 五个坑（都有测试）：
+///
+/// 1. **同步完成也要取结果**：覆盖读的字节数不在 `ReadFile` 的出参里，返回 TRUE 只说明
+///    "已经好了"。所以 `on_issue(0)` 给的是 `Complete`，不是 `Deliver`。
+/// 2. **取消之后必须收尾**：`CancelIoEx` 之后那个读还会完成一次，必须在 `Draining` 里
+///    再调一次 `GetOverlappedResult` 才算干净。跳过收尾就复用 `OVERLAPPED`/缓冲区，
+///    内核会继续往后写。
+/// 3. **叫停之后绝不再 `Deliver`**：取消晚了一步、数据其实已经到了，也丢掉——这条连接
+///    正在关，把半截字节塞给解码器只会让它在 teardown 时报一条假协议错。
+/// 4. **0 字节就是 EOF**：覆盖读不像非阻塞读那样"没数据就 `WouldBlock`"，返回 0 只可能
+///    是对端关了。当成"没数据、下一轮再读"就是死转。
+/// 5. **`cap == 0` 在构造时炸**：`ReadFile` 长度 0 会立刻以 0 字节完成，被翻成 EOF，
+///    把一条活连接判死。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadGate {
+    state: IoState,
+    stopping: bool,
+    cap: usize,
+}
+
+impl ReadGate {
+    /// 造一道门。`cap` 是这块缓冲区能装多少（`ReadFile` 的 nNumberOfBytesToRead）。
+    ///
+    /// `cap == 0` 直接 panic：那是调用方的代码错，而它的后果恰好长得像"对端正常关闭"，
+    /// 最不该被静默吞掉。
+    pub fn new(cap: usize) -> Self {
+        assert!(
+            cap > 0,
+            "ReadGate 的缓冲不能是 0：ReadFile 会立刻以 0 字节完成，被当成 EOF"
+        );
+        Self {
+            state: IoState::Idle,
+            stopping: false,
+            cap,
+        }
+    }
+
+    /// 缓冲容量。
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// 当前状态。
+    pub fn state(&self) -> IoState {
+        self.state
+    }
+
+    /// 是否已经叫过停。
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    /// 该发读了。只接受 `Idle`；用过的门先 `reset()`。
+    pub fn arm(&mut self) -> IoStep {
+        match self.state {
+            IoState::Idle => {
+                self.state = IoState::Armed;
+                IoStep::Issue
+            }
+            other => panic!("arm 只能在 Idle 调，当前是 {other:?}（用过的门要先 reset）"),
+        }
+    }
+
+    /// `ReadFile` 返回了（`GetLastError` 的码）。
+    pub fn on_issue(&mut self, code: u32) -> IoStep {
+        match self.state {
+            IoState::Armed => {}
+            other => panic!("on_issue 只能在 Armed 调，当前是 {other:?}"),
+        }
+        match code {
+            // 坑 1：同步就完成了，字节数还得去 `GetOverlappedResult` 取。
+            0 => {
+                self.state = IoState::Waiting;
+                IoStep::Complete
+            }
+            ERROR_IO_PENDING => {
+                self.state = IoState::Waiting;
+                IoStep::Wait
+            }
+            c if io_kind(c) == io::ErrorKind::BrokenPipe => {
+                self.state = IoState::Done;
+                IoStep::Eof
+            }
+            // 覆盖读上不该出现 WouldBlock/TimedOut（那属于非阻塞 / 带超时的读法）：
+            // 真出现了就是"这次读根本没发出去"，不能当没数据接着转。
+            c => {
+                self.state = IoState::Done;
+                IoStep::Failed(c)
+            }
+        }
+    }
+
+    /// 两个句柄里谁先亮了。
+    pub fn on_wake(&mut self, wake: Wake) -> IoStep {
+        match self.state {
+            IoState::Waiting => {}
+            other => panic!("on_wake 只能在 Waiting 调，当前是 {other:?}"),
+        }
+        match wake {
+            Wake::Stop => {
+                self.state = IoState::Draining;
+                IoStep::Cancel
+            }
+            // IO 先亮：结果还在覆盖结构里，必须先取。
+            Wake::Pipe => IoStep::Complete,
+            Wake::Timeout => IoStep::Wait,
+            Wake::Invalid(code) => {
+                self.state = IoState::Done;
+                IoStep::Failed(code)
+            }
+        }
+    }
+
+    /// `GetOverlappedResult` 回来了：`code` 是它的错误码，`bytes` 是它报的字节数。
+    ///
+    /// `Waiting` 里是"读自己完成了"，`Draining` 里是"取消之后的收尾"，两条分支对
+    /// 0 字节/0 错误的含义完全不同，所以分开写，不合并。
+    pub fn on_complete(&mut self, code: u32, bytes: usize) -> IoStep {
+        match self.state {
+            IoState::Waiting => {
+                if code != 0 {
+                    // 坑 4 的近亲：在读完成这一侧，断连也是以错误码报回来的。
+                    return if io_kind(code) == io::ErrorKind::BrokenPipe {
+                        self.state = IoState::Done;
+                        IoStep::Eof
+                    } else {
+                        self.state = IoState::Done;
+                        IoStep::Failed(code)
+                    };
+                }
+                self.state = IoState::Done;
+                // 坑 4：0 字节 = 对端关了，不是"还没数据"。
+                if bytes == 0 {
+                    IoStep::Eof
+                } else {
+                    IoStep::Deliver(bytes)
+                }
+            }
+            IoState::Draining => {
+                // 坑 2 + 坑 3：取消晚了一步、数据其实到了（code 0 + bytes > 0）也只算
+                // 收尾，一个字都不交出去。到这里在途读才真正收干净，缓冲区可以复用。
+                self.state = IoState::Done;
+                IoStep::StopNow
+            }
+            other => panic!("on_complete 只能在 Waiting / Draining 调，当前是 {other:?}"),
+        }
+    }
+
+    /// 叫停。幂等。
+    pub fn stop_requested(&mut self) -> IoStep {
+        self.stopping = true;
+        match self.state {
+            // 还没有在途读：没有要取消的。
+            IoState::Idle | IoState::Armed => {
+                self.state = IoState::Done;
+                IoStep::StopNow
+            }
+            IoState::Waiting => {
+                self.state = IoState::Draining;
+                IoStep::Cancel
+            }
+            IoState::Draining => IoStep::Cancel,
+            IoState::Done => IoStep::StopNow,
+        }
+    }
+
+    /// 收摊复用：只能从 `Idle` / `Done` 回来。
+    pub fn reset(&mut self) {
+        match self.state {
+            IoState::Idle | IoState::Done => {
+                self.state = IoState::Idle;
+                self.stopping = false;
+            }
+            other => panic!("reset 只能在 Idle / Done 调，当前是 {other:?}"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 写这一步怎么被打断（可中断写的决策核心）
+// ---------------------------------------------------------------------------
+
+// 读写看着对称，坑不是同一批。读取消之后丢掉的是「已经收到的字节」，丢是安全的方向；
+// 写取消之后丢掉的是「已经发出去的字节的账」——不扣掉，重连或重试时就会把同一段再发
+// 一遍，对端收到重复帧。所以写门的取消路径不是「收干净就算了」，而是**必须报出到底
+// 写出去多少**，哪怕这次是取消收的尾。
+
+/// 一次最多交多少字节给 `WriteFile`。
+///
+/// 管道自身的缓冲就是 8 KiB（`crate::pipe::PIPE_BUFFER`），一次交更多只会短写；
+/// 8 KiB 也正好是在途内存的上界——在途期间内核一直从这张缓冲里往外读。
+pub const WRITE_BUF: usize = 8 * 1024;
+
+/// 一段写走到哪了。与 [`IoState`] 同名同义，`Armed` 在这里是"该发写了"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteState {
+    /// 没有在途写。
+    Idle,
+    /// `arm` 之后：该调 `WriteFile` 了。
+    Armed,
+    /// 写已经交给内核（同步完成也算），结果还没取。
+    Waiting,
+    /// 停止已到：正在取消在途写 / 正在收尾。
+    Draining,
+    /// 这一段结束了。`reset` 之后才能再发。
+    Done,
+}
+
+/// 写这道门给出的下一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteStep {
+    /// 调 `WriteFile(handle, &buf[..len], NULL, NULL, &ov)`。`len` 就是 `arm` 时报的那个。
+    Issue,
+    /// 去等 `[停止事件, IO 完成事件]`。
+    Wait,
+    /// 调 `GetOverlappedResult`，结果交给 [`WriteGate::on_complete`]。
+    Complete,
+    /// 调 `CancelIoEx(handle, &ov)`。
+    Cancel,
+    /// 这一段写出去 `n` 字节（`1 ≤ n ≤ arm` 的长度）。调用方先扣掉 `n`，还有货就
+    /// `reset` + `arm` 下一段。
+    ///
+    /// **短写不是错**：管道缓冲满时 `WriteFile` 就是只写一半，这正是 `Outbox` 分段
+    /// 记账的理由；把短写当失败，会把一条好连接断掉重来。
+    Written(usize),
+    /// 0 字节写成功。**不许原地重发**：重发只会再拿到一个 0，把线程转成满载空转。
+    /// 这条连接按可疑处理（断开重挂）。
+    Stalled,
+    /// 收工：在途写已经收干净。`written` 是取消期间仍然漏出去的字节（可能是 0，也可能
+    /// 是整整一段），**必须照扣**，否则对端会收到重复帧。
+    StopNow { written: usize },
+    /// 真错。`written` 同上：出错之前已经写出去的字节不许丢账。
+    Failed { code: u32, written: usize },
+}
+
+/// 写一段那一步的状态机。
+///
+/// 与 [`ReadGate`] 同一套用法：**`arm(len)` → 按 `WriteStep` 逐个动作、每做完一个把
+/// 结果喂回来**；状态用错当场 panic。只管「一段写和停止请求撞在一起会怎样」，重试、
+/// 退避、队列上限一概不管（那是 `ServeLoop` 与 `Outbox` 的事）。
+///
+/// 五个坑（都有测试）：
+///
+/// 1. **同步完成也要取结果**：`WriteFile` 返回 TRUE 只说明"写完了"，字节数仍只在
+///    `GetOverlappedResult` 里。直接当整段写完，短写就会被记成整段。
+/// 2. **短写要接着写**：`0 < n < len` 报 `Written(n)`，剩下的字节由调用方从断点续交
+///    ——不许把半段当整帧发出去。
+/// 3. **0 字节写成功是停滞，不是成功**：`Written(0)` 会让调用方原地再发同一段，于是
+///    一个满速空转的死循环。单独给 [`WriteStep::Stalled`]。
+/// 4. **取消之后必须收尾，而且收尾也得报账**：`Draining` 里那次 `on_complete` 给的
+///    `written` 是**真发出去过**的字节，不扣就是重复帧（这是与读门最大的不同：读门
+///    收尾时把字节丢掉是对的，写门丢账是错的）。
+/// 5. **叫停之后绝不再 `Issue`**：取消晚了一步、整段其实已经写完，也只报 `StopNow`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteGate {
+    state: WriteState,
+    stopping: bool,
+    len: usize,
+}
+
+impl Default for WriteGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WriteGate {
+    /// 造一道门。段长在 `arm` 时给——写门的容量不是构造参数，因为每次要写的字节数
+    /// 由队列里下一段决定，不像读缓冲那样固定。
+    pub fn new() -> Self {
+        Self {
+            state: WriteState::Idle,
+            stopping: false,
+            len: 0,
+        }
+    }
+
+    /// 当前状态。
+    pub fn state(&self) -> WriteState {
+        self.state
+    }
+
+    /// 是否已经叫过停。
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    /// 这一段报给 `arm` 的长度。
+    pub fn chunk(&self) -> usize {
+        self.len
+    }
+
+    /// 该发写了。`len` 必须是**已经填进缓冲的那一段**的长度。
+    ///
+    /// `len == 0` 直接 panic：0 字节写会立刻以 0 字节完成，被翻成
+    /// [`WriteStep::Stalled`]，把一条活连接判死；而且它永远不会真的写出去东西。
+    pub fn arm(&mut self, len: usize) -> WriteStep {
+        match self.state {
+            WriteState::Idle => {
+                assert!(
+                    len > 0,
+                    "arm(0)：0 字节写会立刻以 0 字节完成，接上去就是空转"
+                );
+                self.len = len;
+                self.state = WriteState::Armed;
+                WriteStep::Issue
+            }
+            other => panic!("arm 只能在 Idle 调，当前是 {other:?}（用过的门要先 reset）"),
+        }
+    }
+
+    /// `WriteFile` 返回了（`GetLastError` 的码）。
+    pub fn on_issue(&mut self, code: u32) -> WriteStep {
+        match self.state {
+            WriteState::Armed => {}
+            other => panic!("on_issue 只能在 Armed 调，当前是 {other:?}"),
+        }
+        match code {
+            // 坑 1：同步就完成了，字节数还得从 `GetOverlappedResult` 取。
+            0 => {
+                self.state = WriteState::Waiting;
+                WriteStep::Complete
+            }
+            ERROR_IO_PENDING => {
+                self.state = WriteState::Waiting;
+                WriteStep::Wait
+            }
+            // 断连码（109 / 232 / 233）在这里不单列：写这一侧"对端走了"不是 EOF，是
+            // 真错，由调用方按 `io_kind` 归类后关连接。
+            c => {
+                self.state = WriteState::Done;
+                WriteStep::Failed {
+                    code: c,
+                    written: 0,
+                }
+            }
+        }
+    }
+
+    /// 两个句柄里谁先亮了。
+    pub fn on_wake(&mut self, wake: Wake) -> WriteStep {
+        match self.state {
+            WriteState::Waiting => {}
+            other => panic!("on_wake 只能在 Waiting 调，当前是 {other:?}"),
+        }
+        match wake {
+            Wake::Stop => {
+                self.state = WriteState::Draining;
+                WriteStep::Cancel
+            }
+            // IO 先亮：字节数还在覆盖结构里，必须先取。
+            Wake::Pipe => WriteStep::Complete,
+            Wake::Timeout => WriteStep::Wait,
+            Wake::Invalid(code) => {
+                self.state = WriteState::Done;
+                WriteStep::Failed { code, written: 0 }
+            }
+        }
+    }
+
+    /// `GetOverlappedResult` 回来了：`code` 是它的错误码，`written` 是它报的字节数。
+    ///
+    /// `Waiting` 里是"写自己完成了"，`Draining` 里是"取消之后的收尾"，两条分支对
+    /// `written` 的处理完全不同，所以分开写，不合并。
+    pub fn on_complete(&mut self, code: u32, written: usize) -> WriteStep {
+        assert!(
+            written <= self.len,
+            "内核报的字节数 {written} 超过这次交出去的 {}：接错缓冲区了",
+            self.len
+        );
+        match self.state {
+            WriteState::Waiting => {
+                if code != 0 {
+                    self.state = WriteState::Done;
+                    return WriteStep::Failed { code, written };
+                }
+                self.state = WriteState::Done;
+                // 坑 3：0 字节写成功 = 停滞，不是"写完了"。
+                if written == 0 {
+                    WriteStep::Stalled
+                } else {
+                    WriteStep::Written(written)
+                }
+            }
+            WriteState::Draining => {
+                // 坑 4：取消晚了一步、整段其实写完了，字节也照样得报——这段确实上过线。
+                self.state = WriteState::Done;
+                WriteStep::StopNow { written }
+            }
+            other => panic!("on_complete 只能在 Waiting / Draining 调，当前是 {other:?}"),
+        }
+    }
+
+    /// 叫停。幂等。
+    pub fn stop_requested(&mut self) -> WriteStep {
+        self.stopping = true;
+        match self.state {
+            // 还没有在途写：没有要取消的，也没有字节要报账。
+            WriteState::Idle | WriteState::Armed => {
+                self.state = WriteState::Done;
+                WriteStep::StopNow { written: 0 }
+            }
+            WriteState::Waiting => {
+                self.state = WriteState::Draining;
+                WriteStep::Cancel
+            }
+            WriteState::Draining => WriteStep::Cancel,
+            // 已经收干净了（正常写完或已经收尾过）：账已经在 `Written` / `StopNow` 里报过。
+            WriteState::Done => WriteStep::StopNow { written: 0 },
+        }
+    }
+
+    /// 收摊复用：只能从 `Idle` / `Done` 回来。
+    pub fn reset(&mut self) {
+        match self.state {
+            WriteState::Idle | WriteState::Done => {
+                self.state = WriteState::Idle;
+                self.stopping = false;
+                self.len = 0;
+            }
+            other => panic!("reset 只能在 Idle / Done 调，当前是 {other:?}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,6 +1858,485 @@ mod tests {
                 }
                 other => panic!("叫停之后不该停在 {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "缓冲不能是 0")]
+    fn read_gate_rejects_zero_cap() {
+        // 长度 0 的 ReadFile 会立刻以 0 字节完成，被翻成 EOF，把活连接判死。
+        let _ = ReadGate::new(0);
+    }
+
+    #[test]
+    fn read_gate_sync_completion_still_needs_result() {
+        // 坑 1：ReadFile 返回 TRUE 时字节数还不在手里，必须先 GetOverlappedResult。
+        let mut g = ReadGate::new(READ_BUF);
+        assert_eq!(g.arm(), IoStep::Issue);
+        assert_eq!(g.on_issue(0), IoStep::Complete);
+        assert_eq!(g.state(), IoState::Waiting);
+        assert_eq!(g.on_complete(0, 5), IoStep::Deliver(5));
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_pending_then_completes() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        assert_eq!(g.on_issue(ERROR_IO_PENDING), IoStep::Wait);
+        assert_eq!(g.on_wake(Wake::Pipe), IoStep::Complete);
+        assert_eq!(g.on_complete(0, 1024), IoStep::Deliver(1024));
+    }
+
+    #[test]
+    fn read_gate_zero_bytes_is_eof_not_idle() {
+        // 坑 4：覆盖读不会报"没数据"，0 字节只能是对端关了。
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        g.on_wake(Wake::Pipe);
+        assert_eq!(g.on_complete(0, 0), IoStep::Eof);
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_broken_pipe_on_issue_is_eof() {
+        // 同步句柄上对端已经走了时，ReadFile 会直接给 109。
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        assert_eq!(g.on_issue(ERROR_BROKEN_PIPE), IoStep::Eof);
+    }
+
+    #[test]
+    fn read_gate_broken_pipe_on_complete_is_eof() {
+        for code in [ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED] {
+            let mut g = ReadGate::new(READ_BUF);
+            g.arm();
+            g.on_issue(ERROR_IO_PENDING);
+            g.on_wake(Wake::Pipe);
+            assert_eq!(g.on_complete(code, 0), IoStep::Eof, "code={code}");
+        }
+    }
+
+    #[test]
+    fn read_gate_real_error_passes_code_through() {
+        // 门不二次分类：5（ACCESS_DENIED）原样上交，由上层记一笔。
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        g.on_wake(Wake::Pipe);
+        assert_eq!(g.on_complete(5, 0), IoStep::Failed(5));
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_stop_before_issue_needs_no_cancel() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        assert_eq!(g.stop_requested(), IoStep::StopNow);
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_stop_while_pending_cancels() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        assert_eq!(g.stop_requested(), IoStep::Cancel);
+        assert_eq!(g.state(), IoState::Draining);
+        // 幂等：再叫一次还是取消，状态不乱。
+        assert_eq!(g.stop_requested(), IoStep::Cancel);
+        assert_eq!(g.state(), IoState::Draining);
+    }
+
+    #[test]
+    fn read_gate_stop_via_wake_cancels() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        assert_eq!(g.on_wake(Wake::Stop), IoStep::Cancel);
+        assert_eq!(g.state(), IoState::Draining);
+    }
+
+    #[test]
+    fn read_gate_cancel_late_with_data_discards() {
+        // 坑 3：取消晚了一步，4 KiB 其实已经到了 —— 丢，不交给解码器。
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        g.stop_requested();
+        assert_eq!(g.on_complete(0, 4096), IoStep::StopNow);
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_cancel_wins_stops() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        g.on_wake(Wake::Stop);
+        assert_eq!(g.on_complete(ERROR_OPERATION_ABORTED, 0), IoStep::StopNow);
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_cancel_after_peer_fled_is_stop_not_failure() {
+        for code in [ERROR_BROKEN_PIPE, ERROR_NO_DATA] {
+            let mut g = ReadGate::new(READ_BUF);
+            g.arm();
+            g.on_issue(ERROR_IO_PENDING);
+            g.stop_requested();
+            assert_eq!(g.on_complete(code, 0), IoStep::StopNow, "code={code}");
+        }
+    }
+
+    #[test]
+    fn read_gate_timeout_keeps_waiting() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        assert_eq!(g.on_wake(Wake::Timeout), IoStep::Wait);
+        assert_eq!(g.state(), IoState::Waiting);
+        // 等到超时之后照样能收尾，不会卡在"只认 IO 事件"上。
+        assert_eq!(g.on_wake(Wake::Pipe), IoStep::Complete);
+    }
+
+    #[test]
+    fn read_gate_unknown_wake_stops_instead_of_spinning() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(ERROR_IO_PENDING);
+        assert_eq!(g.on_wake(Wake::Invalid(9)), IoStep::Failed(9));
+        assert_eq!(g.state(), IoState::Done);
+    }
+
+    #[test]
+    fn read_gate_reset_allows_reuse() {
+        let mut g = ReadGate::new(READ_BUF);
+        g.arm();
+        g.on_issue(0);
+        g.on_complete(0, 12);
+        g.reset();
+        assert_eq!(g.state(), IoState::Idle);
+        assert!(!g.stopping());
+        assert_eq!(g.arm(), IoStep::Issue);
+    }
+
+    #[test]
+    fn read_gate_never_delivers_after_stop() {
+        // 硬不变量：任何时刻叫过停，之后一律不许 Deliver（半截数据进解码器 =
+        // teardown 时一条假协议错）。三个叫停点：刚 arm、在途、在途且停止事件先亮。
+        for stop_at in 0..3 {
+            let mut g = ReadGate::new(READ_BUF);
+            g.arm();
+            if stop_at >= 1 {
+                assert_eq!(g.on_issue(ERROR_IO_PENDING), IoStep::Wait);
+            }
+            if stop_at == 2 {
+                assert_eq!(g.on_wake(Wake::Stop), IoStep::Cancel);
+            }
+            assert!(
+                !matches!(g.stop_requested(), IoStep::Deliver(_)),
+                "stop_at={stop_at}"
+            );
+
+            match g.state() {
+                IoState::Draining => {
+                    for (code, bytes) in [
+                        (0, 0),
+                        (0, 4096),
+                        (ERROR_OPERATION_ABORTED, 0),
+                        (ERROR_BROKEN_PIPE, 0),
+                        (5, 0),
+                    ] {
+                        let mut h = g;
+                        assert!(
+                            !matches!(h.on_complete(code, bytes), IoStep::Deliver(_)),
+                            "stop_at={stop_at} code={code} bytes={bytes} 叫停之后仍给 Deliver"
+                        );
+                    }
+                    assert!(!matches!(g.stop_requested(), IoStep::Deliver(_)));
+                }
+                IoState::Done => {
+                    assert_eq!(g.stop_requested(), IoStep::StopNow);
+                    let mut h = g;
+                    h.reset();
+                    assert_eq!(h.state(), IoState::Idle);
+                }
+                other => panic!("叫停之后不该停在 {other:?}"),
+            }
+        }
+    }
+
+    // ---- 写门：可中断写 ----
+
+    #[test]
+    fn 写门新造出来是空的() {
+        let g = WriteGate::new();
+        assert_eq!(g.state(), WriteState::Idle);
+        assert!(!g.stopping());
+        assert_eq!(g.chunk(), 0);
+        assert_eq!(WriteGate::default().state(), WriteState::Idle);
+    }
+
+    #[test]
+    #[should_panic(expected = "0 字节写会立刻以 0 字节完成")]
+    fn 写门空段不许发() {
+        let _ = WriteGate::new().arm(0);
+    }
+
+    #[test]
+    fn 写同步完成也要取结果() {
+        let mut g = WriteGate::new();
+        assert_eq!(g.arm(64), WriteStep::Issue);
+        assert_eq!(g.chunk(), 64);
+        assert_eq!(
+            g.on_issue(0),
+            WriteStep::Complete,
+            "同步返回只说明「好了」，字节数还得从覆盖结构取"
+        );
+        assert_eq!(g.state(), WriteState::Waiting);
+        assert_eq!(g.on_complete(0, 64), WriteStep::Written(64));
+        assert_eq!(g.state(), WriteState::Done);
+    }
+
+    #[test]
+    fn 挂起的写走等与取结果() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(10);
+        assert_eq!(g.on_issue(ERROR_IO_PENDING), WriteStep::Wait);
+        assert_eq!(g.on_wake(Wake::Timeout), WriteStep::Wait);
+        assert_eq!(g.on_wake(Wake::Pipe), WriteStep::Complete);
+        assert_eq!(g.on_complete(0, 10), WriteStep::Written(10));
+    }
+
+    #[test]
+    fn 短写真不是错要接着写() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(100);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        let _ = g.on_wake(Wake::Pipe);
+        assert_eq!(
+            g.on_complete(0, 30),
+            WriteStep::Written(30),
+            "管道缓冲满时只写一半是常态，不是失败"
+        );
+        // 剩下的 70 字节从断点续交：新的一段，长度是剩下的（不是整条帧）
+        g.reset();
+        assert_eq!(g.arm(70), WriteStep::Issue);
+        let _ = g.on_issue(0);
+        assert_eq!(g.on_complete(0, 70), WriteStep::Written(70));
+    }
+
+    #[test]
+    fn 零字节写成功算停滞不算写完() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(8);
+        let _ = g.on_issue(0);
+        assert_eq!(
+            g.on_complete(0, 0),
+            WriteStep::Stalled,
+            "0 字节写成功不能当「写完了」：调用方会原地重发同一段，转成满速空转"
+        );
+        assert_eq!(g.state(), WriteState::Done, "停滞之后不许再发，先断开");
+    }
+
+    #[test]
+    fn 写失败也把已写字节报出来() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(40);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        let _ = g.on_wake(Wake::Pipe);
+        assert_eq!(
+            g.on_complete(ERROR_NO_DATA, 12),
+            WriteStep::Failed {
+                code: ERROR_NO_DATA,
+                written: 12
+            },
+            "错之前发出去的字节不许丢账"
+        );
+    }
+
+    #[test]
+    fn 发写就失败不欠账() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(40);
+        assert_eq!(
+            g.on_issue(ERROR_BROKEN_PIPE),
+            WriteStep::Failed {
+                code: ERROR_BROKEN_PIPE,
+                written: 0
+            }
+        );
+        assert_eq!(g.state(), WriteState::Done);
+    }
+
+    #[test]
+    fn 认不得的等待码是真错() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(4);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        assert_eq!(
+            g.on_wake(Wake::Invalid(6)),
+            WriteStep::Failed {
+                code: 6,
+                written: 0
+            }
+        );
+    }
+
+    #[test]
+    fn 叫停时没有在途写直接收工() {
+        let mut g = WriteGate::new();
+        assert_eq!(g.stop_requested(), WriteStep::StopNow { written: 0 });
+        assert!(g.stopping());
+        assert_eq!(g.state(), WriteState::Done);
+
+        // 已经 arm 还没发也同一条路：没有字节上过线
+        let mut g = WriteGate::new();
+        let _ = g.arm(32);
+        assert_eq!(g.stop_requested(), WriteStep::StopNow { written: 0 });
+    }
+
+    #[test]
+    fn 叫停时正在等要取消再收尾() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(32);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        assert_eq!(g.stop_requested(), WriteStep::Cancel);
+        assert_eq!(g.state(), WriteState::Draining);
+        assert_eq!(
+            g.on_complete(ERROR_OPERATION_ABORTED, 0),
+            WriteStep::StopNow { written: 0 },
+            "取消成功（995 / 0 字节）是正常收尾"
+        );
+        assert_eq!(g.state(), WriteState::Done);
+    }
+
+    #[test]
+    fn 取消晚一步字节还是出去了必须报账() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(48);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        let _ = g.on_wake(Wake::Stop);
+        assert_eq!(
+            g.on_complete(0, 48),
+            WriteStep::StopNow { written: 48 },
+            "整段其实已经写完：这 48 字节确实上过线，不报就是重复帧"
+        );
+        assert_eq!(g.state(), WriteState::Done);
+    }
+
+    #[test]
+    fn 收尾时报错也不改结论() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(16);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        let _ = g.on_wake(Wake::Stop);
+        assert_eq!(
+            g.on_complete(ERROR_OPERATION_ABORTED, 7),
+            WriteStep::StopNow { written: 7 }
+        );
+    }
+
+    #[test]
+    fn 叫停之后绝不再发写() {
+        for stop_at in [
+            WriteState::Idle,
+            WriteState::Armed,
+            WriteState::Waiting,
+            WriteState::Draining,
+            WriteState::Done,
+        ] {
+            let mut g = WriteGate::new();
+            match stop_at {
+                WriteState::Idle => {}
+                WriteState::Armed => {
+                    let _ = g.arm(8);
+                }
+                WriteState::Waiting => {
+                    let _ = g.arm(8);
+                    let _ = g.on_issue(ERROR_IO_PENDING);
+                }
+                WriteState::Draining => {
+                    let _ = g.arm(8);
+                    let _ = g.on_issue(ERROR_IO_PENDING);
+                    let _ = g.stop_requested();
+                }
+                WriteState::Done => {
+                    let _ = g.arm(8);
+                    let _ = g.on_issue(0);
+                    let _ = g.on_complete(0, 8);
+                }
+            }
+            assert_eq!(g.state(), stop_at);
+            let first = g.stop_requested();
+            assert!(
+                !matches!(first, WriteStep::Issue | WriteStep::Wait),
+                "stop_at={stop_at:?} 叫停还给 {first:?}"
+            );
+            // 取消之后那次收尾结果喂进去也只能报账，不能再发
+            if first == WriteStep::Cancel {
+                for (code, written) in [(ERROR_OPERATION_ABORTED, 0usize), (0, 8), (109, 3)] {
+                    let mut h = g;
+                    let step = h.on_complete(code, written);
+                    assert!(
+                        !matches!(
+                            step,
+                            WriteStep::Issue | WriteStep::Wait | WriteStep::Written(_)
+                        ),
+                        "stop_at={stop_at:?} code={code} 叫停之后仍给出发写"
+                    );
+                    assert!(
+                        matches!(step, WriteStep::StopNow { .. } | WriteStep::Failed { .. }),
+                        "stop_at={stop_at:?} code={code} 收尾只许报账，实际 {step:?}"
+                    );
+                }
+            }
+            assert!(!matches!(g.stop_requested(), WriteStep::Issue));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "超过这次交出去的")]
+    fn 报的字节数超过交出去的当场炸() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(8);
+        let _ = g.on_issue(ERROR_IO_PENDING);
+        let _ = g.on_complete(0, 9);
+    }
+
+    #[test]
+    #[should_panic(expected = "arm 只能在 Idle")]
+    fn 用过的写门不重置不许再发() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(4);
+        let _ = g.on_issue(0);
+        let _ = g.on_complete(0, 4);
+        let _ = g.arm(4);
+    }
+
+    #[test]
+    fn 写门重置之后能复用() {
+        let mut g = WriteGate::new();
+        let _ = g.arm(4);
+        let _ = g.on_issue(0);
+        let _ = g.on_complete(0, 4);
+        g.reset();
+        assert_eq!(g.state(), WriteState::Idle);
+        assert_eq!(g.chunk(), 0);
+        assert_eq!(g.arm(4), WriteStep::Issue);
+    }
+
+    #[test]
+    fn 写门的段长每次由调用方给() {
+        let mut g = WriteGate::new();
+        for len in [1usize, 8 * 1024, 64 * 1024] {
+            let _ = g.arm(len);
+            assert_eq!(g.chunk(), len);
+            let _ = g.on_issue(0);
+            assert_eq!(g.on_complete(0, len), WriteStep::Written(len));
+            g.reset();
         }
     }
 }

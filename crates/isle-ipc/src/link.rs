@@ -158,6 +158,29 @@ impl Outbox {
         Ok(written)
     }
 
+    /// 队头还没写出去的那一段（连续、**不推进游标**）。
+    ///
+    /// 给覆盖写用：`WriteFile` 要的是一块内存的地址，在它完成之前那块内存不许动。所以这里
+    /// 只借出、不扣账；真写出去多少由 [`Outbox::advance`] 事后记。
+    pub fn peek(&self) -> &[u8] {
+        &self.buf[self.head..]
+    }
+
+    /// 记账：报告真写出去 `n` 字节，把它们从队里扣掉。返回剩余字节数。
+    ///
+    /// `n > pending` 当场 panic：那说明这个数字不是从这条队列里出去的（接线错）。
+    /// 静默截断会让队头漂掉，之后写的每一帧都错位——比当场炸难查得多。
+    pub fn advance(&mut self, n: usize) -> usize {
+        let pending = self.pending();
+        assert!(
+            n <= pending,
+            "报的字节数 {n} 超过队列里压着的 {pending}：接错队列了"
+        );
+        self.head += n;
+        self.compact();
+        self.pending()
+    }
+
     /// 把已写出的前缀收掉，避免 `buf` 只增不减。
     fn compact(&mut self) {
         if self.head == 0 {
@@ -402,5 +425,38 @@ mod tests {
         let second = dec.next_frame().unwrap().expect("第二帧");
         assert_eq!(second.kind, crate::envelope::Kind::Event);
         assert!(dec.next_frame().unwrap().is_none(), "不该有第三帧");
+    }
+
+    // ---- 借出 / 记账（覆盖写那一路用） ----
+
+    #[test]
+    fn 借出的就是队头那一段() {
+        let mut box_ = Outbox::new();
+        box_.queue(&[1, 2, 3]).unwrap();
+        box_.queue(&[4, 5]).unwrap();
+        assert_eq!(box_.peek(), &[1, 2, 3, 4, 5], "两帧在队列里是连着的");
+        // 借出不动账
+        assert_eq!(box_.pending(), 5);
+        assert_eq!(box_.peek(), &[1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn 记账按真写出去的字节扣() {
+        let mut box_ = Outbox::new();
+        box_.queue(&[1, 2, 3, 4, 5]).unwrap();
+        // 短写：只写出去 2 字节
+        assert_eq!(box_.advance(2), 3);
+        assert_eq!(box_.peek(), &[3, 4, 5], "剩下的是断点之后的那一段");
+        assert_eq!(box_.advance(3), 0);
+        assert!(box_.is_empty());
+        assert_eq!(box_.peek(), &[] as &[u8]);
+    }
+
+    #[test]
+    #[should_panic(expected = "接错队列")]
+    fn 报的字节数超过队里压着的当场炸() {
+        let mut box_ = Outbox::new();
+        box_.queue(&[1, 2]).unwrap();
+        box_.advance(3);
     }
 }

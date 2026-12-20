@@ -277,7 +277,9 @@ impl Write for Pipe {
 }
 
 /// 完整路径 `\\.\pipe\IsleDesk.Kernel.Ipc`。名字是常量，校验失败只可能是代码写错。
-fn server_path() -> Result<String, WinError> {
+///
+/// `pub(crate)`：覆盖模式那套后端（`pipe_async`）用的是同一个名字，两处必须同一个真源。
+pub(crate) fn server_path() -> Result<String, WinError> {
     pipe_io::pipe_path(KERNEL_PIPE).map_err(|_| WinError::unsupported("管道名"))
 }
 
