@@ -71,7 +71,8 @@
 
 **外观调度**
 
-- **采样周期接线**（第七十三批）：`appearance.sample_period_s` 以前只是存在、被校验、被序列化，产品的调度周期是 `bins/isled/src/app.rs` 里写死的 `const TICK_MS = 10_000` —— 设置里改它对行为零影响。现在 `Config::tick_ms()`（`×1000` 四舍五入、夹 1 s–1 h、NaN/≤0 回 10 s）决定 `SetTimer` 周期，`on_reload` 对同一个 `TIMER_ID` 再 `SetTimer` 一次即替换，热重载顺带生效。`light_filter_tau_s` / `emit_delta` 仍无运行期读取者：产品的亮度是太阳高度角解析算的、没有噪声可滤，不硬接 IIR，登记进 §5 待裁定。
+- **采样周期接线**（第七十三批）：`appearance.sample_period_s` 以前只是存在、被校验、被序列化，产品的调度周期是 `bins/isled/src/app.rs` 里写死的 `const TICK_MS = 10_000` —— 设置里改它对行为零影响。现在 `Config::tick_ms()`（`×1000` 四舍五入、夹 1 s–1 h、NaN/≤0 回 10 s）决定 `SetTimer` 周期，`on_reload` 对同一个 `TIMER_ID` 再 `SetTimer` 一次即替换，热重载顺带生效。当时 `light_filter_tau_s` / `emit_delta` 仍无运行期读取者，判定「不硬接 IIR」，登记进 §5 待裁定。
+- **两个滤波键接上**（第七十九批）：上面那句「不硬接」改判。`isle-core::appearance_feed::SampleFeed` 把 `LowPass` 接到产品路径：原始亮度（`preview::luminance_at`）先过一阶 IIR（τ = `light_filter_tau_s`），`|ΔL| < emit_delta` 的帧**不返回任何值**、这一拍不判主题。三个口径钉在单测里：`dt` 取两次喂入的时刻差（不是「上次发射到现在」）；时钟回拨按 `dt = 0` 且不把 `last_ms` 往回拨（否则回拨一次后滤波等于冻住）；抑制掉的帧不喂调度器（把抑制值当「没变」再喂，等于把去抖做两遍）。`retune` 在参数没变时不碰状态——`on_reload` 每轮都调它，无脑重建会把滤波进度清零。离线仿真（24 h、10 s 一拍、τ=60、δ=0.002、阈值 0.5、去抖 8000 ms）：喂调度器的次数 8640 → 601，切换次数与末态不变（2 次、Dark），两次切换各滞后 60 s = τ。代价就是这一个 τ：默认 60 s 让太阳模式下的切换比原来晚约一分钟，觉得慢把 τ 调小即可——这条以前调了也没用。
 
 **日志轮转**
 
@@ -85,11 +86,12 @@
 - `readout`：顶栏三读数（内存 / 电量 / 音量）落盘（`ISLED_READOUT_LOG`）。
 - `media_log` / `transport_log`：媒体态与传输指令落盘（`ISLED_MEDIA_LOG` / `ISLED_TRANSPORT_LOG`），给 A–D ① ② 的判定当输入。
 - **`system_media` 接上**（第七十七批）：`media_log` 记的是**屏上**那一侧，系统那一侧（GSMTC 说在放什么）原先只能现场读 —— 于是 ① 的判定只能钉在 Windows 桌面上。新增 `isle-core::system_media`（`Snapshot` 七键行 `t` / `state` / `pos` / `dur` / `title` / `artist` / `album`，严校验，坏一条就整行作废），`isled.exe --dump-media <路径>` 拍一次快照落一行（不建窗口、不碰配置、读完就退出）。`verify-rig check m --media-system <路径>` 因此与 `t` / `h` 同档：任何平台读两份文本就能判 ①。
+- **`system_readout` 接上**（第七十八批）：④ 的屏上那一侧（`readout`）早就在盘上，系统那一侧（电量 / 音量 / 无线 / 内存）却只能现场读 —— 于是 ④ 与 ① 一样被钉在桌面上。新增 `isle-core::system_readout`（`Snapshot` 五键行 `t` / `power` / `volume` / `wifi` / `mem`，严校验、坏一条整行作废），`isled.exe --dump-readout <路径>` 拍一次就写一行（不建窗口、不碰配置、读完即退）。两个词表各多留一态：`Power::{NoBattery, Percent, Unknown}` 与 `Wifi::{NoAdapter, Down, Up, Unknown}` —— 产品的显示三态把「没有无线网卡」与「枚举失败」并成 `—`，而 ④ 的判据要求台式机画 `—`、有网卡但没 up 才画「断」，所以 `isle-win32::sysstat` 的适配器探测由私有提为公开（`wireless_adapters`，显示路径行为不变）。`verify-rig check d --readout-system <路径>` 因此与 `t` / `h` 同档：任何平台读两份文本就能判 ④。
 - **时间口径修正（同批）**：`media_log_verdict` 原先取「文件里最后一条完整行」。离线下 `now` 是快照的拍摄时刻，媒体日志在拍完之后还在写心跳 —— 取最后一行等于拿**更晚**的屏去比**更早**的系统值，换一次歌就误判 FAIL。改为 `last_at_or_before`：只认 `t <= 快照时刻` 的最后一条；全都更晚时判未核实并写明「两边不是同一时刻」。现场读的那条路两边钟同源（都是 `GetTickCount64`），取不到更晚的行，因此两条路共用一份判定，没有第二套缩进。
 
 **验收台 `verify-rig`**
 
-- 八项判定：`a` `b` `c` `d`（要真桌面）、`t` `h`（只读日志，Linux 上可跑）、`m`（给了 `--media-system` 快照就只读日志、与 `t` / `h` 同档；没给时仍现场读 GSMTC，要批准开关）、`all`（含 `a/b/c/d`，仍要桌面）。
+- 八项判定：`a` `b` `c`（要真桌面）、`d`（给了 `--readout-system` 快照就只读日志、与 `t` / `h` 同档；没给时现场读电量 / 音量 / 无线 / 内存，要批准开关）、`t` `h`（只读日志，Linux 上可跑）、`m`（给了 `--media-system` 快照就只读日志；没给时仍现场读 GSMTC）、`all`（含 `a/b/c`，仍要桌面）。
 - `report` 报表层脱出 Windows 门控；`transport`（② 的真控制判据：只认状态词变化 / 曲目两行变化 / 进度退回 ≥ 5 pp）；`timing`（③ 的四段时序：展开 / 收回 / 划过 / 划出，划过与划出必须有 `enter|leave` 见证）。
 - 预算改成按 `tokens::motion` 派生（展开 600 ms、收回 520 ms）——旧值 500 / 400 没把 200 / 120 ms 门槛算进去，健康产品会被判 FAIL。
 
@@ -100,12 +102,14 @@
 - `verify-rig` 项名解析只滤选项名不滤选项值，`--transport-log /tmp/x` 把路径当项名 → rc 9。
 - 两个时序预算漏算悬停/离开门槛。
 - 媒体对账取「媒体日志最后一行」而不是「快照时刻及之前那一行」—— 离线判读时快照之后日志还在写心跳，换一次歌就误判 FAIL。
+- 无线的显示三态把「一块无线网卡都没有」与「枚举失败」并成 `—`，于是 ④ 那条「台式机写 — 而不是断」的判据在离线判读里根本无法区分（第七十八批把探测入口公开，快照侧分出 `no-adapter`）。
 
 **验证到什么程度**
 
-- Linux：`cargo test --workspace` **839 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839；`verify-rig` 110 → 117）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过五种输入：PASS / 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3。
+- Linux：`cargo test --workspace` **873 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839、第七十八批 862、第七十九批 873；`verify-rig` 110 → 117 → 126，`isled` 7 → 8，`isle-core system_readout` 13，`isle-core appearance_feed` 11）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过五种输入：PASS / 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3。
+- `verify-rig check d` 同法在 Linux 上真跑过七种输入：PASS / 电量不符 FAIL / 行龄过期未核实 / 读数行晚于快照未核实 / 快照写 `no-adapter` 而屏上画「连」FAIL / 内存超容差 FAIL / 不给快照退 3（缺批准开关）。
 - Windows 目标：`cargo clippy` / `cargo check --all-targets` 绿（`x86_64-pc-windows-msvc`）；真机跑过的只有 CI 的 `windows-build`（最近一次 `run 50666460206` 双绿，落在 `ed31aac8`）。
-- 未验：`--dump-media` 一次没在 Windows 上跑过（`snapshot()` 自取 COM apartment 是读代码、没实测），快照与媒体日志的 `t=` 同源也没有真机对过；A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
+- 未验：亮度滤波那条链只在 Linux 仿真里跑过——真机上 `on_tick` 走滤波后的切换时刻、`on_reload` 的 `retune`、τ 调大调小后的实际观感都没取；`--dump-readout` 一次没在 Windows 上跑过（`wireless_adapters` 只是改名公开）；`--dump-media` 一次没在 Windows 上跑过（`snapshot()` 自取 COM apartment 是读代码、没实测），快照与媒体日志的 `t=` 同源也没有真机对过；A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
 
 ## 版本纪律
 

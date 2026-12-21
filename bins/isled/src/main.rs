@@ -58,6 +58,7 @@ IsleDesk v{VERSION}
   --island-notify <文本>  往运行中的灵动岛推一条通知（岛没开则报错退出码 4）
   --config <路径>     使用指定配置文件（默认 %APPDATA%\\IsleDesk\\config.toml）
   --dump-media <路径> 把此刻 GSMTC 在放什么落一行到该文件（拍快照，不建窗口、不改配置）
+  --dump-readout <路径> 把此刻电量 / 音量 / 无线 / 内存落一行到该文件（A–D ④ 的离线判读口）
   -V, --version       打印版本
   -h, --help          打印本帮助
 
@@ -79,6 +80,8 @@ struct Args {
     config: Option<PathBuf>,
     /// `--dump-media <路径>`：拍一份系统侧快照落一行（A–D ① 的离线判读口）。
     dump_media: Option<PathBuf>,
+    /// `--dump-readout <路径>`：拍一份系统侧读数落一行（A–D ④ 的离线判读口）。
+    dump_readout: Option<PathBuf>,
 }
 
 impl Args {
@@ -120,6 +123,15 @@ impl Args {
                 }
                 other if other.starts_with("--dump-media=") => {
                     args.dump_media = Some(PathBuf::from(&other["--dump-media=".len()..]));
+                }
+                "--dump-readout" => {
+                    let path = it
+                        .next()
+                        .ok_or_else(|| "--dump-readout 需要一个路径".to_string())?;
+                    args.dump_readout = Some(PathBuf::from(path));
+                }
+                other if other.starts_with("--dump-readout=") => {
+                    args.dump_readout = Some(PathBuf::from(&other["--dump-readout=".len()..]));
                 }
                 other => return Err(format!("未知参数：{other}")),
             }
@@ -174,6 +186,10 @@ fn main() {
             eprintln!("--dump-media 要读 Windows 的 GSMTC 会话，当前平台没有。");
             std::process::exit(exit_code::RUNTIME);
         }
+        if args.dump_readout.is_some() {
+            eprintln!("--dump-readout 要读 Windows 的电源 / 音频 / 网卡状态，当前平台没有。");
+            std::process::exit(exit_code::RUNTIME);
+        }
         eprintln!("isled 只支持 Windows。当前平台无法运行桌面内核。");
         std::process::exit(exit_code::RUNTIME);
     }
@@ -221,6 +237,25 @@ mod tests {
         assert!(parse(&["--dump-media"]).is_err());
         // 默认不拍快照：老命令行一个字不改，行为不变
         assert!(parse(&[]).unwrap().dump_media.is_none());
+    }
+
+    #[test]
+    fn parses_dump_readout_both_forms() {
+        let a = parse(&["--dump-readout", "C:\\tmp\\sys-readout.log"]).unwrap();
+        assert_eq!(
+            a.dump_readout.as_deref(),
+            Some(Path::new("C:\\tmp\\sys-readout.log"))
+        );
+        let b = parse(&["--dump-readout=/tmp/sys-readout.log"]).unwrap();
+        assert_eq!(
+            b.dump_readout.as_deref(),
+            Some(Path::new("/tmp/sys-readout.log"))
+        );
+        assert!(parse(&["--dump-readout"]).is_err());
+        assert!(parse(&[]).unwrap().dump_readout.is_none());
+        // 两个快照口互不影响
+        let c = parse(&["--dump-media", "/tmp/a.log", "--dump-readout", "/tmp/b.log"]).unwrap();
+        assert!(c.dump_media.is_some() && c.dump_readout.is_some());
     }
 
     #[test]

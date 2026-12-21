@@ -44,14 +44,18 @@ pub fn power_reading() -> Option<Power> {
 /// 也不想为此多一条「怎么知道有没有网卡」的分支 —— 三态的映射只在
 /// [`isle_core::status::Wifi::from_adapter`] 一处。
 pub fn wifi_reading() -> Wifi {
-    match read_wireless_adapters() {
+    match wireless_adapters() {
         Some((found, up)) => Wifi::from_adapter(found, up),
         None => Wifi::Unknown,
     }
 }
 
 /// `GetAdaptersAddresses` 两趟调用（第一趟只为拿所需字节数）。返回「有没有无线网卡 / 有没有一块是 up 的」。
-fn read_wireless_adapters() -> Option<(bool, bool)> {
+///
+/// 公开它的理由只有一个：`Wifi::Unknown` 把「一块无线网卡都没有」和「枚举失败」并成了同一个
+/// 显示态（顶栏两种都画 `—`），而 A–D ④ 的判据要求分开 —— 「只有有线」的机器画 `—` 对、
+/// 画「断」错，枚举失败时则不该下结论。`isled.exe --dump-readout` 用这个入口落那一行。
+pub fn wireless_adapters() -> Option<(bool, bool)> {
     const AF_UNSPEC: u32 = 0;
     // 只关心 IfType / OperStatus，四类地址全部跳过（不解析地址 = 不需要 WinSock 结构体内容）
     const FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x8;

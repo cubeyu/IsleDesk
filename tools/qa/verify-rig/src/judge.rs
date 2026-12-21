@@ -591,6 +591,32 @@ pub fn wifi_verdict(screen: Option<ScreenWifi>, link: Option<WifiLink>) -> Verdi
     }
 }
 
+/// 快照里的电量三态 → 判定用的系统电量。
+///
+/// `Unknown`（这一路读不到）给 `None`：这时既不能判「屏上应画 —」，也不能判「屏上应画 61%」——
+/// 两种结论都会把一次读失败说成产品的错。`NoBattery` 则相反：那是有结论的读数，屏上必须画 `—`。
+pub fn battery_of(power: isle_core::system_readout::Power) -> Option<SystemBattery> {
+    match power {
+        isle_core::system_readout::Power::NoBattery => Some(SystemBattery::NoBattery),
+        isle_core::system_readout::Power::Percent(p) => Some(SystemBattery::Percent(p)),
+        isle_core::system_readout::Power::Unknown => None,
+    }
+}
+
+/// 快照里的无线四态 → 判定用的链路三态。
+///
+/// `NoAdapter` 与 `Down` 到这一层还是分开的 —— 「一块无线网卡都没有」应画 `—`，「有网卡但没
+/// 一块 up」应画「断」，这正是 ④ 要求台式机别喊断网的那条。`Unknown`（枚举失败，连有没有网卡
+/// 都不知道）给 `None`，不判。
+pub fn wifi_link_of(wifi: isle_core::system_readout::Wifi) -> Option<WifiLink> {
+    match wifi {
+        isle_core::system_readout::Wifi::NoAdapter => Some(WifiLink::NoWirelessAdapter),
+        isle_core::system_readout::Wifi::Down => Some(WifiLink::Down),
+        isle_core::system_readout::Wifi::Up => Some(WifiLink::Up),
+        isle_core::system_readout::Wifi::Unknown => None,
+    }
+}
+
 /// 一条判定拆出来的几项：**任意一项 FAIL 就整体 FAIL**；否则任意一项未核实就整体未核实；
 /// 全过才是 PASS。空表不算过（没有可对账的项 = 什么都没验）。
 ///
@@ -1398,6 +1424,38 @@ mod tests {
                 )
             ]),
             Verdict::Fail { .. }
+        ));
+    }
+
+    #[test]
+    fn 快照三态与判定态一一对上() {
+        use isle_core::system_readout::{Power, Wifi};
+        assert_eq!(battery_of(Power::NoBattery), Some(SystemBattery::NoBattery));
+        assert_eq!(
+            battery_of(Power::Percent(61)),
+            Some(SystemBattery::Percent(61))
+        );
+        assert_eq!(battery_of(Power::Unknown), None);
+        assert_eq!(
+            wifi_link_of(Wifi::NoAdapter),
+            Some(WifiLink::NoWirelessAdapter)
+        );
+        assert_eq!(wifi_link_of(Wifi::Down), Some(WifiLink::Down));
+        assert_eq!(wifi_link_of(Wifi::Up), Some(WifiLink::Up));
+        assert_eq!(wifi_link_of(Wifi::Unknown), None);
+    }
+
+    #[test]
+    fn 系统侧读不到时判未核实而不是判产品错() {
+        use isle_core::system_readout::{Power, Wifi};
+        // 「读不到」不能变成「屏上该画 —」：那会把一次读失败算成产品的错
+        assert!(matches!(
+            battery_verdict(None, battery_of(Power::Unknown)),
+            Verdict::Unverified { .. }
+        ));
+        assert!(matches!(
+            wifi_verdict(None, wifi_link_of(Wifi::Unknown)),
+            Verdict::Unverified { .. }
         ));
     }
 }

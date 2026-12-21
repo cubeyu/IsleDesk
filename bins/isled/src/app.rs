@@ -16,6 +16,7 @@ use crate::tray;
 use crate::Args;
 
 use isle_appearance::{Decision, Theme, ThemeScheduler};
+use isle_core::appearance_feed::SampleFeed;
 use isle_core::config::LoadedConfig;
 use isle_core::{Config, HotkeySpec};
 
@@ -55,6 +56,9 @@ const SINGLE_INSTANCE_RETRY: Duration = Duration::from_millis(100);
 pub(crate) struct KernelState {
     pub(crate) config: Config,
     pub(crate) scheduler: ThemeScheduler,
+    /// 原始亮度 →（低通 + 抑制）→ 调度器。参数来自 `appearance.light_filter_tau_s`
+    /// / `appearance.emit_delta`，`on_reload` 用 `retune` 热改。
+    pub(crate) feed: SampleFeed,
     pub(crate) hwnd: isize,
     pub(crate) tray_active: bool,
     pub(crate) hicon: isize,
@@ -166,6 +170,10 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
         return dump_media(path);
     }
 
+    if let Some(path) = args.dump_readout.as_deref() {
+        return dump_readout(path);
+    }
+
     if let Some(text) = args.island_notify.as_deref() {
         return match send_island_note(text) {
             Ok(()) => {
@@ -218,6 +226,38 @@ fn dump_media(path: &Path) -> Result<i32, Box<dyn std::error::Error>> {
     );
     isle_core::system_media::append(path, &snap)?;
     print!("{}", isle_core::system_media::line(&snap));
+    println!("已写入 {}", path.display());
+    Ok(crate::exit_code::OK)
+}
+
+/// 拍一份系统侧读数快照（`--dump-readout <路径>`，A–D ④ 的离线判读口）。
+///
+/// 与 `dump_media` 同一个理由换一个判据：④ 判的是「顶栏画的三枚 + 内存」对「系统读数」。
+/// 系统那一侧原先只能现场读（电源 / Core Audio / 网卡 / 内存），于是整条 ④ 被钉在桌面；
+/// 这一行把那一刻的值落成文本，判定就能在任意机器上重算
+/// （`verify-rig check d --readout … --readout-system …`）。
+///
+/// 取的四个入口与顶栏自己取数的那几个是同一批（`sysstat` / `sysctl`），所以这份快照与屏上
+/// 那一行是同一个口径。时钟同样是 `GetTickCount64`（`monotonic_ms`），两边的 `t=` 能直接相减。
+///
+/// 不建窗口、不碰配置、不写注册表：读完就退出。
+fn dump_readout(path: &Path) -> Result<i32, Box<dyn std::error::Error>> {
+    let power = isle_core::system_readout::Power::from_status(
+        isle_win32::sysstat::power_reading().as_ref(),
+    );
+    let wifi =
+        isle_core::system_readout::Wifi::from_probe(isle_win32::sysstat::wireless_adapters());
+    let mem = isle_win32::sysctl::read_memory()
+        .and_then(|(avail, total)| isle_core::sysctl::mem_percent(avail, total));
+    let snap = isle_core::system_readout::Snapshot::new(
+        isle_win32::glass::monotonic_ms(),
+        power,
+        isle_win32::sysstat::volume_percent(),
+        wifi,
+        mem,
+    );
+    isle_core::system_readout::append(path, &snap)?;
+    print!("{}", isle_core::system_readout::line(&snap));
     println!("已写入 {}", path.display());
     Ok(crate::exit_code::OK)
 }
@@ -386,6 +426,7 @@ fn run_kernel(
         loaded.config.schedule.debounce_ms,
     );
     scheduler.set_paused(loaded.config.schedule.paused);
+    let feed = SampleFeed::from_config(&loaded.config);
 
     // 3. 注册窗口类并创建隐藏顶层窗口（不 ShowWindow，以便接收托盘 / 热键 / 设置变更消息）。
     let hwnd = match create_kernel_window() {
@@ -399,6 +440,7 @@ fn run_kernel(
     let state = KernelState {
         config: loaded.config.clone(),
         scheduler,
+        feed,
         hwnd: hwnd as isize,
         tray_active: false,
         hicon: 0,
@@ -735,7 +777,11 @@ fn on_tick() {
         }
     };
 
-    let decision: Decision = st.scheduler.on_sample(snap.luminance, now * 1000);
+    // 原始亮度先过低通 + 抑制：这一拍被抑制（|ΔL| < emit_delta）就不判主题。
+    let Some(luminance) = st.feed.feed(snap.luminance, now as u64 * 1000) else {
+        return;
+    };
+    let decision: Decision = st.scheduler.on_sample(luminance, now * 1000);
     if let Some(theme) = decision.switch_to {
         apply_theme_safe(&st.config, theme, st.verbose);
         apply_wallpaper(&st.config, theme, st.verbose);
@@ -885,6 +931,16 @@ fn on_reload(hwnd: HWND) {
         st.scheduler
             .set_debounce_ms(loaded.config.schedule.debounce_ms);
         st.scheduler.set_paused(loaded.config.schedule.paused);
+        if st.feed.retune(
+            loaded.config.appearance.light_filter_tau_s,
+            loaded.config.appearance.emit_delta,
+        ) {
+            log(
+                "info",
+                &format!("亮度滤波参数改为 {}", st.feed.summary()),
+                true,
+            );
+        }
         unregister_hotkeys(&mut st);
         let theme = st.scheduler.applied();
         drop(st);

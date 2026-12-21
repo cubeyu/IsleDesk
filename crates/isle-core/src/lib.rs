@@ -7,6 +7,7 @@
 
 pub mod anim;
 pub mod api;
+pub mod appearance_feed;
 pub mod bar_widgets;
 pub mod components;
 pub mod config;
@@ -36,6 +37,7 @@ pub mod status;
 pub mod surface;
 pub mod sysctl;
 pub mod system_media;
+pub mod system_readout;
 pub mod textfit;
 /// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。

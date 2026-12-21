@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use verify_rig::evidence;
 use verify_rig::judge;
-use verify_rig::report::{self, detail, Report, Verdict};
+use verify_rig::report::{self, Report, Verdict};
 
 /// 四表面的窗口类名（GPU 上真出现的名字，见各 crate 的 `RegisterClassW`）。
 pub const SURFACES: [&str; 4] = [
@@ -42,6 +42,8 @@ pub struct Args {
     pub transport_log: Option<PathBuf>,
     /// ③ 时序采样文件（`--timing`）。
     pub timing: Option<PathBuf>,
+    /// ④ 的系统侧读数快照（`--readout-system`，`isled.exe --dump-readout` 写的）。
+    pub readout_system: Option<PathBuf>,
 }
 
 pub fn go(args: Args) -> i32 {
@@ -194,67 +196,48 @@ fn check_c(_args: &Args) -> Report {
 }
 
 fn check_d(args: &Args) -> Report {
-    let mut evidence = Vec::new();
-
-    // ① 内存：我们的读数对任务管理器同一时刻的值（外部值只能人工给）。
-    let ours = isle_win32::sysctl::read_memory()
-        .and_then(|(avail, total)| isle_core::sysctl::mem_percent(avail, total));
-    evidence.push(format!("本机读数 mem_percent = {ours:?}"));
-    evidence.push(match args.mem_external {
-        Some(v) => format!("外部（任务管理器）同一时刻值 = {v:.1}%"),
-        None => "外部值没给（`--mem-external <百分点>`）".to_string(),
-    });
-    let mem = judge::mem_verdict(ours, args.mem_external);
-    evidence.push(format!("内存：{} {}", mem.label(), detail(&mem)));
-
-    // ② 顶栏三枚：屏上那一侧读顶栏自己落的那行，不再靠 OCR（抓帧里是像素，没有 OCR 就没有
-    // 「屏上写的是几」；第二十一批起顶栏把同一份 SystemTexts 落进 ISLED_READOUT_LOG）。
-    let (line, where_from) = match args.readout_log.as_deref() {
-        None => (
-            None,
-            format!(
-                "读数文件没给（`--readout <路径>` 或环境变量 {}）",
-                isle_core::readout::LOG_ENV
-            ),
-        ),
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(text) => (
-                isle_core::readout::last(&text),
-                format!("读数文件 {}", p.display()),
-            ),
-            Err(e) => (None, format!("读数文件 {} 读不了：{e}", p.display())),
-        },
-    };
-    evidence.push(where_from);
-    let screen = line.as_ref().map(|(ms, r)| judge::ScreenSide::of(*ms, r));
-    if let Some((ms, r)) = &line {
-        evidence.push(format!(
-            "屏上读数（t={ms}）：power={} volume={} wifi={}",
-            r.power, r.volume, r.wifi
-        ));
+    // 给了系统侧快照就只读文件 —— 与 ① 的 `--media-system` 同一条路：判定只有一份实现，
+    // 离线（任何平台）与真机走的都是 `report::check_readout_against`。
+    if args.readout_system.is_some() {
+        return report::check_readout(
+            args.readout_log.as_deref(),
+            args.readout_system.as_deref(),
+            args.mem_external,
+        );
     }
-    let system = judge::SystemSide {
-        power: evidence::power_status(),
-        volume: evidence::volume_percent(),
-        wifi: evidence::wifi_link(),
-    };
-    evidence.push(format!(
-        "系统侧：电量 {:?} / 音量 {:?} / 无线 {:?}",
-        system.power, system.volume, system.wifi
-    ));
-    let readout = judge::readout_verdict(screen.as_ref(), &system, evidence::now_ms());
-    evidence.push(format!(
-        "顶栏三读数：{} {}",
-        readout.label(),
-        detail(&readout)
-    ));
-
-    let verdict = judge::all_of(&[("内存", mem), ("顶栏三读数", readout)]);
-    Report {
-        name: "D 读数".to_string(),
-        verdict,
+    let snap = live_readout();
+    let evidence = vec![format!(
+        "系统侧：现场读（未给 `--readout-system`），t={}",
+        snap.taken_ms
+    )];
+    report::check_readout_against(
+        args.readout_log.as_deref(),
+        &snap,
+        args.mem_external,
         evidence,
-    }
+    )
+}
+
+/// 现场拍一份系统侧读数。
+///
+/// 走的是 `isled.exe --dump-readout` 调的那同一批读取入口（`sysstat::power_reading` /
+/// `wireless_adapters` / `volume_percent` / `sysctl::read_memory`），于是「现场判」与
+/// 「离线判」的系统那一侧不是两套口径 —— 顶栏自己也是从这几个入口取数的。
+fn live_readout() -> isle_core::system_readout::Snapshot {
+    let power = isle_core::system_readout::Power::from_status(
+        isle_win32::sysstat::power_reading().as_ref(),
+    );
+    let wifi =
+        isle_core::system_readout::Wifi::from_probe(isle_win32::sysstat::wireless_adapters());
+    let mem = isle_win32::sysctl::read_memory()
+        .and_then(|(avail, total)| isle_core::sysctl::mem_percent(avail, total));
+    isle_core::system_readout::Snapshot::new(
+        evidence::now_ms(),
+        power,
+        isle_win32::sysstat::volume_percent(),
+        wifi,
+        mem,
+    )
 }
 
 /// A–D ① 的另一半：屏上两行 / 状态 / 进度比 对同一次 GSMTC 读数。

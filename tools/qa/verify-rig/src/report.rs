@@ -9,9 +9,9 @@
 //! 「判定 → 人看的表 → 证据文件 → 退出码」。两者共用同一份 [`Report`]。
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use isle_core::{media_log, system_media, transport_log};
+use isle_core::{media_log, readout, system_media, system_readout, transport_log};
 
 pub use crate::judge::{detail, Verdict};
 
@@ -34,14 +34,20 @@ pub fn needs_desktop(item: &str) -> Option<bool> {
     }
 }
 
-/// 同上，但带上「这一轮有没有给系统侧快照文件」这个事实。
+/// 同上，但带上「这一轮有没有给系统侧快照文件」这两个事实。
 ///
-/// `m` 唯一需要桌面的理由是系统那一侧只能现场读 GSMTC。给了快照文件（`--media-system`）之后，
-/// 它就退化成「读两个文件、算一遍」，和 `t` / `h` 一样任何平台都能跑 —— 于是 A–D ① 的判定
-/// 可以先在 Linux 上被真数据跑过，再谈真机。`all` 里含 `a/b/c/d`，仍然要桌面。
-pub fn needs_desktop_with(item: &str, has_media_system: bool) -> Option<bool> {
-    match (item, has_media_system) {
-        ("m", true) => Some(false),
+/// `m` / `d` 唯一需要桌面的理由是系统那一侧只能现场读（`m` 是 GSMTC，`d` 是电量 / 音量 /
+/// 无线 / 内存）。给了对应的快照文件（`--media-system` / `--readout-system`）之后，它退化成
+/// 「读两个文件、算一遍」，和 `t` / `h` 一样任何平台都能跑 —— 于是 A–D ① 与 ④ 的判定可以先在
+/// Linux 上被真数据跑过，再谈真机。`all` 里含 `a/b/c`，仍然要桌面。
+pub fn needs_desktop_with(
+    item: &str,
+    has_media_system: bool,
+    has_readout_system: bool,
+) -> Option<bool> {
+    match item {
+        "m" if has_media_system => Some(false),
+        "d" if has_readout_system => Some(false),
         _ => needs_desktop(item),
     }
 }
@@ -270,6 +276,126 @@ pub fn check_media_against(
     }
 }
 
+/// A–D ④：顶栏三枚读数 + 本机内存，对系统侧同一时刻的读数。
+///
+/// 系统侧这一半由调用方给：真机现场读走 [`check_readout_against`]（`run.rs` 先拍一份
+/// [`system_readout::Snapshot`]）；离线跑则先从 `--readout-system` 那份快照文件里读一行
+/// （`isled.exe --dump-readout <路径>` 写的），再走同一条判定 —— 与 ① 的 `--media-system`
+/// 一个套路，判定只有一份实现。
+pub fn check_readout(
+    readout_path: Option<&Path>,
+    system_path: Option<&Path>,
+    mem_external: Option<f64>,
+) -> Report {
+    let mut evidence = Vec::new();
+    let text = match system_path {
+        None => {
+            evidence.push(
+                "系统侧快照文件没给（`--readout-system <路径>`；真机上 `isled.exe --dump-readout <路径>` 写的就这一行）"
+                    .to_string(),
+            );
+            String::new()
+        }
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(t) => {
+                evidence.push(format!("系统侧快照文件 {}", p.display()));
+                t
+            }
+            Err(e) => {
+                evidence.push(format!("系统侧快照文件 {} 读不了：{e}", p.display()));
+                String::new()
+            }
+        },
+    };
+    let snap = match system_readout::last(&text) {
+        Some(s) => {
+            evidence.push(format!(
+                "快照（t={}）：power={} volume={} wifi={} mem={}",
+                s.taken_ms,
+                s.power.word(),
+                match s.volume {
+                    Some(v) => v.to_string(),
+                    None => system_readout::UNKNOWN.to_string(),
+                },
+                s.wifi.word(),
+                match s.mem_percent {
+                    Some(v) => format!("{v:.1}"),
+                    None => system_readout::UNKNOWN.to_string(),
+                }
+            ));
+            s
+        }
+        None => {
+            if !text.is_empty() {
+                evidence
+                    .push("快照文件里没有一条完整行（被别的进程写过 / 只写了一半）".to_string());
+            }
+            return Report {
+                name: "D 读数".to_string(),
+                verdict: Verdict::unverified(
+                    "没有系统侧读数 —— 传 `--readout-system <路径>`（真机上 `isled.exe --dump-readout <路径>` 写的就这一行），或整项留在真机上跑",
+                ),
+                evidence,
+            };
+        }
+    };
+    check_readout_against(readout_path, &snap, mem_external, evidence)
+}
+
+/// 系统侧读数已知时的那半段：读顶栏读数行，判行龄与三枚，再把内存那条也判上。
+pub fn check_readout_against(
+    readout_path: Option<&Path>,
+    snap: &system_readout::Snapshot,
+    mem_external: Option<f64>,
+    mut evidence: Vec<String>,
+) -> Report {
+    let screen_text = read_log(readout_path, "读数文件", readout::LOG_ENV, &mut evidence);
+    let line = readout::last(&screen_text);
+    if let Some((ms, r)) = &line {
+        evidence.push(format!(
+            "屏上读数（t={ms}）：power={} volume={} wifi={}",
+            r.power, r.volume, r.wifi
+        ));
+    }
+    let screen = line
+        .as_ref()
+        .map(|(ms, r)| crate::judge::ScreenSide::of(*ms, r));
+    let system = crate::judge::SystemSide {
+        power: crate::judge::battery_of(snap.power),
+        volume: snap.volume,
+        wifi: crate::judge::wifi_link_of(snap.wifi),
+    };
+    evidence.push(format!(
+        "系统侧（快照 t={}）：电量 {:?} / 音量 {:?} / 无线 {:?}",
+        snap.taken_ms, system.power, system.volume, system.wifi
+    ));
+    // 行龄按「快照时刻」算，不按此刻：离线判读时那一行与快照是同一段时间里的两份记录，
+    // 拿运行判定的机器时钟去减，只会把一份好证据判成过期。
+    let readout_verdict = crate::judge::readout_verdict(screen.as_ref(), &system, snap.taken_ms);
+    evidence.push(format!(
+        "顶栏三读数：{} {}",
+        readout_verdict.label(),
+        detail(&readout_verdict)
+    ));
+
+    evidence.push(match (snap.mem_percent, mem_external) {
+        (Some(ours), Some(ext)) => format!("内存：本机读数 {ours:.1}% / 外部 {ext:.1}%"),
+        (Some(ours), None) => {
+            format!("内存：本机读数 {ours:.1}%，外部值没给（`--mem-external <百分点>`）")
+        }
+        (None, _) => "内存：快照里这一路是 `?`（没读到）".to_string(),
+    });
+    let mem = crate::judge::mem_verdict(snap.mem_percent, mem_external);
+    evidence.push(format!("内存：{} {}", mem.label(), detail(&mem)));
+
+    let verdict = crate::judge::all_of(&[("内存", mem), ("顶栏三读数", readout_verdict)]);
+    Report {
+        name: "D 读数".to_string(),
+        verdict,
+        evidence,
+    }
+}
+
 /// A–D ③：岛展开 / 收回 / 快速划过 / 短暂划出四条时序判据。
 ///
 /// 和 `T 传输` 一样**不碰桌面**：输入是一份采样文本（`seg=` 分段 + `t=… w=…` 拍 +
@@ -303,26 +429,60 @@ pub fn check_timing(timing_path: Option<&Path>) -> Report {
     }
 }
 
+/// 只读判读要用的那些文件（`None` = 没给，判定侧判未核实）。
+///
+/// 原先是六个 `Option<&Path>` 位置参数；A–D ① 与 ④ 各自多出一份「系统侧快照」后到了八个 ——
+/// 位置一错就是「拿媒体日志去读 Wi-Fi」，而且 clippy 会先拦下来。收成一个结构体，字段有名。
+#[derive(Debug, Default, Clone)]
+pub struct LogPaths {
+    /// `ISLED_TRANSPORT_LOG`：② 的指令侧
+    pub transport: Option<PathBuf>,
+    /// `ISLED_MEDIA_LOG`：① 的屏上侧，也是 ② 的观察窗
+    pub media: Option<PathBuf>,
+    /// `--media-system`：① 的系统侧快照（`isled.exe --dump-media` 写的）
+    pub media_system: Option<PathBuf>,
+    /// `--timing`：③ 的 25 ms 采样文件
+    pub timing: Option<PathBuf>,
+    /// `--readout` / `ISLED_READOUT_LOG`：④ 的屏上侧
+    pub readout: Option<PathBuf>,
+    /// `--readout-system`：④ 的系统侧快照（`isled.exe --dump-readout` 写的）
+    pub readout_system: Option<PathBuf>,
+}
+
 /// 跑一批「只读日志」的项：打表、落证据、给退出码。
 ///
 /// 只在 [`needs_desktop_with`] 判 `false` 的项上可用；碰到要桌面的项返回 `Err`，由调用方决定
-/// 是报「这台机器没取证能力」还是干脆没批准。`media_system_path` 不为空时 `m` 也算只读。
+/// 是报「这台机器没取证能力」还是干脆没批准。给了 `media_system` / `readout_system` 时
+/// `m` / `d` 也算只读。
 pub fn run_log_checks(
     which: &[String],
-    transport_path: Option<&Path>,
-    media_path: Option<&Path>,
-    media_system_path: Option<&Path>,
-    timing_path: Option<&Path>,
+    paths: &LogPaths,
+    mem_external: Option<f64>,
     evidence_dir: &Path,
 ) -> Result<i32, String> {
-    let has_system = media_system_path.is_some();
     let mut reports: Vec<Report> = Vec::new();
     for w in which {
-        match needs_desktop_with(w, has_system) {
+        let offline = needs_desktop_with(
+            w,
+            paths.media_system.is_some(),
+            paths.readout_system.is_some(),
+        );
+        match offline {
             Some(false) => match w.as_str() {
-                "t" => reports.push(check_transport(transport_path, media_path)),
-                "h" => reports.push(check_timing(timing_path)),
-                "m" => reports.push(check_media(media_path, media_system_path)),
+                "t" => reports.push(check_transport(
+                    paths.transport.as_deref(),
+                    paths.media.as_deref(),
+                )),
+                "h" => reports.push(check_timing(paths.timing.as_deref())),
+                "m" => reports.push(check_media(
+                    paths.media.as_deref(),
+                    paths.media_system.as_deref(),
+                )),
+                "d" => reports.push(check_readout(
+                    paths.readout.as_deref(),
+                    paths.readout_system.as_deref(),
+                    mem_external,
+                )),
                 other => return Err(format!("`{other}` 标了只读却没有对应实现")),
             },
             Some(true) => return Err(format!("`{w}` 要桌面取证，不能在只读日志的通道里跑")),
@@ -382,16 +542,38 @@ mod tests {
         assert_eq!(needs_desktop("x"), None);
     }
 
-    #[test]
-    fn 给了系统侧快照m项就不用桌面() {
-        assert_eq!(needs_desktop_with("m", true), Some(false));
-        assert_eq!(needs_desktop_with("m", false), Some(true));
-        // 别的项不受影响：a/b/c/d 四项本来就要桌面，all 里含它们
-        for item in ["a", "b", "c", "d", "all"] {
-            assert_eq!(needs_desktop_with(item, true), Some(true), "{item}");
+    /// 只读判读的文件集合：四个位置的老测试按老习惯填，其余字段用缺省。
+    fn logs(
+        transport: Option<&Path>,
+        media: Option<&Path>,
+        media_system: Option<&Path>,
+        timing: Option<&Path>,
+    ) -> LogPaths {
+        LogPaths {
+            transport: transport.map(Path::to_path_buf),
+            media: media.map(Path::to_path_buf),
+            media_system: media_system.map(Path::to_path_buf),
+            timing: timing.map(Path::to_path_buf),
+            ..LogPaths::default()
         }
-        assert_eq!(needs_desktop_with("t", true), Some(false));
-        assert_eq!(needs_desktop_with("x", true), None);
+    }
+
+    #[test]
+    fn 给了系统侧快照m与d项就不用桌面() {
+        assert_eq!(needs_desktop_with("m", true, false), Some(false));
+        assert_eq!(needs_desktop_with("m", false, false), Some(true));
+        assert_eq!(needs_desktop_with("d", false, true), Some(false));
+        assert_eq!(needs_desktop_with("d", false, false), Some(true));
+        // 两份快照互不顶替：给了媒体的不能替 d 脱桌面
+        assert_eq!(needs_desktop_with("d", true, false), Some(true));
+        assert_eq!(needs_desktop_with("m", false, true), Some(true));
+        // 别的项不受影响：a/b/c 三项本来就要桌面，all 里含它们
+        for item in ["a", "b", "c", "all"] {
+            assert_eq!(needs_desktop_with(item, true, true), Some(true), "{item}");
+        }
+        assert_eq!(needs_desktop_with("t", true, true), Some(false));
+        assert_eq!(needs_desktop_with("h", true, true), Some(false));
+        assert_eq!(needs_desktop_with("x", true, true), None);
     }
 
     fn system_line(at: u64, state: Playback, title: &str, pos: f64, dur: f64) -> String {
@@ -426,8 +608,13 @@ mod tests {
         .unwrap();
 
         let which = vec!["m".to_string()];
-        let code = run_log_checks(&which, None, Some(&media), Some(&system), None, &dir)
-            .expect("给了快照就只读文件");
+        let code = run_log_checks(
+            &which,
+            &logs(None, Some(&media), Some(&system), None),
+            None,
+            &dir,
+        )
+        .expect("给了快照就只读文件");
         assert_eq!(code, 0, "两行与进度比都对得上");
         let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
         assert!(log.contains("M 媒体 PASS"), "{log}");
@@ -450,9 +637,7 @@ mod tests {
         .unwrap();
         let code = run_log_checks(
             &["m".to_string()],
-            None,
-            Some(&media),
-            Some(&system),
+            &logs(None, Some(&media), Some(&system), None),
             None,
             &dir,
         )
@@ -478,9 +663,7 @@ mod tests {
         .unwrap();
         let code = run_log_checks(
             &["m".to_string()],
-            None,
-            Some(&media),
-            Some(&system),
+            &logs(None, Some(&media), Some(&system), None),
             None,
             &dir,
         )
@@ -497,7 +680,13 @@ mod tests {
             media_line(1_000, Playback::Playing, "晴天", Some(25)),
         )
         .unwrap();
-        assert!(run_log_checks(&["m".to_string()], None, Some(&media), None, None, &dir).is_err());
+        assert!(run_log_checks(
+            &["m".to_string()],
+            &logs(None, Some(&media), None, None),
+            None,
+            &dir
+        )
+        .is_err());
     }
 
     #[test]
@@ -511,8 +700,13 @@ mod tests {
         std::fs::write(&media, m).unwrap();
 
         let which = vec!["t".to_string()];
-        let code = run_log_checks(&which, Some(&cmds), Some(&media), None, None, &dir)
-            .expect("只读项要能跑");
+        let code = run_log_checks(
+            &which,
+            &logs(Some(&cmds), Some(&media), None, None),
+            None,
+            &dir,
+        )
+        .expect("只读项要能跑");
         assert_eq!(code, 0, "状态词从 playing 变 paused，判据满足");
         let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
         assert!(log.contains("T 传输 PASS"), "{log}");
@@ -531,8 +725,13 @@ mod tests {
         std::fs::write(&media, m).unwrap();
 
         let which = vec!["t".to_string()];
-        let code = run_log_checks(&which, Some(&cmds), Some(&media), None, None, &dir)
-            .expect("只读项要能跑");
+        let code = run_log_checks(
+            &which,
+            &logs(Some(&cmds), Some(&media), None, None),
+            None,
+            &dir,
+        )
+        .expect("只读项要能跑");
         assert_eq!(code, 4, "accepted 之后屏上没反应 = 没控制住");
     }
 
@@ -540,7 +739,8 @@ mod tests {
     fn t项没给日志判未核实而不是通过() {
         let dir = temp_dir("unverified");
         let which = vec!["t".to_string()];
-        let code = run_log_checks(&which, None, None, None, None, &dir).expect("只读项要能跑");
+        let code = run_log_checks(&which, &logs(None, None, None, None), None, &dir)
+            .expect("只读项要能跑");
         assert_eq!(code, 3, "两份日志都没有时只能判未核实");
     }
 
@@ -548,8 +748,208 @@ mod tests {
     fn 要桌面的项不许从只读通道混进来() {
         let dir = temp_dir("reject");
         let which = vec!["t".to_string(), "b".to_string()];
-        assert!(run_log_checks(&which, None, None, None, None, &dir).is_err());
+        assert!(run_log_checks(&which, &logs(None, None, None, None), None, &dir).is_err());
         let empty: Vec<String> = Vec::new();
-        assert!(run_log_checks(&empty, None, None, None, None, &dir).is_err());
+        assert!(run_log_checks(&empty, &logs(None, None, None, None), None, &dir).is_err());
+    }
+
+    fn readout_line(at: u64, power: &str, volume: &str, wifi: &str) -> String {
+        readout::line(
+            at,
+            &readout::Readout {
+                power: power.to_string(),
+                volume: volume.to_string(),
+                wifi: wifi.to_string(),
+            },
+        )
+    }
+
+    fn readout_snap(
+        at: u64,
+        power: system_readout::Power,
+        volume: Option<u8>,
+        wifi: system_readout::Wifi,
+        mem: Option<f64>,
+    ) -> String {
+        system_readout::line(&system_readout::Snapshot::new(at, power, volume, wifi, mem))
+    }
+
+    #[test]
+    fn d项读两份日志能出pass() {
+        let dir = temp_dir("d-pass");
+        let readout_path = dir.join("readout.log");
+        let system = dir.join("system-readout.log");
+        std::fs::write(&readout_path, readout_line(1_000, "61", "10", "连")).unwrap();
+        std::fs::write(
+            &system,
+            readout_snap(
+                1_200,
+                system_readout::Power::Percent(61),
+                Some(10),
+                system_readout::Wifi::Up,
+                Some(42.7),
+            ),
+        )
+        .unwrap();
+
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            readout_system: Some(system),
+            ..LogPaths::default()
+        };
+        let code = run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir)
+            .expect("给了快照就只读文件");
+        assert_eq!(code, 0, "三枚与内存都对得上");
+        let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
+        assert!(log.contains("D 读数 PASS"), "{log}");
+    }
+
+    #[test]
+    fn d项电量对不上判fail() {
+        let dir = temp_dir("d-fail");
+        let readout_path = dir.join("readout.log");
+        let system = dir.join("system-readout.log");
+        std::fs::write(&readout_path, readout_line(1_000, "41", "10", "连")).unwrap();
+        std::fs::write(
+            &system,
+            readout_snap(
+                1_200,
+                system_readout::Power::Percent(61),
+                Some(10),
+                system_readout::Wifi::Up,
+                Some(42.7),
+            ),
+        )
+        .unwrap();
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            readout_system: Some(system),
+            ..LogPaths::default()
+        };
+        let code =
+            run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir).expect("只读项要能跑");
+        assert_eq!(code, 4, "屏上 41% 与系统 61% 差 20 pp");
+    }
+
+    #[test]
+    fn d项快照比屏上那一行晚太多判未核实() {
+        let dir = temp_dir("d-stale");
+        let readout_path = dir.join("readout.log");
+        let system = dir.join("system-readout.log");
+        std::fs::write(&readout_path, readout_line(1_000, "61", "10", "连")).unwrap();
+        // 快照晚了 5 s：顶栏 1 s 一轮，那一刻屏上早不是这一行了
+        std::fs::write(
+            &system,
+            readout_snap(
+                6_000,
+                system_readout::Power::Percent(61),
+                Some(10),
+                system_readout::Wifi::Up,
+                Some(42.7),
+            ),
+        )
+        .unwrap();
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            readout_system: Some(system),
+            ..LogPaths::default()
+        };
+        let code =
+            run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir).expect("只读项要能跑");
+        assert_eq!(code, 3);
+    }
+
+    #[test]
+    fn d项快照早于屏上那一行判未核实() {
+        let dir = temp_dir("d-order");
+        let readout_path = dir.join("readout.log");
+        let system = dir.join("system-readout.log");
+        std::fs::write(&readout_path, readout_line(5_000, "61", "10", "连")).unwrap();
+        std::fs::write(
+            &system,
+            readout_snap(
+                1_200,
+                system_readout::Power::Percent(61),
+                Some(10),
+                system_readout::Wifi::Up,
+                Some(42.7),
+            ),
+        )
+        .unwrap();
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            readout_system: Some(system),
+            ..LogPaths::default()
+        };
+        let code =
+            run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir).expect("只读项要能跑");
+        assert_eq!(code, 3, "快照拍在屏上变化之前，两边不是同一时刻");
+    }
+
+    #[test]
+    fn d项没给快照仍算要桌面() {
+        let dir = temp_dir("d-nosystem");
+        let readout_path = dir.join("readout.log");
+        std::fs::write(&readout_path, readout_line(1_000, "61", "10", "连")).unwrap();
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            ..LogPaths::default()
+        };
+        assert!(run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir).is_err());
+    }
+
+    #[test]
+    fn d项内存差超容差判fail() {
+        let dir = temp_dir("d-mem");
+        let readout_path = dir.join("readout.log");
+        let system = dir.join("system-readout.log");
+        std::fs::write(&readout_path, readout_line(1_000, "61", "10", "连")).unwrap();
+        std::fs::write(
+            &system,
+            readout_snap(
+                1_200,
+                system_readout::Power::Percent(61),
+                Some(10),
+                system_readout::Wifi::Up,
+                Some(42.7),
+            ),
+        )
+        .unwrap();
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            readout_system: Some(system),
+            ..LogPaths::default()
+        };
+        let code =
+            run_log_checks(&["d".to_string()], &paths, Some(60.0), &dir).expect("只读项要能跑");
+        assert_eq!(code, 4, "42.7% 与 60% 差 17.3 pp，超 3 pp 容差");
+    }
+
+    #[test]
+    fn d项台式机画连判fail而不是放过() {
+        let dir = temp_dir("d-noadapter");
+        let readout_path = dir.join("readout.log");
+        let system = dir.join("system-readout.log");
+        // 没有无线网卡的机器上屏上画了「连」
+        std::fs::write(&readout_path, readout_line(1_000, "61", "10", "连")).unwrap();
+        std::fs::write(
+            &system,
+            readout_snap(
+                1_200,
+                system_readout::Power::Percent(61),
+                Some(10),
+                system_readout::Wifi::NoAdapter,
+                Some(42.7),
+            ),
+        )
+        .unwrap();
+        let paths = LogPaths {
+            readout: Some(readout_path),
+            readout_system: Some(system),
+            ..LogPaths::default()
+        };
+        let code =
+            run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir).expect("只读项要能跑");
+        assert_eq!(code, 4, "一个无线网卡都没有时应画 —");
     }
 }

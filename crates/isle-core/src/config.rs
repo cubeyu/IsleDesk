@@ -607,9 +607,9 @@ impl Config {
     /// 大于 1 h 等于关掉跟随，用户不如直接 `schedule.paused = true`，那种意图不该靠
     /// 一个越界周期表达。非有限值（NaN/∞）回默认 10 s。
     ///
-    /// 另外两个外观键 `light_filter_tau_s` / `emit_delta` 目前**没有消费者**：
-    /// 产品的亮度是太阳高度角解析算出来的（`preview::luminance_at`），不是屏幕采样，
-    /// 没有噪声可滤，所以 `LowPass` 只在单测里跑过。这条已登记进 §5，别照键名猜行为。
+    /// 另外两个外观键由 [`crate::appearance_feed::SampleFeed`] 消费（第七十九批）：
+    /// 解析出来的原始亮度先过一阶 IIR（τ = `light_filter_tau_s`），`|ΔL| < emit_delta`
+    /// 的帧不再喂给调度器。`from_config` 读的就是这两个键，`retune` 负责热重载。
     pub fn tick_ms(&self) -> u32 {
         const MIN_MS: f64 = 1_000.0;
         const MAX_MS: f64 = 3_600_000.0;

@@ -39,12 +39,12 @@ pub use media::{
 };
 
 pub use judge::{
-    activity_verdict, all_of, battery_verdict, collapse_verdict, expand_verdict, frame_active,
-    frame_delta, grid_changed_cells, grid_means, icon_verdict, icon_verdict_from_pixels,
-    mem_verdict, pearson, pid_diff, readout_verdict, screen_percent, screen_wifi,
-    thumbnail_verdict, volume_verdict, wifi_verdict, NewPids, ScreenSide, ScreenWifi,
-    SystemBattery, SystemSide, Verdict, WifiLink, ACTIVE_CHANGED_PX, ACTIVE_MAX_DELTA,
-    BATTERY_TOLERANCE_PP, HOVER_COLLAPSE_BUDGET_MS, HOVER_EXPAND_BUDGET_MS, ICON_MIN_R,
-    MEM_TOLERANCE_PP, READOUT_MAX_AGE_MS, THUMB_CELL_MIN_DELTA, THUMB_COLS, THUMB_MIN_DIFFERING,
-    THUMB_ROWS, VOLUME_TOLERANCE_PP,
+    activity_verdict, all_of, battery_of, battery_verdict, collapse_verdict, expand_verdict,
+    frame_active, frame_delta, grid_changed_cells, grid_means, icon_verdict,
+    icon_verdict_from_pixels, mem_verdict, pearson, pid_diff, readout_verdict, screen_percent,
+    screen_wifi, thumbnail_verdict, volume_verdict, wifi_link_of, wifi_verdict, NewPids,
+    ScreenSide, ScreenWifi, SystemBattery, SystemSide, Verdict, WifiLink, ACTIVE_CHANGED_PX,
+    ACTIVE_MAX_DELTA, BATTERY_TOLERANCE_PP, HOVER_COLLAPSE_BUDGET_MS, HOVER_EXPAND_BUDGET_MS,
+    ICON_MIN_R, MEM_TOLERANCE_PP, READOUT_MAX_AGE_MS, THUMB_CELL_MIN_DELTA, THUMB_COLS,
+    THUMB_MIN_DIFFERING, THUMB_ROWS, VOLUME_TOLERANCE_PP,
 };
