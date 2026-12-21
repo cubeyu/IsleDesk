@@ -19,6 +19,7 @@
 
 use isle_core::media::{ratio, track_view, Playback, Track};
 use isle_core::media_log;
+use isle_core::system_media;
 
 use crate::judge::{all_of, Verdict};
 
@@ -239,23 +240,58 @@ pub fn side_of_line(line: &media_log::Line) -> MediaSide {
     .expect("parse_line 已保证状态词可解")
 }
 
-/// ① 的落盘版：读 `ISLED_MEDIA_LOG` 的正文，先判行龄，再拿最后一条完整行比四项。
+/// 系统侧快照行 → 系统侧读数。
 ///
-/// 两种情况一律「未核实」而不是「失败」，因为它们说明的是**没测到**，不是**做错了**：
+/// 快照是从真机读出来的那一份原值（`isle_core::system_media`），这里只做形状转换，
+/// 不补默认值、不修正负数 —— 能拼成一行就说明写之前已经过校验。
+pub fn system_of_snapshot(snap: &system_media::Snapshot) -> SystemMedia {
+    SystemMedia {
+        track: snap.track.clone(),
+        playback: snap.playback,
+        position_s: snap.position_s,
+        duration_s: snap.duration_s,
+    }
+}
+
+/// `at_ms` 这一刻（含）之前写下的最后一条完整行。
+///
+/// 为什么要「之后的行不算」：离线下系统侧快照是某一刻拍的，而媒体日志在拍完之后还会继续写
+/// 心跳。若直接取文件最后一行，就是拿**更晚**的屏去比**更早**的系统值 —— 这段时间里换过一次
+/// 歌，就会判成「第一行对不上」，而产品其实没错。现场读的那条路两边的钟是同一个，取到「之后
+/// 的行」也不会发生；但判定只该有一份实现，所以这条口径对两条路一致。
+pub fn last_at_or_before(
+    entries: &[(u64, media_log::Line)],
+    at_ms: u64,
+) -> Option<&(u64, media_log::Line)> {
+    entries.iter().rev().find(|(t, _)| *t <= at_ms)
+}
+
+/// ① 的落盘版：读 `ISLED_MEDIA_LOG` 的正文，先取「系统侧那一刻之前」的最后一条行，
+/// 再判行龄，最后拿它比四项。
+///
+/// 三种情况一律「未核实」而不是「失败」，因为它们说明的是**没测到**，不是**做错了**：
 ///
 /// 1. 文件里没有一条完整行 —— 岛从没真把媒体两行画出来过（或文件被别的进程写过，
 ///    `parse_line` 严校验把那些行全作废了）；
-/// 2. 行龄超上限 —— 岛此刻画的不是媒体两行（最常见是退回电量 / 音量）。
+/// 2. 所有行都比系统侧读数晚 —— 快照拍在屏上变化之前，两边不是同一时刻；
+/// 3. 行龄超上限 —— 岛此刻画的不是媒体两行（最常见是退回电量 / 音量）。
 ///
 /// 只有「新鲜且可解」的行才进 [`media_verdict`]，那之后错就是真错了。
 pub fn media_log_verdict(text: &str, now_ms: u64, system: &SystemMedia) -> Verdict {
-    let Some((at_ms, line)) = media_log::last(text) else {
+    let entries = media_log::entries(text);
+    if entries.is_empty() {
         return Verdict::unverified(
             "媒体读数文件里没有一条完整行（没画过 / 被别的进程写过）—— 岛没交代过屏上两行",
         );
+    }
+    let Some((at_ms, line)) = last_at_or_before(&entries, now_ms) else {
+        return Verdict::unverified(format!(
+            "媒体读数最早一条是 t={} 的，比系统侧读数（t={now_ms}）还晚 —— 快照拍在屏上变化之前，两边不是同一时刻",
+            entries[0].0
+        ));
     };
-    let side = side_of_line(&line);
-    let age = now_ms.saturating_sub(at_ms);
+    let side = side_of_line(line);
+    let age = now_ms.saturating_sub(*at_ms);
     if age > MEDIA_MAX_AGE_MS {
         return Verdict::unverified(format!(
             "媒体读数行是 {age} ms 前的（上限 {MEDIA_MAX_AGE_MS} ms）—— 岛此刻画的不是媒体两行"
@@ -527,5 +563,39 @@ mod tests {
         };
         let s = side("电台", None, "playing", None);
         assert!(media_log_verdict(&line_of(&s, 0), 10, &sys).is_pass());
+    }
+
+    #[test]
+    fn 快照之后写下的行不参与比对() {
+        // 快照在 t=1000 拍的：屏上是「晴天」。之后换歌，媒体日志在 t=1500 写了「七里香」。
+        let sys = playing("晴天", Some("周杰伦"));
+        let before = line_of(&side("晴天", Some("周杰伦"), "playing", Some(25)), 900);
+        let after = line_of(&side("七里香", Some("周杰伦"), "playing", Some(30)), 1_500);
+        let text = format!("{before}{after}");
+        assert!(media_log_verdict(&text, 1_000, &sys).is_pass());
+        // 反过来：只拿「后写的那一行」看，就是拿更晚的屏比更早的系统值 —— 必须点名而不是误判失败
+        let only_after = line_of(&side("七里香", Some("周杰伦"), "playing", Some(30)), 1_500);
+        match media_log_verdict(&only_after, 1_000, &sys) {
+            Verdict::Unverified { why } => assert!(why.contains("同一时刻"), "{why}"),
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 快照行转成系统侧读数() {
+        let snap = system_media::Snapshot::new(
+            1_000,
+            Playback::Paused,
+            track("晴天", Some("周杰伦"), Some("叶惠美")),
+            42.5,
+            200.0,
+        );
+        let sys = system_of_snapshot(&snap);
+        assert_eq!(sys.playback, Playback::Paused);
+        assert_eq!(sys.track.title, "晴天");
+        assert_eq!(sys.track.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(sys.track.album.as_deref(), Some("叶惠美"));
+        assert_eq!(sys.position_s, 42.5);
+        assert_eq!(sys.duration_s, 200.0);
     }
 }

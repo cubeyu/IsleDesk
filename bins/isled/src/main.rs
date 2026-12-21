@@ -9,6 +9,7 @@
 //! isled.exe --diagnose      # 打印环境诊断，退出码 0
 //! isled.exe --quit          # 让正在运行的实例退出
 //! isled.exe --reload        # 让正在运行的实例重载配置
+//! isled.exe --dump-media <路径>  # 拍一份系统侧（GSMTC）快照落一行，供 verify-rig 离线判 ①
 //! isled.exe --version | --help
 //! ```
 
@@ -56,6 +57,7 @@ IsleDesk v{VERSION}
   --reload            让正在运行的实例重新加载配置
   --island-notify <文本>  往运行中的灵动岛推一条通知（岛没开则报错退出码 4）
   --config <路径>     使用指定配置文件（默认 %APPDATA%\\IsleDesk\\config.toml）
+  --dump-media <路径> 把此刻 GSMTC 在放什么落一行到该文件（拍快照，不建窗口、不改配置）
   -V, --version       打印版本
   -h, --help          打印本帮助
 
@@ -75,6 +77,8 @@ struct Args {
     version: bool,
     help: bool,
     config: Option<PathBuf>,
+    /// `--dump-media <路径>`：拍一份系统侧快照落一行（A–D ① 的离线判读口）。
+    dump_media: Option<PathBuf>,
 }
 
 impl Args {
@@ -107,6 +111,15 @@ impl Args {
                 }
                 other if other.starts_with("--config=") => {
                     args.config = Some(PathBuf::from(&other["--config=".len()..]));
+                }
+                "--dump-media" => {
+                    let path = it
+                        .next()
+                        .ok_or_else(|| "--dump-media 需要一个路径".to_string())?;
+                    args.dump_media = Some(PathBuf::from(path));
+                }
+                other if other.starts_with("--dump-media=") => {
+                    args.dump_media = Some(PathBuf::from(&other["--dump-media=".len()..]));
                 }
                 other => return Err(format!("未知参数：{other}")),
             }
@@ -157,6 +170,10 @@ fn main() {
     #[cfg(not(windows))]
     {
         let _ = &config_path;
+        if args.dump_media.is_some() {
+            eprintln!("--dump-media 要读 Windows 的 GSMTC 会话，当前平台没有。");
+            std::process::exit(exit_code::RUNTIME);
+        }
         eprintln!("isled 只支持 Windows。当前平台无法运行桌面内核。");
         std::process::exit(exit_code::RUNTIME);
     }
@@ -165,6 +182,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn parse(v: &[&str]) -> Result<Args, String> {
         Args::parse(v.iter().map(|s| s.to_string()))
@@ -192,6 +210,17 @@ mod tests {
         let b = parse(&["--island-notify=构建成功"]).unwrap();
         assert_eq!(b.island_notify.as_deref(), Some("构建成功"));
         assert!(parse(&["--island-notify"]).is_err());
+    }
+
+    #[test]
+    fn parses_dump_media_both_forms() {
+        let a = parse(&["--dump-media", "C:\\tmp\\sys.log"]).unwrap();
+        assert_eq!(a.dump_media.as_deref(), Some(Path::new("C:\\tmp\\sys.log")));
+        let b = parse(&["--dump-media=/tmp/sys.log"]).unwrap();
+        assert_eq!(b.dump_media.as_deref(), Some(Path::new("/tmp/sys.log")));
+        assert!(parse(&["--dump-media"]).is_err());
+        // 默认不拍快照：老命令行一个字不改，行为不变
+        assert!(parse(&[]).unwrap().dump_media.is_none());
     }
 
     #[test]

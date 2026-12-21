@@ -84,10 +84,12 @@
 
 - `readout`：顶栏三读数（内存 / 电量 / 音量）落盘（`ISLED_READOUT_LOG`）。
 - `media_log` / `transport_log`：媒体态与传输指令落盘（`ISLED_MEDIA_LOG` / `ISLED_TRANSPORT_LOG`），给 A–D ① ② 的判定当输入。
+- **`system_media` 接上**（第七十七批）：`media_log` 记的是**屏上**那一侧，系统那一侧（GSMTC 说在放什么）原先只能现场读 —— 于是 ① 的判定只能钉在 Windows 桌面上。新增 `isle-core::system_media`（`Snapshot` 七键行 `t` / `state` / `pos` / `dur` / `title` / `artist` / `album`，严校验，坏一条就整行作废），`isled.exe --dump-media <路径>` 拍一次快照落一行（不建窗口、不碰配置、读完就退出）。`verify-rig check m --media-system <路径>` 因此与 `t` / `h` 同档：任何平台读两份文本就能判 ①。
+- **时间口径修正（同批）**：`media_log_verdict` 原先取「文件里最后一条完整行」。离线下 `now` 是快照的拍摄时刻，媒体日志在拍完之后还在写心跳 —— 取最后一行等于拿**更晚**的屏去比**更早**的系统值，换一次歌就误判 FAIL。改为 `last_at_or_before`：只认 `t <= 快照时刻` 的最后一条；全都更晚时判未核实并写明「两边不是同一时刻」。现场读的那条路两边钟同源（都是 `GetTickCount64`），取不到更晚的行，因此两条路共用一份判定，没有第二套缩进。
 
 **验收台 `verify-rig`**
 
-- 八项判定：`a` `b` `c` `d`（要真桌面）、`m` `t` `h`（只读日志，Linux 上可跑）、`all`。
+- 八项判定：`a` `b` `c` `d`（要真桌面）、`t` `h`（只读日志，Linux 上可跑）、`m`（给了 `--media-system` 快照就只读日志、与 `t` / `h` 同档；没给时仍现场读 GSMTC，要批准开关）、`all`（含 `a/b/c/d`，仍要桌面）。
 - `report` 报表层脱出 Windows 门控；`transport`（② 的真控制判据：只认状态词变化 / 曲目两行变化 / 进度退回 ≥ 5 pp）；`timing`（③ 的四段时序：展开 / 收回 / 划过 / 划出，划过与划出必须有 `enter|leave` 见证）。
 - 预算改成按 `tokens::motion` 派生（展开 600 ms、收回 520 ms）——旧值 500 / 400 没把 200 / 120 ms 门槛算进去，健康产品会被判 FAIL。
 
@@ -100,9 +102,9 @@
 
 **验证到什么程度**
 
-- Linux：`cargo test --workspace` **820 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820）；`cargo fmt --all -- --check` 绿；host clippy 绿。
+- Linux：`cargo test --workspace` **839 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839；`verify-rig` 110 → 117）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过五种输入：PASS / 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3。
 - Windows 目标：`cargo clippy` / `cargo check --all-targets` 绿（`x86_64-pc-windows-msvc`）；真机跑过的只有 CI 的 `windows-build`（最近一次 `run 50666460206` 双绿，落在 `ed31aac8`）。
-- 未验：A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
+- 未验：`--dump-media` 一次没在 Windows 上跑过（`snapshot()` 自取 COM apartment 是读代码、没实测），快照与媒体日志的 `t=` 同源也没有真机对过；A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
 
 ## 版本纪律
 

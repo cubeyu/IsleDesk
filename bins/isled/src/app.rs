@@ -162,6 +162,10 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
         };
     }
 
+    if let Some(path) = args.dump_media.as_deref() {
+        return dump_media(path);
+    }
+
     if let Some(text) = args.island_notify.as_deref() {
         return match send_island_note(text) {
             Ok(()) => {
@@ -181,6 +185,42 @@ pub fn dispatch(args: &Args, config_path: &Path) -> Result<i32, Box<dyn std::err
 // ---------------------------------------------------------------------------
 // 日志
 // ---------------------------------------------------------------------------
+
+/// 拍一份系统侧快照（`--dump-media <路径>`）。
+///
+/// 为什么要有它：A–D ① 判的是「岛画的两行」对「系统说在放什么」。后者原先只能现场读 GSMTC，
+/// 于是整条 ① 的判定被钉在 Windows 桌面上。这一行把系统侧那一刻的值落成文本，判定就能
+/// 在任意机器上重算（`verify-rig check m --media-log … --media-system …`）。
+///
+/// 时钟与岛写 `ISLED_MEDIA_LOG` 用的是同一个 `GetTickCount64`，两边的 `t=` 可以直接相减 ——
+/// 换一个时钟就得补偿开机时长。
+///
+/// 不建窗口、不碰配置、不写注册表：读完一行业务值就退出。
+fn dump_media(path: &Path) -> Result<i32, Box<dyn std::error::Error>> {
+    let Some(np) = isle_win32::media::snapshot() else {
+        eprintln!("GSMTC 这次没有会话说得出在放什么 —— 先放一首歌再拍");
+        return Ok(crate::exit_code::RUNTIME);
+    };
+    let opt = |s: &str| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    };
+    let snap = isle_core::system_media::Snapshot::new(
+        isle_win32::glass::monotonic_ms(),
+        isle_core::media::Playback::from_status(np.status),
+        isle_core::media::Track {
+            title: np.title.clone(),
+            artist: opt(&np.artist),
+            album: opt(&np.album),
+        },
+        np.position,
+        np.duration,
+    );
+    isle_core::system_media::append(path, &snap)?;
+    print!("{}", isle_core::system_media::line(&snap));
+    println!("已写入 {}", path.display());
+    Ok(crate::exit_code::OK)
+}
 
 /// 把一段文本作为岛通知投给运行中的实例（`--island-notify`）。
 ///

@@ -35,6 +35,8 @@ fn usage() {
            --mem-external PCT   D 项对账用：任务管理器同一时刻的内存百分比\n\
            --readout 路径       D 项对账用：顶栏读数行文件（缺省取环境变量 ISLED_READOUT_LOG）\n\
            --media-log 路径     M 项与 T 项对账用：媒体读数行文件（缺省取环境变量 ISLED_MEDIA_LOG）\n\
+           --media-system 路径  M 项对账用：系统侧快照行文件（真机上 `isled.exe --dump-media <路径>` 写的）；\n\
+                                给了它，M 项就只读文件、不再现场读 GSMTC，也就不需要批准开关\n\
            --transport-log 路径 T 项对账用：传输指令行文件（缺省取环境变量 ISLED_TRANSPORT_LOG）\n\
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
@@ -51,8 +53,9 @@ fn list() {
     );
     println!("B 活性   ：同一窗口两帧的像素差 —— changed_px >= 1419 且 max_delta >= 64（阈值见 judge.rs）");
     println!(
-        "M 媒体   ：岛屏上两行 / 状态词 / 进度比 对 GSMTC 同一时刻读数；四项逐项比，行龄 <= 3.5 s；\
-         屏上那一侧读 --media-log（缺省 ISLED_MEDIA_LOG）里的最后一条完整行"
+        "M 媒体   ：岛屏上两行 / 状态词 / 进度比 对系统侧同一时刻读数；四项逐项比，行龄 <= 3.5 s；\
+         屏上那一侧读 --media-log（缺省 ISLED_MEDIA_LOG）里 t <= 快照时刻的最后一条完整行，\
+         系统那一侧现场读 GSMTC，或读 --media-system 给的快照行（给了就只读文件，任何平台能跑）"
     );
     println!("C 时序   ：WM_MOUSEMOVE 直投后按 25 ms 采宽，<= 500 ms 到 480 px 算过；收回需真 WM_MOUSELEAVE，未核实");
     println!(
@@ -110,13 +113,14 @@ fn main() {
     let transport_log = arg_value(&args, "--transport-log")
         .map(PathBuf::from)
         .or_else(isle_core::transport_log::log_path);
+    let media_system = arg_value(&args, "--media-system").map(PathBuf::from);
     let timing_log = arg_value(&args, "--timing").map(PathBuf::from);
 
     // 只有真要桌面的项才拦批准开关：`t` 读两个文件就出结论，把它也拦下来等于让一条
     // 能跑的验收永远没有执行机会。
     let mut needs_desktop = false;
     for w in &which {
-        match verify_rig::report::needs_desktop(w) {
+        match verify_rig::report::needs_desktop_with(w, media_system.is_some()) {
             Some(true) => needs_desktop = true,
             Some(false) => {}
             None => {
@@ -129,7 +133,7 @@ fn main() {
         eprintln!(
             "拒绝执行：缺 `{APPROVE}`。\n\
              这一项会在当前桌面上抓帧、投消息、读系统读数；没有你当面的批准，一次都不跑。\n\
-             确认在隔离桌面上之后再带上这个开关。（只读日志的 `check t` / `check h` 不需要它。）"
+             确认在隔离桌面上之后再带上这个开关。（只读日志的 `check t` / `check h` 与带 `--media-system` 的 `check m` 不需要它。）"
         );
         std::process::exit(3);
     }
@@ -153,9 +157,10 @@ fn main() {
         if needs_desktop {
             eprintln!(
                 "这一项只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。\n\
-                 只读日志的 `check t` / `check h` 在任何平台都能跑：
+                 只读日志的项在任何平台都能跑：
                  `verify-rig check t --transport-log <路径> --media-log <路径>`、
-                 `verify-rig check h --timing <路径>`。"
+                 `verify-rig check h --timing <路径>`、
+                 `verify-rig check m --media-log <路径> --media-system <快照路径>`。"
             );
             std::process::exit(2);
         }
@@ -163,6 +168,7 @@ fn main() {
             &which,
             transport_log.as_deref(),
             media_log.as_deref(),
+            media_system.as_deref(),
             timing_log.as_deref(),
             &evidence_dir,
         ) {

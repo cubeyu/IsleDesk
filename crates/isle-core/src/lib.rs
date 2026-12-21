@@ -35,6 +35,7 @@ pub mod settings_client;
 pub mod status;
 pub mod surface;
 pub mod sysctl;
+pub mod system_media;
 pub mod textfit;
 /// 设计底座：尺寸 / 色板 / 材质 / 动效 / 亮度曲线的唯一入口。
 /// 由 `tools/gen_tokens.py` 从 `design/tokens.json` 生成，不要手改。

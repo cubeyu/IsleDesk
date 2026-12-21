@@ -257,56 +257,13 @@ fn check_d(args: &Args) -> Report {
     }
 }
 
-/// GSMTC 读数 → 判定侧的系统值。空字符串一律当缺失（GSMTC 常给空串而不是 `None`）。
-fn system_media_of(np: &isle_win32::media::NowPlaying) -> verify_rig::media::SystemMedia {
-    let opt = |s: &str| {
-        let t = s.trim();
-        (!t.is_empty()).then(|| t.to_string())
-    };
-    verify_rig::media::SystemMedia {
-        track: isle_core::media::Track {
-            title: np.title.clone(),
-            artist: opt(&np.artist),
-            album: opt(&np.album),
-        },
-        playback: isle_core::media::Playback::from_status(np.status),
-        position_s: np.position,
-        duration_s: np.duration,
-    }
-}
-
 /// A–D ① 的另一半：屏上两行 / 状态 / 进度比 对同一次 GSMTC 读数。
 ///
-/// 屏上那一侧不抓帧、不 OCR：岛自己把画出去的那两行落进 `ISLED_MEDIA_LOG`（第六十四批），
-/// 这里读最后一条完整行。行龄与「状态词可解」由 `media::media_log_verdict` 先过一遍 ——
-/// 过期或不合法的行判「未核实」，不拿它和此刻的系统值比。
+/// 屏上那一侧不抓帧、不 OCR：岛自己把画出去的那两行落进 `ISLED_MEDIA_LOG`（第六十四批）。
+/// 系统那一侧现场读 GSMTC，再当成一份「此刻的快照」交给跨平台报表层 —— 与离线跑
+/// `--media-system` 用的是同一条判定（`report::check_media_against`），口径只有一份。
 fn check_media(args: &Args) -> Report {
     let mut evidence = Vec::new();
-
-    let (text, where_from) = match args.media_log.as_deref() {
-        None => (
-            None,
-            format!(
-                "媒体读数文件没给（`--media-log <路径>` 或环境变量 {}）",
-                isle_core::media_log::LOG_ENV
-            ),
-        ),
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(text) => (Some(text), format!("媒体读数文件 {}", p.display())),
-            Err(e) => (None, format!("媒体读数文件 {} 读不了：{e}", p.display())),
-        },
-    };
-    evidence.push(where_from);
-    if let Some((ms, line)) = text.as_deref().and_then(isle_core::media_log::last) {
-        evidence.push(format!(
-            "落盘（t={ms}）：state={} ratio={:?} line1={} line2={:?}",
-            line.state.word(),
-            line.ratio_pct,
-            line.line1,
-            line.line2
-        ));
-    }
-
     let now = match isle_win32::media::snapshot() {
         Some(np) => {
             evidence.push(format!(
@@ -325,22 +282,32 @@ fn check_media(args: &Args) -> Report {
         }
     };
 
-    let system = system_media_of(&now);
-    let text = match &text {
-        Some(t) => t.as_str(),
-        None => "",
+    // 现场读到的系统侧就当一份「此刻的快照」交给跨平台那半段 —— 与 `--media-system` 走的
+    // 是同一条判定，不许有第二套口径。
+    let snap = snapshot_of(&now, evidence::now_ms());
+    report::check_media_against(args.media_log.as_deref(), &snap, evidence)
+}
+
+/// GSMTC 读数 → 快照行（`isle_core::system_media::Snapshot`）。
+fn snapshot_of(
+    np: &isle_win32::media::NowPlaying,
+    taken_ms: u64,
+) -> isle_core::system_media::Snapshot {
+    let opt = |s: &str| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_string())
     };
-    let verdict = verify_rig::media::media_log_verdict(text, evidence::now_ms(), &system);
-    evidence.push(format!(
-        "媒体对账：{} {}",
-        verdict.label(),
-        detail(&verdict)
-    ));
-    Report {
-        name: "M 媒体".to_string(),
-        verdict,
-        evidence,
-    }
+    isle_core::system_media::Snapshot::new(
+        taken_ms,
+        isle_core::media::Playback::from_status(np.status),
+        isle_core::media::Track {
+            title: np.title.clone(),
+            artist: opt(&np.artist),
+            album: opt(&np.album),
+        },
+        np.position,
+        np.duration,
+    )
 }
 
 /// A–D ②：转调跨平台的 [`report::check_transport`] —— 这一项的证据全在落盘日志里，
