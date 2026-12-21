@@ -112,6 +112,7 @@
 - Linux：`cargo test --workspace` **886 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839、第七十八批 862、第七十九批 873、第八十二批 878、第八十三批 886；`verify-rig` 110 → 117 → 126 → 131 → 139，`isled` 7 → 8，`isle-core system_readout` 13，`isle-core appearance_feed` 11）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过七种输入：PASS（满覆盖三行）/ 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3 / **单拍对上但覆盖没跑全未核实（rc 3，点名缺暂停、切歌、直播流）** / **满覆盖三行 PASS（rc 0）**。
 - `verify-rig check d` 同法在 Linux 上真跑过七种输入：PASS / 电量不符 FAIL / 行龄过期未核实 / 读数行晚于快照未核实 / 快照写 `no-adapter` 而屏上画「连」FAIL / 内存超容差 FAIL / 不给快照退 3（缺批准开关）。
 - `verify-rig check t` 同法在 Linux 上真跑过三种输入：三手各按一回且都有反应 PASS（rc 0，`② 覆盖：toggle 按 1 手（接受 1 / 有反应 1）…`）/ 只按 toggle 判未核实（rc 3，点名缺 prev、next）/ 观察窗之后才换歌判 FAIL（rc 4）。
+- 推前预演闸（第八十四批起）：`tools/qa/manifest_preview.py --gate` 跑五步 —— fmt / host clippy / test / msvc clippy / msvc check，msvc 目标没装判红、不静默跳过；本批清单在闸里 2m21s 全绿，负控用一处只在 msvc 可见的类型错换来 rc 4。
 - Windows 目标：`cargo clippy` / `cargo check --all-targets` 绿（`x86_64-pc-windows-msvc`）；真机跑过的只有 CI 的 `windows-build`（最近一次 `run 50666460206` 双绿，落在 `ed31aac8`）。
 - 未验：亮度滤波那条链只在 Linux 仿真里跑过——真机上 `on_tick` 走滤波后的切换时刻、`on_reload` 的 `retune`、τ 调大调小后的实际观感都没取；`--dump-readout` 一次没在 Windows 上跑过（`wireless_adapters` 只是改名公开）；`--dump-media` 一次没在 Windows 上跑过（`snapshot()` 自取 COM apartment 是读代码、没实测），快照与媒体日志的 `t=` 同源也没有真机对过；A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
 
