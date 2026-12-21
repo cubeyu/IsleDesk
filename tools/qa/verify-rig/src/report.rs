@@ -269,6 +269,21 @@ pub fn check_media_against(
     let system = crate::media::system_of_snapshot(snap);
     let verdict = crate::media::media_log_verdict(&media, snap.taken_ms, &system);
     evidence.push(format!("① 对账：{} {}", verdict.label(), detail(&verdict)));
+    // 单拍对上不等于判据过：① 要的是「暂停 / 切歌 / 直播流」三种情形都真出现过。
+    // 只放一首歌循环，最后一拍当然对得上 —— 那样整条绿等于把没测的三样一起判过了。
+    let cov = crate::media::coverage_of(&media);
+    evidence.push(format!(
+        "① 覆盖：共 {} 行（带曲目 {} / 曲目 {} 首 / 暂停 {} / 没画条 {}）",
+        cov.total,
+        cov.real,
+        cov.tracks.len(),
+        cov.paused,
+        cov.without_bar
+    ));
+    let cover = crate::media::coverage_verdict(&cov);
+    evidence.push(format!("① 覆盖判定：{} {}", cover.label(), detail(&cover)));
+    // 单拍红就是红（那一刻屏上真的错了）；单拍绿而覆盖面没跑全 → 整条留「未核实」。
+    let verdict = if verdict.is_pass() { cover } else { verdict };
     Report {
         name: "M 媒体".to_string(),
         verdict,
@@ -595,10 +610,15 @@ mod tests {
         let dir = temp_dir("m-pass");
         let media = dir.join("media.log");
         let system = dir.join("system.log");
-        // 屏上 25%（30/120），系统侧同一时刻也是 30/120
+        // ① 要三种情形都真出现过：暂停一行、切一首、再一段直播（不画条），最后停在 25%（30/120）
         std::fs::write(
             &media,
-            media_line(1_000, Playback::Playing, "晴天", Some(25)),
+            [
+                media_line(800, Playback::Paused, "晴天", Some(25)),
+                media_line(900, Playback::Playing, "电台直播", None),
+                media_line(1_000, Playback::Playing, "晴天", Some(25)),
+            ]
+            .concat(),
         )
         .unwrap();
         std::fs::write(
@@ -615,9 +635,41 @@ mod tests {
             &dir,
         )
         .expect("给了快照就只读文件");
-        assert_eq!(code, 0, "两行与进度比都对得上");
+        assert_eq!(code, 0, "两行与进度比都对得上，覆盖面也齐");
         let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
         assert!(log.contains("M 媒体 PASS"), "{log}");
+        assert!(log.contains("① 覆盖：共 3 行"), "{log}");
+    }
+
+    #[test]
+    fn m项单拍对上但覆盖没跑全不算pass() {
+        // 一首歌循环：最后一拍与系统侧逐项对得上，但暂停 / 切歌 / 直播一次都没测
+        let dir = temp_dir("m-cover");
+        let media = dir.join("media.log");
+        let system = dir.join("system.log");
+        std::fs::write(
+            &media,
+            media_line(1_000, Playback::Playing, "晴天", Some(25)),
+        )
+        .unwrap();
+        std::fs::write(
+            &system,
+            system_line(1_200, Playback::Playing, "晴天", 30.0, 120.0),
+        )
+        .unwrap();
+        let code = run_log_checks(
+            &["m".to_string()],
+            &logs(None, Some(&media), Some(&system), None),
+            None,
+            &dir,
+        )
+        .expect("给了快照就只读文件");
+        assert_eq!(code, 3, "单拍绿但覆盖面缺三项，只能判未核实");
+        let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
+        assert!(log.contains("M 媒体 UNVERIFIED"), "{log}");
+        assert!(log.contains("① 对账：PASS"), "{log}");
+        assert!(log.contains("① 覆盖判定：UNVERIFIED"), "{log}");
+        assert!(log.contains("直播流"), "{log}");
     }
 
     #[test]

@@ -300,6 +300,103 @@ pub fn media_log_verdict(text: &str, now_ms: u64, system: &SystemMedia) -> Verdi
     media_verdict(Some(&side), system)
 }
 
+/// ① 的覆盖面：判据要的是「暂停 / 切歌 / 直播流」三种情形**都真出现过**，不是随便某一拍对得上。
+///
+/// 为什么单列一层：[`media_log_verdict`] 只看**最后一拍** —— 那一刻屏上写的对不对。如果跑 ①
+/// 时只放了一首歌、没暂停过、没切过、没碰过直播，最后一拍当然对得上，而判据里那三种情形一次
+/// 都没测。单拍绿 + 整条绿，就是「数字全绿但没测」。
+///
+/// 三种情形全从落盘行的**形状**认出来，不需要另记字段：
+///
+/// - **暂停**：`state` 是 `paused`（曲目可以不变，变的是状态词）；
+/// - **切歌**：出现过两首不同曲目（屏上两行那两格的字变了）；
+/// - **直播流**：有曲目但**没画进度条**（`media::ratio` 对 `duration <= 0` 返回 `None`，
+///   产品这时不画条 —— 画满格等于说「已播完」）。
+///
+/// 「未在播放」那种占位行不算曲目：岛退回电量音量时它不代表任何一首歌。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// 完整行的条数
+    pub total: usize,
+    /// 带真曲目的行数
+    pub real: usize,
+    /// 「未在播放」占位行
+    pub idle: usize,
+    /// 带真曲目且状态是暂停的行数
+    pub paused: usize,
+    /// 带真曲目却没画进度条的行数（直播流 / 时长未知）
+    pub without_bar: usize,
+    /// 去重后的曲目（`line1` + 制表符 + `line2`，按首次出现排序）
+    pub tracks: Vec<String>,
+}
+
+/// 数一遍日志里各种形状各出现过几行。
+pub fn coverage_of(text: &str) -> Coverage {
+    let mut cov = Coverage::default();
+    for (_, line) in media_log::entries(text) {
+        cov.total += 1;
+        if !is_real_track(&line.line1) {
+            cov.idle += 1;
+            continue;
+        }
+        cov.real += 1;
+        if line.state == Playback::Paused {
+            cov.paused += 1;
+        }
+        if line.ratio_pct.is_none() {
+            cov.without_bar += 1;
+        }
+        let key = match &line.line2 {
+            Some(second) => format!("{}\t{second}", line.line1),
+            None => line.line1.clone(),
+        };
+        if !cov.tracks.contains(&key) {
+            cov.tracks.push(key);
+        }
+    }
+    cov
+}
+
+/// 这一行第一格是不是一首真曲目（两个占位词都不算）。
+fn is_real_track(line1: &str) -> bool {
+    line1 != isle_core::media::PLACEHOLDER_IDLE && line1 != isle_core::media::PLACEHOLDER_TITLE
+}
+
+/// 覆盖面判据：三样缺一样就「未核实」，而且点名缺的是哪一样。
+///
+/// 不判 `Fail`：缺项说明的是**没测到**，不是**做错了**。产品在这三种情形下画得对不对，
+/// 得等真机把这三种情形真走一遍再说。
+pub fn coverage_verdict(cov: &Coverage) -> Verdict {
+    if cov.real == 0 {
+        return Verdict::unverified(format!(
+            "媒体读数 {} 行里没有一条带曲目的记录（{} 行是「未在播放」）—— ① 一次都没测到",
+            cov.total, cov.idle
+        ));
+    }
+    let mut missing: Vec<&str> = Vec::new();
+    if cov.paused == 0 {
+        missing.push("暂停（曲目不变，只把状态词变成 paused）");
+    }
+    if cov.tracks.len() < 2 {
+        missing.push("切歌（换一首，屏上曲名要变）");
+    }
+    if cov.without_bar == 0 {
+        missing.push("直播流（时长 ≤ 0，产品不画进度条）");
+    }
+    if missing.is_empty() {
+        return Verdict::Pass;
+    }
+    Verdict::unverified(format!(
+        "① 的覆盖面没跑全：缺 {}。已见到 {} 行带曲目 / {} 首曲目 / {} 行暂停 / {} 行没画条（共 {} 行）",
+        missing.join("、"),
+        cov.real,
+        cov.tracks.len(),
+        cov.paused,
+        cov.without_bar,
+        cov.total
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,5 +694,108 @@ mod tests {
         assert_eq!(sys.track.album.as_deref(), Some("叶惠美"));
         assert_eq!(sys.position_s, 42.5);
         assert_eq!(sys.duration_s, 200.0);
+    }
+
+    /// 一行落盘记录（`line1` / `line2` 两个位置按真的写法填）。
+    fn log_line(
+        at: u64,
+        first: &str,
+        second: Option<&str>,
+        state: Playback,
+        pct: Option<u8>,
+    ) -> String {
+        media_log::line(
+            at,
+            &media_log::Line::new(first.to_string(), second.map(str::to_string), state, pct),
+        )
+    }
+
+    #[test]
+    fn 覆盖面对数三种形状各行() {
+        let text = [
+            log_line(1_000, "晴天", Some("周杰伦"), Playback::Playing, Some(25)),
+            log_line(2_000, "晴天", Some("周杰伦"), Playback::Paused, Some(25)),
+            log_line(3_000, "七里香", Some("周杰伦"), Playback::Playing, Some(10)),
+            log_line(4_000, "电台直播", None, Playback::Playing, None),
+            log_line(5_000, PLACEHOLDER_IDLE, None, Playback::Closed, None),
+        ]
+        .concat();
+        let cov = coverage_of(&text);
+        assert_eq!(cov.total, 5);
+        assert_eq!(cov.idle, 1);
+        assert_eq!(cov.real, 4);
+        assert_eq!(cov.paused, 1);
+        assert_eq!(cov.without_bar, 1);
+        assert_eq!(cov.tracks.len(), 3, "{:?}", cov.tracks);
+        assert!(coverage_verdict(&cov).is_pass());
+    }
+
+    #[test]
+    fn 覆盖面向同曲目暂停不重复计数() {
+        let text = [
+            log_line(1_000, "晴天", Some("周杰伦"), Playback::Playing, Some(25)),
+            log_line(2_000, "晴天", Some("周杰伦"), Playback::Paused, Some(26)),
+            log_line(3_000, "晴天", Some("周杰伦"), Playback::Paused, Some(27)),
+        ]
+        .concat();
+        let cov = coverage_of(&text);
+        assert_eq!(cov.paused, 2);
+        assert_eq!(cov.tracks.len(), 1);
+    }
+
+    #[test]
+    fn 覆盖面对占位两词都不算曲目() {
+        let text = [
+            log_line(1_000, PLACEHOLDER_IDLE, None, Playback::Closed, None),
+            log_line(
+                2_000,
+                PLACEHOLDER_TITLE,
+                Some("周杰伦"),
+                Playback::Playing,
+                Some(25),
+            ),
+        ]
+        .concat();
+        let cov = coverage_of(&text);
+        assert_eq!(cov.idle, 2);
+        assert_eq!(cov.real, 0);
+        assert!(cov.tracks.is_empty());
+        match coverage_verdict(&cov) {
+            Verdict::Unverified { why } => assert!(why.contains("一次都没测到"), "{why}"),
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 覆盖面对缺项点名且不判fail() {
+        // 一首歌循环播放：单拍对得上，但暂停 / 切歌 / 直播都没测过
+        let text = log_line(1_000, "晴天", Some("周杰伦"), Playback::Playing, Some(25));
+        let cov = coverage_of(&text);
+        match coverage_verdict(&cov) {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("暂停"), "{why}");
+                assert!(why.contains("切歌"), "{why}");
+                assert!(why.contains("直播流"), "{why}");
+                assert!(why.contains("1 行带曲目"), "{why}");
+            }
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
+        // 补上暂停与切歌，只差直播流 → 只点名那一项
+        let text = [
+            log_line(1_000, "晴天", Some("周杰伦"), Playback::Playing, Some(25)),
+            log_line(2_000, "晴天", Some("周杰伦"), Playback::Paused, Some(25)),
+            log_line(3_000, "七里香", Some("周杰伦"), Playback::Playing, Some(10)),
+        ]
+        .concat();
+        match coverage_verdict(&coverage_of(&text)) {
+            Verdict::Unverified { why } => {
+                // 只断言「缺哪几样」那半句：后面「已见到」那段本来就会复述计数
+                let missing = why.split('。').next().unwrap_or(&why);
+                assert!(missing.contains("直播流"), "{why}");
+                assert!(!missing.contains("切歌"), "{why}");
+                assert!(!missing.contains("暂停"), "{why}");
+            }
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
     }
 }
