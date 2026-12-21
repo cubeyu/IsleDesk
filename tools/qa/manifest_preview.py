@@ -15,7 +15,11 @@
      git blob sha 等于清单里的 sha（对不上 = 内容被改过或编码写歪）；
   4. 落树复算：在 base_main 的干净 worktree 里写下这些文件、git add -A、
      git write-tree，结果必须等于清单的 tree（不等 = 会推出一棵没验过的树）；
-  5. --gate：在那棵树上跑 fmt / clippy / test，全绿才算这串字节验过。
+  5. --gate：在那棵树上跑仓库门禁的五步（fmt / host clippy / test / msvc clippy /
+     msvc check），全绿才算这串字节验过。原来只跑 Linux 三步 —— 于是
+     `#[cfg(windows)]` 里的错在这道闸里完全不可见，推上去只能等 CI 的 Windows
+     job 抓（第六十七批就是这么逮到两处真缺陷的）。msvc 目标没装时不静默跳过，
+     直接判红并说清装哪个。
 
 不支持「删文件」：清单只表达写与改。上游 make_manifest.py 用 diff --name-only
 取路径，删掉的文件会先在 ls-tree 那一步 assert 掉，到不了这里。
@@ -25,7 +29,7 @@
     python3 tools/qa/manifest_preview.py <manifest.json> --base 3c5c9945 --gate
     python3 tools/qa/manifest_preview.py <manifest.json> --work /tmp/preview --keep
 
-退出码：0 全过；1 清单不一致；2 结构不认识；3 git 操作失败；4 --gate 有红。
+退出码：0 全过；1 清单不一致；2 结构不认识；3 git 操作失败；4 --gate 有红（含 msvc 目标没装）。
 """
 
 import argparse
@@ -39,10 +43,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SHA1_RE = "0123456789abcdef"
 MODES = {"100644", "100755"}          # 120000 符号链接本项目不用，遇到直接拒
+MSVC_TARGET = "x86_64-pc-windows-msvc"
 
 
 class Bad(Exception):
@@ -224,6 +230,15 @@ def apply_step(repo, work, step, files):
     return got
 
 
+def msvc_target_installed():
+    """msvc 目标装没装。rustup 不在就返回 None（说不清，不装懂）。"""
+    p = subprocess.run(["rustup", "target", "list", "--installed"],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    return MSVC_TARGET in p.stdout.split()
+
+
 def run_gate(work, target_dir):
     env = dict(os.environ)
     env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -235,11 +250,28 @@ def run_gate(work, target_dir):
                     "-D", "warnings"]),
         ("test", ["cargo", "test", "--workspace"]),
     ]
+    # msvc 两步：`#[cfg(windows)]` 的接线只有这条能覆盖。目标没装时整闸判红，
+    # 不静默跳过 —— 跳过会让这棵树以「gate 全绿」的名义推上去。
+    ready = msvc_target_installed()
+    if ready is False:
+        print(f"  gate msvc 目标未装：rustup target add {MSVC_TARGET}")
+        return ["msvc(目标未装)"]
+    if ready is None:
+        print("  gate 找不到 rustup，msvc 两步没法跑，判红（别把没验的当验过）")
+        return ["msvc(缺 rustup)"]
+    plan += [
+        ("msvc-clippy", ["cargo", "clippy", "--target", MSVC_TARGET, "--workspace",
+                         "--all-targets", "--", "-D", "warnings"]),
+        ("msvc-check", ["cargo", "check", "--target", MSVC_TARGET, "--workspace",
+                        "--all-targets"]),
+    ]
     bad = []
     for name, cmd in plan:
+        t0 = time.monotonic()
         p = subprocess.run(cmd, cwd=str(work), env=env, capture_output=True, text=True)
+        took = time.monotonic() - t0
         tail = (p.stdout + p.stderr).strip().splitlines()[-3:]
-        print(f"  gate {name} rc={p.returncode}")
+        print(f"  gate {name} rc={p.returncode} {took:.1f}s")
         for line in tail:
             print(f"    | {line}")
         if p.returncode != 0:
@@ -255,7 +287,8 @@ def main():
     ap.add_argument("--base", default=None, help="要求 base_main 等于这个提交")
     ap.add_argument("--work", default=None, help="预演 worktree 的父目录（默认临时目录）")
     ap.add_argument("--target-dir", default=None, help="--gate 用的 CARGO_TARGET_DIR")
-    ap.add_argument("--gate", action="store_true", help="在预演树上跑 fmt/clippy/test")
+    ap.add_argument("--gate", action="store_true",
+                   help="在预演树上跑五步门禁 fmt/clippy/test/msvc clippy/msvc check")
     ap.add_argument("--keep", action="store_true", help="跑完不删预演 worktree")
     a = ap.parse_args()
 
@@ -313,7 +346,7 @@ def main():
         if bad:
             print(f"FAIL 清单一致，但 gate 红：{', '.join(bad)}")
             return 4
-        tail = "gate 全绿" if a.gate else "未跑 gate（没给 --gate）"
+        tail = "五步 gate 全绿" if a.gate else "未跑 gate（没给 --gate）"
         print(f"OK  {nfiles} 文件 / base {base[:8]} / 树 {ok_codes} 步复算一致 / {tail}")
         return 0
     except Bad as e:
