@@ -417,6 +417,36 @@ mod tests {
 
     const STEP: i64 = 25;
 
+    /// 产品落盘的见证（`isle_core::hover_log`）能不能被采样文件吃进来。
+    ///
+    /// 两端的约定：产品写**绝对**毫秒（`GetTickCount64`，u64），采样文件里的 `t=` 是**段内
+    /// 相对**毫秒（u32）。换算那一步属于采集器 —— 这里就按那条约定做一次，证明写了、读回来、
+    /// 进了判官之后 sweep 能判通过（而不是一路「没有见证」判未核实）。
+    #[test]
+    fn 产品写的见证能被采样文件吃进来() {
+        use isle_core::hover_log;
+
+        let base = 1_234_567u64;
+        let raw = format!(
+            "{}{}",
+            hover_log::line(hover_log::Line::new(base + 10, hover_log::Witness::Enter)),
+            hover_log::line(hover_log::Line::new(base + 120, hover_log::Witness::Leave)),
+        );
+        assert_eq!(hover_log::entries(&raw).len(), 2, "产品侧自己读回来是两行");
+
+        let mut text = String::from("seg=sweep\n");
+        for line in hover_log::entries(&raw) {
+            let at = line.at_ms - base;
+            text.push_str(&format!("t={at}\te={}\n", line.what.word()));
+        }
+        text.push_str("t=0\tw=192\nt=25\tw=192\nt=50\tw=197\n");
+
+        let parsed = tracks(&text).expect("采样文件要能解析");
+        assert_eq!(parsed.len(), 1);
+        let v = sweep_verdict(&parsed[0], ISLAND_REST_W, ISLAND_EXPAND_W);
+        assert!(v.is_pass(), "{v:?}");
+    }
+
     fn text_of(seg: Seg, samples: &[(u32, u32)], seen: &[Seen]) -> String {
         let mut s = format!("seg={}\n", seg.name());
         for w in seen {

@@ -54,6 +54,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use isle_core::dock::Rect;
 use isle_core::glass::{PanelSpec, Params, Plate, Sample};
+use isle_core::hover_log;
 use isle_core::island::Metrics;
 use isle_core::island_content;
 use isle_core::island_hover::{self, Action as HoverAction, Event as HoverEvent, IslandHover};
@@ -98,6 +99,17 @@ fn sample_band(dpi: u32) -> i32 {
 
 fn now_ms() -> u64 {
     unsafe { GetTickCount64() }
+}
+
+/// 把岛**自己看见**的指针进出落一行见证（`ISLED_HOVER_LOG` 未设就什么都不做）。
+///
+/// 位置只有两处：窗口过程里 `hovering` 由假变真那一刻、`WM_MOUSELEAVE` 到达那一刻。见证的
+/// 全部价值在于它是「岛看见的」，所以不放到采集器侧按坐标猜。写盘失败不改窗口行为 ——
+/// 缺见证时判定层（`verify_rig::timing` 的 sweep / blip）会判未核实，而不会误判通过。
+fn witness(what: hover_log::Witness) {
+    if let Some(path) = hover_log::log_path() {
+        let _ = hover_log::append(&path, hover_log::Line::new(now_ms(), what));
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1205,6 +1217,7 @@ unsafe extern "system" fn wnd_proc(
                     st.width(),
                     action
                 );
+                witness(hover_log::Witness::Enter);
                 apply_action(hwnd, action);
             }
             0
@@ -1229,6 +1242,7 @@ unsafe extern "system" fn wnd_proc(
                 st.pinned,
                 action
             );
+            witness(hover_log::Witness::Leave);
             apply_action(hwnd, action);
             0
         }

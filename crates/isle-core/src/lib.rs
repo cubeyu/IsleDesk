@@ -14,6 +14,7 @@ pub mod config;
 pub mod dock;
 pub mod glass;
 pub mod hotkey;
+pub mod hover_log;
 pub mod input;
 pub mod ipc_driver;
 pub mod ipc_host;
