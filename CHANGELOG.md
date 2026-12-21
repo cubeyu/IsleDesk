@@ -99,6 +99,7 @@
 - 真 Windows 上 `DisconnectNamedPipe` 后客户端 `ReadFile` 给 `233`（`ERROR_PIPE_NOT_CONNECTED`），原码当真错上报 → 归口成 `Closed`。
 - `verify-rig` 项名解析只滤选项名不滤选项值，`--transport-log /tmp/x` 把路径当项名 → rc 9。
 - 两个时序预算漏算悬停/离开门槛。
+- 媒体对账取「媒体日志最后一行」而不是「快照时刻及之前那一行」—— 离线判读时快照之后日志还在写心跳，换一次歌就误判 FAIL。
 
 **验证到什么程度**
 
