@@ -180,6 +180,15 @@ pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>)
 
     let verdict = crate::transport::reaction_verdict(&transport, &media);
     evidence.push(format!("② 对账：{} {}", verdict.label(), detail(&verdict)));
+
+    // ② 问的是「三枚传输按钮是否真控制住」。只看最后被接受的那一手，只按播放暂停就能判绿，
+    // 上一首 / 下一首一次没测也跟着绿 —— 逐手各记一本账，缺哪手点名。
+    let cov = crate::transport::coverage_of(&transport, &media);
+    evidence.push(cov.line());
+    let cover = crate::transport::coverage_verdict(&cov);
+    evidence.push(format!("② 覆盖判定：{} {}", cover.label(), detail(&cover)));
+    // 单拍红就是红；单拍绿而三手没跑全（或某一手被发现没反应）→ 以覆盖面那条为准。
+    let verdict = if verdict.is_pass() { cover } else { verdict };
     Report {
         name: "T 传输".to_string(),
         verdict,
@@ -743,7 +752,38 @@ mod tests {
 
     #[test]
     fn t项读两份日志能出pass并落证据() {
+        // 三枚按钮各按一回、每回播放器都动过 —— ② 要的就是这三手都测到
         let dir = temp_dir("pass");
+        let cmds = dir.join("transport.log");
+        let media = dir.join("media.log");
+        let mut m = media_line(900, Playback::Playing, "晴天", Some(25));
+        m.push_str(&media_line(1_400, Playback::Paused, "晴天", Some(25)));
+        m.push_str(&media_line(2_400, Playback::Playing, "七里香", Some(0)));
+        m.push_str(&media_line(3_400, Playback::Playing, "晴天", Some(1)));
+        let mut c = cmd_line(1_000, Cmd::Toggle, Outcome::Accepted);
+        c.push_str(&cmd_line(2_000, Cmd::Next, Outcome::Accepted));
+        c.push_str(&cmd_line(3_000, Cmd::Previous, Outcome::Accepted));
+        std::fs::write(&cmds, c).unwrap();
+        std::fs::write(&media, m).unwrap();
+
+        let which = vec!["t".to_string()];
+        let code = run_log_checks(
+            &which,
+            &logs(Some(&cmds), Some(&media), None, None),
+            None,
+            &dir,
+        )
+        .expect("只读项要能跑");
+        assert_eq!(code, 0, "三手都有反应，判据满足");
+        let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
+        assert!(log.contains("T 传输 PASS"), "{log}");
+        assert!(log.contains("② 覆盖判定：PASS"), "{log}");
+    }
+
+    #[test]
+    fn t项只按一枚按钮不算pass() {
+        // 播放暂停真管用，上一首 / 下一首一次没按 —— ② 问的是三枚，不能按一枚就判绿
+        let dir = temp_dir("tcover");
         let cmds = dir.join("transport.log");
         let media = dir.join("media.log");
         let mut m = media_line(900, Playback::Playing, "晴天", Some(25));
@@ -759,9 +799,12 @@ mod tests {
             &dir,
         )
         .expect("只读项要能跑");
-        assert_eq!(code, 0, "状态词从 playing 变 paused，判据满足");
+        assert_eq!(code, 3, "单拍绿但三手没跑全，只能判未核实");
         let log = std::fs::read_to_string(dir.join("verify-rig.log")).expect("证据文件");
-        assert!(log.contains("T 传输 PASS"), "{log}");
+        assert!(log.contains("T 传输 UNVERIFIED"), "{log}");
+        assert!(log.contains("② 对账：PASS"), "{log}");
+        assert!(log.contains("② 覆盖判定：UNVERIFIED"), "{log}");
+        assert!(log.contains("缺 prev"), "{log}");
     }
 
     #[test]

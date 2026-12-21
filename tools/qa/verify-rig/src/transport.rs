@@ -19,14 +19,22 @@
 //! 3. **基线要新鲜**。点前那一刻岛上必须真在画媒体两行：点前最后一行超过
 //!    [`MEDIA_MAX_AGE_MS`] 就没资格当「点前读数」，判未核实。
 //! 4. **观察窗走完才敢判没反应**。点后只写到 +800 ms 的日志说明不了「两秒内没变」。
+//!    反过来说，**观察窗之外**的变化也不算这一手点出来的（第八十三批修）：两分钟后播放器
+//!    自己换了一首，旧代码会把它当成「按下去有反应」，② 于是永远绿。
 //! 5. **只判有没有反应，不判反应快慢**。迟滞归 C 时序项（悬停展开 / 收起的预算），② 问的
 //!    是「控制住没有」。
 //!
 //! 已知边界（写在这里，免得以后当成绿）：只按时间先后对账，排除不了「播放器自己在那一刻
 //! 换了歌」；一次真机取证要人看着屏幕点，这一点证据齐了也换不掉。
+//!
+//! 覆盖面（第八十三批）：[`reaction_verdict`] 只看**最后一次**被接受的指令，只按播放暂停时
+//! 上一首 / 下一首一次没测也照样绿。判据原文问的是「**三枚**传输按钮」，所以另配
+//! [`coverage_of`] / [`coverage_verdict`]：逐手各记一本账，某手被接受、窗口走完、一个字没动
+//! 判失败；三手都有过反应才判通过；缺哪手点名判未核实。
 
 use isle_core::media_log;
 use isle_core::transport_log;
+use isle_core::transport_log::Cmd;
 
 use crate::judge::Verdict;
 use crate::media::MEDIA_MAX_AGE_MS;
@@ -111,7 +119,12 @@ pub fn reaction_verdict(transport_text: &str, media_text: &str) -> Verdict {
     let after: Vec<(u64, media_log::Line)> =
         lines.iter().filter(|(t, _)| *t > cmd_t).cloned().collect();
 
-    if after.iter().any(|(_, l)| reaction_of(&base, l).is_some()) {
+    // 只认观察窗（`REACTION_MS`）之内的变化：两分钟后播放器自己换了一首，不能算这一手点出来的。
+    let window_end = cmd_t + REACTION_MS;
+    if after
+        .iter()
+        .any(|(t, l)| *t <= window_end && reaction_of(&base, l).is_some())
+    {
         return Verdict::Pass;
     }
 
@@ -136,6 +149,211 @@ pub fn reaction_verdict(transport_text: &str, media_text: &str) -> Verdict {
             "点（t={cmd_t}）之后媒体读数一行都没再写 —— 岛没在媒体态或写盘没开，没反应与没测到分不开"
         )),
     }
+}
+
+/// 一枚按钮的账：按过几手、其中几手被接受、几手真让播放器动了。
+///
+/// 分组理由与 [`crate::media::Coverage`] 同一条：判定只看「有没有反应」时，只按其中的一枚
+/// 就能判绿，另两枚一次没测也跟着绿。② 的问句是「**三枚**传输按钮是否真控制住」，所以每枚
+/// 各记一本账。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CmdTally {
+    pub cmd: Cmd,
+    /// 日志里这一手的行数（不管会话答什么）
+    pub attempts: usize,
+    /// 其中 `accepted` 的手数
+    pub accepted: usize,
+    /// 其中真有反应的手数
+    pub reacted: usize,
+    /// 被接受、观察窗走完、一个字没动
+    pub silent: usize,
+    /// 被接受，但观察窗没走完
+    pub short: usize,
+    /// 被接受，但点前那一刻没有可比读数
+    pub no_base: usize,
+    /// 第一手反应是什么类别（`状态词` / `曲目` / `进度回退`），只作证据
+    pub first_kind: Option<&'static str>,
+}
+
+impl CmdTally {
+    fn new(cmd: Cmd) -> Self {
+        Self {
+            cmd,
+            attempts: 0,
+            accepted: 0,
+            reacted: 0,
+            silent: 0,
+            short: 0,
+            no_base: 0,
+            first_kind: None,
+        }
+    }
+
+    /// 这一手算不算「测到了控制力」：有一手被接受并且播放器真动了。
+    pub fn covered(&self) -> bool {
+        self.reacted > 0
+    }
+
+    /// 这一手被接受过、观察窗也走完了，但一次反应都没有 —— 硬证据，判失败。
+    pub fn silent_hand(&self) -> bool {
+        self.reacted == 0 && self.silent > 0
+    }
+}
+
+/// 三枚按钮各一本账。顺序固定 `toggle` / `prev` / `next`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coverage {
+    pub tallies: [CmdTally; 3],
+}
+
+impl Coverage {
+    /// 取某一手的账。
+    pub fn of(&self, cmd: Cmd) -> &CmdTally {
+        let idx = match cmd {
+            Cmd::Toggle => 0,
+            Cmd::Previous => 1,
+            Cmd::Next => 2,
+        };
+        &self.tallies[idx]
+    }
+
+    /// 证据那一行：三手各自的按过 / 接受 / 有反应。
+    pub fn line(&self) -> String {
+        let parts: Vec<String> = self
+            .tallies
+            .iter()
+            .map(|t| {
+                format!(
+                    "{} 按 {} 手（接受 {} / 有反应 {}）",
+                    t.cmd.word(),
+                    t.attempts,
+                    t.accepted,
+                    t.reacted
+                )
+            })
+            .collect();
+        format!("② 覆盖：{}", parts.join(" / "))
+    }
+
+    /// 三手合计：按过 / 被接受 / 有反应。
+    fn totals(&self) -> (usize, usize, usize) {
+        self.tallies.iter().fold((0, 0, 0), |(a, c, r), t| {
+            (a + t.attempts, c + t.accepted, r + t.reacted)
+        })
+    }
+}
+
+/// 逐手对账：每一条被接受的指令，都拿它自己那一刻前的读数当基线，看观察窗里动没动。
+///
+/// 与 [`reaction_verdict`] 用的是同一套 [`reaction_of`] 与同一道基线新鲜度闸，区别只在
+/// 「哪几条指令算数」：那边只看最后一条，这边三手一条不漏。
+pub fn coverage_of(transport_text: &str, media_text: &str) -> Coverage {
+    let lines = media_log::entries(media_text);
+    let mut cov = Coverage {
+        tallies: [
+            CmdTally::new(Cmd::Toggle),
+            CmdTally::new(Cmd::Previous),
+            CmdTally::new(Cmd::Next),
+        ],
+    };
+
+    for (t, line) in transport_log::entries(transport_text) {
+        let idx = match line.cmd {
+            Cmd::Toggle => 0,
+            Cmd::Previous => 1,
+            Cmd::Next => 2,
+        };
+        let tally = &mut cov.tallies[idx];
+        tally.attempts += 1;
+        if !line.outcome.is_accepted() {
+            continue;
+        }
+        tally.accepted += 1;
+
+        let Some((base_t, base)) = lines.iter().rev().find(|(mt, _)| *mt <= t).cloned() else {
+            tally.no_base += 1;
+            continue;
+        };
+        if t - base_t > MEDIA_MAX_AGE_MS {
+            tally.no_base += 1;
+            continue;
+        }
+
+        let after: Vec<(u64, media_log::Line)> =
+            lines.iter().filter(|(mt, _)| *mt > t).cloned().collect();
+        let window_end = t + REACTION_MS;
+        if let Some(kind) = after.iter().find_map(|(mt, l)| {
+            if *mt <= window_end {
+                reaction_of(&base, l)
+            } else {
+                None
+            }
+        }) {
+            tally.reacted += 1;
+            if tally.first_kind.is_none() {
+                tally.first_kind = Some(kind);
+            }
+            continue;
+        }
+        match after.last() {
+            Some((last_t, _)) if *last_t >= t + REACTION_MS => tally.silent += 1,
+            _ => tally.short += 1,
+        }
+    }
+
+    cov
+}
+
+/// 这一点为什么不算测到 —— 写进「缺哪一手」的括号里。
+fn why_missing(t: &CmdTally) -> String {
+    if t.attempts == 0 {
+        "一次没按过".to_string()
+    } else if t.accepted == 0 {
+        format!("按了 {} 手，一手都没被会话接受", t.attempts)
+    } else if t.no_base == t.accepted {
+        "被接受的手点前都没有可比读数".to_string()
+    } else {
+        "被接受的手观察窗没走完".to_string()
+    }
+}
+
+/// ② 的覆盖面判定。
+///
+/// 三条语义，与 ① 的 [`crate::media::coverage_verdict`] 对齐：
+///
+/// 1. 某手被接受、观察窗走完、一个字没动 → **失败**（这是硬证据：按到了播放器没搭理）。
+/// 2. 三手都有反应 → **通过**（有一手反应过一次就算这手测到了，重复几手不重复要求）。
+/// 3. 其余 → **未核实**，点名缺哪几手、为什么缺。缺的是「没测到」，不是「做错了」。
+pub fn coverage_verdict(cov: &Coverage) -> Verdict {
+    if let Some(t) = cov.tallies.iter().find(|t| t.silent_hand()) {
+        return Verdict::Fail {
+            expected: format!(
+                "{} 被接受后 {REACTION_MS} ms 内，状态词 / 曲目两行至少一项变化，或进度退回",
+                t.cmd.word()
+            ),
+            actual: format!(
+                "{} 被接受 {} 手，观察窗走完的一次没动（另 {} 手窗口没走完 / {} 手点前没读数）",
+                t.cmd.word(),
+                t.silent,
+                t.short,
+                t.no_base
+            ),
+        };
+    }
+
+    let missing: Vec<&CmdTally> = cov.tallies.iter().filter(|t| !t.covered()).collect();
+    if missing.is_empty() {
+        return Verdict::Pass;
+    }
+    let list: Vec<String> = missing
+        .iter()
+        .map(|t| format!("{}（{}）", t.cmd.word(), why_missing(t)))
+        .collect();
+    let (attempts, accepted, reacted) = cov.totals();
+    Verdict::unverified(format!(
+        "② 的覆盖面没跑全：缺 {}。已见到 {reacted} 手有反应（共 {attempts} 手按过 / {accepted} 手被接受）",
+        list.join("、")
+    ))
 }
 
 #[cfg(test)]
@@ -347,5 +565,154 @@ mod tests {
             ),
             Some("进度回退")
         );
+    }
+
+    /// 三手各按一回、每回播放器都动过的一份日志对。
+    fn all_three() -> (String, String) {
+        let cmds = format!(
+            "{}{}{}",
+            cmd_at(1_000, Cmd::Toggle, Outcome::Accepted),
+            cmd_at(2_000, Cmd::Next, Outcome::Accepted),
+            cmd_at(3_000, Cmd::Previous, Outcome::Accepted)
+        );
+        let mut media = media_at(900, Playback::Playing, "晴天", Some(25));
+        media.push_str(&media_at(1_400, Playback::Paused, "晴天", Some(25)));
+        media.push_str(&media_at(2_400, Playback::Playing, "七里香", Some(0)));
+        media.push_str(&media_at(3_400, Playback::Playing, "晴天", Some(1)));
+        (cmds, media)
+    }
+
+    #[test]
+    fn 三手都有反应才算覆盖全() {
+        let (cmds, media) = all_three();
+        let cov = coverage_of(&cmds, &media);
+        assert_eq!(cov.of(Cmd::Toggle).first_kind, Some("状态词"));
+        // 从 paused 换到 playing 并换曲：状态词先变，记「状态词」也算反应
+        assert_eq!(cov.of(Cmd::Next).first_kind, Some("状态词"));
+        assert_eq!(cov.of(Cmd::Previous).first_kind, Some("曲目"));
+        assert!(
+            coverage_verdict(&cov).is_pass(),
+            "{:?}",
+            coverage_verdict(&cov)
+        );
+    }
+
+    #[test]
+    fn 观察窗之外的换歌不算反应() {
+        // 点下去 8 s 之后播放器自己换了歌（歌单跑完 / 用户手点）—— 那不是这一手点出来的
+        let cmds = cmd_at(1_000, Cmd::Toggle, Outcome::Accepted);
+        let mut media = media_at(900, Playback::Playing, "晴天", Some(25));
+        media.push_str(&media_at(2_000, Playback::Playing, "晴天", Some(26)));
+        media.push_str(&media_at(9_000, Playback::Playing, "七里香", Some(0)));
+        match reaction_verdict(&cmds, &media) {
+            Verdict::Fail { .. } => {}
+            other => panic!("观察窗外换歌不该算反应，实得 {other:?}"),
+        }
+        assert_eq!(coverage_of(&cmds, &media).of(Cmd::Toggle).silent, 1);
+    }
+
+    #[test]
+    fn 只按过播放暂停判未核实并点名另两枚() {
+        let (cmds, media) = steady_after("");
+        let mut media = media;
+        media.push_str(&media_at(1_400, Playback::Paused, "晴天", Some(25)));
+        let cov = coverage_of(&cmds, &media);
+        match coverage_verdict(&cov) {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("缺 prev"), "{why}");
+                assert!(why.contains("next（一次没按过）"), "{why}");
+                assert!(why.contains("一次没按过"), "{why}");
+                // 已见到的那手要报出来，不然看不出「绿的是哪一手」
+                assert!(why.contains("已见到 1 手有反应"), "{why}");
+            }
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 按了但会话没接受仍算缺测() {
+        let cmds = format!(
+            "{}{}",
+            cmd_at(1_000, Cmd::Toggle, Outcome::Accepted),
+            cmd_at(2_000, Cmd::Previous, Outcome::NoSession)
+        );
+        let mut media = media_at(900, Playback::Playing, "晴天", Some(25));
+        media.push_str(&media_at(1_400, Playback::Paused, "晴天", Some(25)));
+        media.push_str(&media_at(2_400, Playback::Paused, "晴天", Some(25)));
+        let cov = coverage_of(&cmds, &media);
+        assert_eq!(cov.of(Cmd::Previous).attempts, 1);
+        assert_eq!(cov.of(Cmd::Previous).accepted, 0);
+        match coverage_verdict(&cov) {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("缺 prev"), "{why}");
+                assert!(why.contains("一手都没被会话接受"), "{why}");
+            }
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 某手被接受却没反应覆盖判定判失败() {
+        let cmds = format!(
+            "{}{}",
+            cmd_at(1_000, Cmd::Toggle, Outcome::Accepted),
+            cmd_at(2_000, Cmd::Next, Outcome::Accepted)
+        );
+        // 播放暂停那手真停了；下一首那手点完 2 s 里曲名一个字没变
+        let mut media = media_at(900, Playback::Playing, "晴天", Some(25));
+        media.push_str(&media_at(1_400, Playback::Paused, "晴天", Some(25)));
+        media.push_str(&media_at(3_000, Playback::Paused, "晴天", Some(25)));
+        media.push_str(&media_at(4_100, Playback::Paused, "晴天", Some(25)));
+        let cov = coverage_of(&cmds, &media);
+        match coverage_verdict(&cov) {
+            Verdict::Fail { expected, actual } => {
+                assert!(expected.contains("next"), "{expected}");
+                assert!(actual.contains("一次没动"), "{actual}");
+            }
+            other => panic!("应判失败，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 覆盖对每手各用自己的基线() {
+        // 同一枚按钮按两回：第一回没动（窗口走完），第二回动了 —— 它确实控制得住
+        let cmds = format!(
+            "{}{}",
+            cmd_at(1_000, Cmd::Next, Outcome::Accepted),
+            cmd_at(4_000, Cmd::Next, Outcome::Accepted)
+        );
+        let mut media = media_at(900, Playback::Playing, "晴天", Some(25));
+        media.push_str(&media_at(3_100, Playback::Playing, "晴天", Some(26)));
+        media.push_str(&media_at(4_500, Playback::Playing, "七里香", Some(0)));
+        let cov = coverage_of(&cmds, &media);
+        let next = cov.of(Cmd::Next);
+        assert_eq!(next.accepted, 2);
+        assert_eq!(next.silent, 1);
+        assert_eq!(next.reacted, 1);
+        assert!(next.covered());
+        assert!(!next.silent_hand());
+    }
+
+    #[test]
+    fn 覆盖只认被接受的行() {
+        let cmds = format!(
+            "{}{}{}",
+            cmd_at(1_000, Cmd::Toggle, Outcome::Failed),
+            cmd_at(2_000, Cmd::Previous, Outcome::Pending),
+            cmd_at(3_000, Cmd::Next, Outcome::Rejected)
+        );
+        let media = media_at(900, Playback::Playing, "晴天", Some(25));
+        let cov = coverage_of(&cmds, &media);
+        for t in cov.tallies.iter() {
+            assert_eq!(t.attempts, 1);
+            assert_eq!(t.accepted, 0);
+            assert_eq!(t.reacted, 0);
+        }
+        match coverage_verdict(&cov) {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("一手都没被会话接受"), "{why}");
+            }
+            other => panic!("应判未核实，实得 {other:?}"),
+        }
     }
 }

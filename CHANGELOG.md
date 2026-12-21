@@ -95,6 +95,7 @@
 - `report` 报表层脱出 Windows 门控；`transport`（② 的真控制判据：只认状态词变化 / 曲目两行变化 / 进度退回 ≥ 5 pp）；`timing`（③ 的四段时序：展开 / 收回 / 划过 / 划出，划过与划出必须有 `enter|leave` 见证）。
 - 预算改成按 `tokens::motion` 派生（展开 600 ms、收回 520 ms）——旧值 500 / 400 没把 200 / 120 ms 门槛算进去，健康产品会被判 FAIL。
 - **① 的覆盖面判定**（第八十二批）：`check m` 原先只看「快照时刻之前最后一拍」，而 ① 的判据要「暂停 / 切歌 / 直播流」三种情形都出现过 —— 只放一首歌循环时最后一拍当然对得上，旧口径直接 PASS，等于把没测的三样一起判过了。新增 `media::Coverage` / `coverage_of` / `coverage_verdict`：三种情形全从落盘行的形状认（`state=paused` / 出现过两首不同曲目 / 有曲目但没画进度条，后者即 `media::ratio` 对 `duration <= 0` 返回 `None` 的那条路），「未在播放」两个占位词不算曲目；缺一项即判 `UNVERIFIED` 并点名。`report::check_media_against` 里单拍红就是红、单拍绿而覆盖没跑全留「未核实」，证据同时打「① 对账」与「① 覆盖」两行。
+- **② 的三枚按钮覆盖面**（第八十三批）：`check t` 原先只看**最后一条被接受**的指令 —— 只按播放暂停、它真停了，上一首 / 下一首一次没测也跟着判 PASS，而 ② 的判据问的是「三枚传输按钮」。新增 `transport::{CmdTally, Coverage, coverage_of, coverage_verdict}`：三手各记 attempts / accepted / reacted / silent / short / no_base，每条被接受的指令各用它自己那一刻前的读数当基线；某手被接受、观察窗走完、一个字没动判 `FAIL`，三手都有过反应才 `PASS`，缺哪手点名判 `UNVERIFIED`。`report::check_transport` 里单拍红就是红、单拍绿而三手没跑全留「未核实」，证据多打「② 覆盖」与「② 覆盖判定」两行。同批修掉一处：观察窗之外的换歌原先被算成本次反应（扫的是点后所有行、不设上限），现收窄到 `t + REACTION_MS`。
 
 **这一路修掉的真缺陷**（都有真机或单测依据）
 
@@ -103,12 +104,14 @@
 - `verify-rig` 项名解析只滤选项名不滤选项值，`--transport-log /tmp/x` 把路径当项名 → rc 9。
 - 两个时序预算漏算悬停/离开门槛。
 - 媒体对账取「媒体日志最后一行」而不是「快照时刻及之前那一行」—— 离线判读时快照之后日志还在写心跳，换一次歌就误判 FAIL。
+- 传输对账「点后有没有反应」扫的是点后所有行、不设时间上限 —— 按下 toggle 没反应、两分钟后歌单自己换了一首，旧码把它算成这次点出来的反应，② 于是永远绿（第八十三批收窄到 `t + REACTION_MS`）。
 - 无线的显示三态把「一块无线网卡都没有」与「枚举失败」并成 `—`，于是 ④ 那条「台式机写 — 而不是断」的判据在离线判读里根本无法区分（第七十八批把探测入口公开，快照侧分出 `no-adapter`）。
 
 **验证到什么程度**
 
-- Linux：`cargo test --workspace` **878 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839、第七十八批 862、第七十九批 873、第八十二批 878；`verify-rig` 110 → 117 → 126 → 131，`isled` 7 → 8，`isle-core system_readout` 13，`isle-core appearance_feed` 11）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过七种输入：PASS（满覆盖三行）/ 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3 / **单拍对上但覆盖没跑全未核实（rc 3，点名缺暂停、切歌、直播流）** / **满覆盖三行 PASS（rc 0）**。
+- Linux：`cargo test --workspace` **886 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839、第七十八批 862、第七十九批 873、第八十二批 878、第八十三批 886；`verify-rig` 110 → 117 → 126 → 131 → 139，`isled` 7 → 8，`isle-core system_readout` 13，`isle-core appearance_feed` 11）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过七种输入：PASS（满覆盖三行）/ 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3 / **单拍对上但覆盖没跑全未核实（rc 3，点名缺暂停、切歌、直播流）** / **满覆盖三行 PASS（rc 0）**。
 - `verify-rig check d` 同法在 Linux 上真跑过七种输入：PASS / 电量不符 FAIL / 行龄过期未核实 / 读数行晚于快照未核实 / 快照写 `no-adapter` 而屏上画「连」FAIL / 内存超容差 FAIL / 不给快照退 3（缺批准开关）。
+- `verify-rig check t` 同法在 Linux 上真跑过三种输入：三手各按一回且都有反应 PASS（rc 0，`② 覆盖：toggle 按 1 手（接受 1 / 有反应 1）…`）/ 只按 toggle 判未核实（rc 3，点名缺 prev、next）/ 观察窗之后才换歌判 FAIL（rc 4）。
 - Windows 目标：`cargo clippy` / `cargo check --all-targets` 绿（`x86_64-pc-windows-msvc`）；真机跑过的只有 CI 的 `windows-build`（最近一次 `run 50666460206` 双绿，落在 `ed31aac8`）。
 - 未验：亮度滤波那条链只在 Linux 仿真里跑过——真机上 `on_tick` 走滤波后的切换时刻、`on_reload` 的 `retune`、τ 调大调小后的实际观感都没取；`--dump-readout` 一次没在 Windows 上跑过（`wireless_adapters` 只是改名公开）；`--dump-media` 一次没在 Windows 上跑过（`snapshot()` 自取 COM apartment 是读代码、没实测），快照与媒体日志的 `t=` 同源也没有真机对过；A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
 

@@ -31,7 +31,10 @@ pub use timing::{
     blip_verdict, collapse_track_verdict, expand_track_verdict, timing_verdict, tracks, Seen, Seg,
     Track, ISLAND_EXPAND_W, ISLAND_REST_W,
 };
-pub use transport::{last_accepted, reaction_of, reaction_verdict, RATIO_REWIND_PP, REACTION_MS};
+pub use transport::{
+    coverage_of, coverage_verdict, last_accepted, reaction_of, reaction_verdict, CmdTally,
+    Coverage, RATIO_REWIND_PP, REACTION_MS,
+};
 
 pub use media::{
     media_log_verdict, media_verdict, parse_state, ratio_pct_verdict, side_of_line, state_word,
