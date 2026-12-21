@@ -209,22 +209,63 @@ pub fn parse_paths(text: &str) -> Result<Vec<Path>, String> {
     if out.is_empty() {
         return Err("脚本里一段都没有".to_string());
     }
-    // 段与段按时间排好再校验不重叠：声明顺序对结果没影响（判官按段名找段），但两段同时
-    // 占着指针说明脚本写错了 —— 一个光标不可能同时在两个地方。
-    out.sort_by_key(|p| p.points[0].at_ms);
+    // 段与段按**绝对刻度**（`base + t`）排好再校验不重叠：声明顺序对结果没影响（判官按段名
+    // 找段），但两段同时占着指针说明脚本写错了 —— 一个光标不可能同时在两个地方。
+    //
+    // 比的是绝对刻度不是 `t`：每段各有自己的 `base`，两段都从 `t=0` 起是正常写法（第八十八批
+    // 的采集器就这么用），按 `t` 比会把这种脚本判成重叠，而真正会撞车的是绝对时刻相同。
+    out.sort_by_key(|p| p.base_ms + p.points[0].at_ms);
     for pair in out.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
-        if b.points[0].at_ms < a.span_ms() {
+        let (a_from, a_to) = (a.base_ms + a.start_ms(), a.base_ms + a.span_ms());
+        let b_from = b.base_ms + b.start_ms();
+        if b_from < a_to {
             return Err(format!(
-                "段 `{}` 与 `{}` 在时间上重叠（{} < {}）",
+                "段 `{}`（{}…{}）与 `{}`（从 {} 起）在绝对刻度上重叠：一个光标不可能同时在两个地方",
                 a.seg.name(),
+                a_from,
+                a_to,
                 b.seg.name(),
-                b.points[0].at_ms,
-                a.span_ms()
+                b_from
             ));
         }
     }
     Ok(out)
+}
+
+/// 折线上任意时刻的位置：段内相对毫秒 → 屏幕像素，整数线性插值。
+///
+/// 段首之前取首点（那一刻光标还没到这进行，就停在第一个点），段尾之后返回 `None`
+/// —— 那一刻已经不属于这一段，猜一个位置就是造数据。
+///
+/// **采集器和几何共用这一份插值**：`collect` 按它驱动光标，[`crossings`] 按它算进出。
+/// 两边若各写一套 lerp，几何算出来的 enter 与真光标越线的时刻会差出半个像素级误差，
+/// 而那一层对账正是用来查「指针没送进窗口」的，不能被自己的插值误差污染。
+pub fn point_at(path: &Path, at_ms: u64) -> Option<Point> {
+    let first = path.points.first()?;
+    if at_ms <= first.at_ms {
+        return Some(*first);
+    }
+    for pair in path.points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if at_ms <= b.at_ms {
+            let span = b.at_ms - a.at_ms;
+            if span == 0 {
+                return Some(Point {
+                    at_ms,
+                    x: b.x,
+                    y: b.y,
+                });
+            }
+            let step = at_ms - a.at_ms;
+            return Some(Point {
+                at_ms,
+                x: lerp(a.x, b.x, step, span),
+                y: lerp(a.y, b.y, step, span),
+            });
+        }
+    }
+    None
 }
 
 /// 按几何算这一段的进出见证：段内相对毫秒，与采样文件同一根轴。
@@ -239,22 +280,15 @@ pub fn crossings(path: &Path, rect: Rect) -> Vec<Line> {
     if inside {
         out.push(Line::new(first.at_ms, Witness::Enter));
     }
-    for pair in path.points.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let span = b.at_ms.saturating_sub(a.at_ms);
-        if span == 0 {
-            continue;
-        }
-        for step in 1..=span {
-            let t = a.at_ms + step;
-            let x = lerp(a.x, b.x, step, span);
-            let y = lerp(a.y, b.y, step, span);
-            let now = rect.contains(x, y);
-            if now != inside {
-                let what = if now { Witness::Enter } else { Witness::Leave };
-                out.push(Line::new(t, what));
-                inside = now;
-            }
+    for t in (first.at_ms + 1)..=path.span_ms() {
+        let Some(at) = point_at(path, t) else {
+            break;
+        };
+        let now = rect.contains(at.x, at.y);
+        if now != inside {
+            let what = if now { Witness::Enter } else { Witness::Leave };
+            out.push(Line::new(t, what));
+            inside = now;
         }
     }
     out
@@ -492,6 +526,25 @@ mod tests {
                     seg=blip\tt=20\tx=3\ty=3\nseg=blip\tt=60\tx=4\ty=4\n";
         let e = parse_paths(text).expect_err("重叠要报错");
         assert!(e.contains("重叠"), "{e}");
+    }
+
+    #[test]
+    fn 两段各有基线时按绝对刻度判重叠() {
+        // 两段都从 t=0 起，但 base 差得远 —— 真光标先在 5000 附近划一下，再到 9000 展开。
+        let ok = "seg=sweep\tbase=5000\tt=0\tx=1900\ty=10\nseg=sweep\tt=50\tx=1900\ty=10\n\
+                  seg=expand\tbase=9000\tt=0\tx=960\ty=10\nseg=expand\tt=520\tx=960\ty=10\n";
+        let got = parse_paths(ok).expect("绝对刻度不重叠，该放行");
+        assert_eq!(
+            got.iter().map(|p| p.seg.name()).collect::<Vec<_>>(),
+            vec!["sweep", "expand"],
+            "按绝对刻度排：5000 那段在前"
+        );
+        // 绝对时刻撞车才算重叠：expand 占 5000…5600，sweep 从 5050 起。
+        let bad = "seg=expand\tbase=5000\tt=0\tx=960\ty=10\nseg=expand\tt=600\tx=960\ty=10\n\
+                   seg=sweep\tbase=5050\tt=0\tx=1900\ty=10\nseg=sweep\tt=50\tx=1900\ty=10\n";
+        let e = parse_paths(bad).expect_err("绝对刻度重叠要报错");
+        assert!(e.contains("重叠"), "{e}");
+        assert!(e.contains("5050"), "要点名撞在哪个绝对时刻：{e}");
     }
 
     #[test]

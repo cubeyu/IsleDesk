@@ -33,6 +33,9 @@ fn usage() {
                                      （四个参数缺一不可；先声明窗口，再合成）\n\
            verify-rig cursor --script <路径文件> --rect <x,y,w,h> [--product-hover <见证文件>] [--tol 50]\n\
                                      （③ 的指针那一半：按几何算该看见哪些进出，再与产品见证对账）\n\
+           verify-rig collect --script <路径文件> --beats-out <拍文件> --windows-out <窗口文件>\n\
+                                     {APPROVE} [--period 25]\n\
+                                     （③ 的采集器：挪真光标、按周期量宽；只有 Windows 能跑）\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
@@ -53,6 +56,18 @@ fn usage() {
          `ISLED_HOVER_LOG` 对账：对不上判未核实（rc 3），因为「指针没送进窗口」与「岛没收到」\n\
          在这一层分不出来。几何算出来的行**不许**拿去喂 compose 合成采样，那会把\n\
          「采集器认为指针进去了」冒充成「岛看见了」。不碰桌面，任何平台能跑。\n\
+         \n\
+         collect（③ 的采集器，只有 Windows 能跑）：按脚本把光标一格一格挪过去、每 25 ms 量一次
+\
+         岛体宽度，落两个文件 —— 宽度拍（`t=<绝对毫秒>\tw=<像素>`）与段窗口（`seg=… from=… to=…`），
+\
+         正是 compose 与 check h 吃的那两种输入。`t=` 取真钟不取计划表；某个动作迟到超过两拍
+\
+         就中止，一个文件都不写（少半截的证据比没有证据更危险）。`--period` 默认 25 ms。
+\
+         这一条会在用户桌面上真挪光标，所以缺 `{APPROVE}` 直接退 3；在 Linux 上只解脚本、编时间表，
+\
+         然后退 2（没有 Win32 就没有 SetCursorPos）。\n\
          \n\
          compose（③ 的采样文件从哪来）：宽度拍与见证都是**绝对**毫秒，采样文件的 `t=` 是段内\n\
          相对 —— 换算在这里做，不靠手抄。见证只取落在本窗口内的行，窗口外的一律丢弃并计数，\n\
@@ -109,9 +124,12 @@ fn main() {
     if args.first().map(String::as_str) == Some("cursor") {
         std::process::exit(cursor_cli(&args));
     }
+    if args.first().map(String::as_str) == Some("collect") {
+        std::process::exit(collect_cli(&args));
+    }
     if args.first().map(String::as_str) != Some("check") {
         eprintln!(
-            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose` 与 `cursor`，其余一律拒绝执行。"
+            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor` 与 `collect`，其余一律拒绝执行。"
         );
         usage();
         std::process::exit(9);
@@ -301,7 +319,7 @@ fn cursor_cli(args: &[String]) -> i32 {
             "用法：verify-rig cursor --script <路径文件> --rect <x,y,w,h> [--product-hover <见证文件>] [--tol 50]\n\
              \n\
              路径文件 每行 `seg=<expand|collapse|sweep|blip>\tbase=<绝对毫秒>\tt=<段内毫秒>\tx=<像素>\ty=<像素>`，\n\
-                      四个键顺序无关；`base=` 只在段首写（缺省 0），`t=` 不倒退，段与段不重叠\n\
+                      四个键顺序无关；`base=` 只在段首写（缺省 0），`t=` 不倒退，段与段按 `base+t` 的绝对刻度不重叠\n\
              矩形     岛体在屏幕上的物理像素矩形，右开下开（与 GetWindowRect 同坐标）\n\
              见证文件 产品 `ISLED_HOVER_LOG` 的原文件；给了就对账，段外的行丢弃并计数\n\
              容差     默认 50 ms（两拍），只影响配对，不改任何一行的时刻\n\
@@ -400,6 +418,131 @@ fn cursor_cli(args: &[String]) -> i32 {
     } else {
         3
     }
+}
+
+/// `collect`：③ 的采集器 —— 把脚本编成时间表，再在真桌面上挪光标、按周期量宽。
+///
+/// 参数解不开 / 脚本解不开 / 编不出时间表 → 2；缺批准开关 → 3；缺参数 → 9；采完 → 0。
+///
+/// 这一条与 `cursor` 分工：`cursor` 只算「按几何该看见什么」并可对账（不碰桌面，任何平台）；
+/// `collect` 是那个「谁去动光标」（只有 Windows 有 `SetCursorPos`）。
+fn collect_cli(args: &[String]) -> i32 {
+    let (Some(script), Some(beats_out), Some(windows_out)) = (
+        arg_value(args, "--script"),
+        arg_value(args, "--beats-out"),
+        arg_value(args, "--windows-out"),
+    ) else {
+        eprintln!(
+            "用法：verify-rig collect --script <路径文件> --beats-out <拍文件> --windows-out <窗口文件> {APPROVE} [--period 25]\n\
+             \n\
+             路径文件   每行 `seg=<expand|collapse|sweep|blip>\tbase=<绝对毫秒>\tt=<段内毫秒>\tx=<像素>\ty=<像素>`，\n\
+                        与 `cursor` 同一个脚本格式；`base=` 必填（段内毫秒要落到 GetTickCount64 上）\n\
+             拍文件     宽度拍，`t=<绝对毫秒>\tw=<像素>`，喂 `compose --beats`\n\
+             窗口文件   段窗口，`seg=<名>\tfrom=<绝对毫秒>\tto=<绝对毫秒>`，喂 `compose --windows`\n\
+             周期       默认 25 ms（与真机实测口径同一套），允许 5…1000 ms\n\
+             \n\
+             只有 Windows 能跑：Linux 上会解脚本、编时间表、打出来，然后退 2。\n\
+             缺 `{APPROVE}` 退 3 —— 这一条会在桌面上真挪光标。\n\
+             退出码：0 采完 / 2 输入或环境解不开 / 3 没批准 / 9 缺参数"
+        );
+        return 9;
+    };
+    let period = match arg_value(args, "--period") {
+        None => verify_rig::collect::DEFAULT_PERIOD_MS,
+        Some(v) => match v.parse::<u32>() {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("--period `{v}` 不是非负整数：{e}");
+                return 9;
+            }
+        },
+    };
+    let script_raw = match std::fs::read_to_string(&script) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("读不了 `{script}`：{e}");
+            return 2;
+        }
+    };
+    let paths = match verify_rig::cursor::parse_paths(&script_raw) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("路径文件有问题：{e}");
+            return 2;
+        }
+    };
+    let plan = match verify_rig::collect::plan(&paths, period) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("编不出时间表：{e}");
+            return 2;
+        }
+    };
+    println!("计划：{}", plan.summary());
+    for w in &plan.windows {
+        println!("  段 {}：{}…{}", w.seg.name(), w.from_ms, w.to_ms);
+    }
+    collect_desktop(&plan, &beats_out, &windows_out, args)
+}
+
+#[cfg(windows)]
+fn collect_desktop(
+    plan: &verify_rig::collect::Plan,
+    beats_out: &str,
+    windows_out: &str,
+    args: &[String],
+) -> i32 {
+    if !args.iter().any(|a| a == APPROVE) {
+        eprintln!(
+            "拒绝执行：缺 `{APPROVE}`。这一条会在桌面上真挪光标、按 25 ms 量宽，\
+             只在用户明确批准的隔离桌面上跑。"
+        );
+        return 3;
+    }
+    // 坐标是屏幕物理像素：不先声明 DPI 感知，SetCursorPos 拿到的是被缩放过的虚拟坐标，
+    // 移到「岛中心」实际落在别处 —— 几何对账会把它记成「岛体矩形或坐标不对」。
+    verify_rig::evidence::dpi_aware();
+    let Some(hwnd) = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000) else {
+        eprintln!("3 秒内没找到 `IsleDeskIslandSurface`：isled 没起来，或者岛不在这个桌面上");
+        return 2;
+    };
+    let mut probe = verify_rig::collect::DesktopProbe::new(hwnd);
+    let got = match verify_rig::collect::run(plan, &mut probe) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("采集中止：{e}");
+            return 2;
+        }
+    };
+    for (path, text) in [(beats_out, &got.beats), (windows_out, &got.windows)] {
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("写不了 `{path}`：{e}");
+            return 2;
+        }
+    }
+    println!("{}", got.summary.line());
+    println!("拍文件 `{beats_out}` / 窗口文件 `{windows_out}`");
+    println!(
+        "下一步：verify-rig compose --beats {beats_out} --hover-log <ISLED_HOVER_LOG 文件> \
+         --windows {windows_out} --out <采样文件>，再 verify-rig check h --timing <采样文件>"
+    );
+    0
+}
+
+#[cfg(not(windows))]
+fn collect_desktop(
+    plan: &verify_rig::collect::Plan,
+    _beats_out: &str,
+    _windows_out: &str,
+    _args: &[String],
+) -> i32 {
+    eprintln!(
+        "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（{} 段 / {} 步）；\
+         要采就去隔离的那台 Windows 上跑，离线那一半用 `cursor`。",
+        plan.windows.len(),
+        plan.steps.len()
+    );
+    2
 }
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
