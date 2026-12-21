@@ -85,6 +85,7 @@
 
 - `readout`：顶栏三读数（内存 / 电量 / 音量）落盘（`ISLED_READOUT_LOG`）。
 - `media_log` / `transport_log`：媒体态与传输指令落盘（`ISLED_MEDIA_LOG` / `ISLED_TRANSPORT_LOG`），给 A–D ① ② 的判定当输入。
+- **③ 的见证接上**（第八十五批）：`hover_log` 把岛**自己看见**的指针进出写成 `t=<绝对 ms>\te=<enter|leave>`（`ISLED_HOVER_LOG`，未设不写），写入点是 `hovering` 由假变真与 `WM_MOUSELEAVE` 两处。③ 的「快速划过不展开」「短暂划出不收起」缺见证只能判未核实 —— 这一批补的是证人，采集器仍未写。
 - **`system_media` 接上**（第七十七批）：`media_log` 记的是**屏上**那一侧，系统那一侧（GSMTC 说在放什么）原先只能现场读 —— 于是 ① 的判定只能钉在 Windows 桌面上。新增 `isle-core::system_media`（`Snapshot` 七键行 `t` / `state` / `pos` / `dur` / `title` / `artist` / `album`，严校验，坏一条就整行作废），`isled.exe --dump-media <路径>` 拍一次快照落一行（不建窗口、不碰配置、读完就退出）。`verify-rig check m --media-system <路径>` 因此与 `t` / `h` 同档：任何平台读两份文本就能判 ①。
 - **`system_readout` 接上**（第七十八批）：④ 的屏上那一侧（`readout`）早就在盘上，系统那一侧（电量 / 音量 / 无线 / 内存）却只能现场读 —— 于是 ④ 与 ① 一样被钉在桌面上。新增 `isle-core::system_readout`（`Snapshot` 五键行 `t` / `power` / `volume` / `wifi` / `mem`，严校验、坏一条整行作废），`isled.exe --dump-readout <路径>` 拍一次就写一行（不建窗口、不碰配置、读完即退）。两个词表各多留一态：`Power::{NoBattery, Percent, Unknown}` 与 `Wifi::{NoAdapter, Down, Up, Unknown}` —— 产品的显示三态把「没有无线网卡」与「枚举失败」并成 `—`，而 ④ 的判据要求台式机画 `—`、有网卡但没 up 才画「断」，所以 `isle-win32::sysstat` 的适配器探测由私有提为公开（`wireless_adapters`，显示路径行为不变）。`verify-rig check d --readout-system <路径>` 因此与 `t` / `h` 同档：任何平台读两份文本就能判 ④。
 - **时间口径修正（同批）**：`media_log_verdict` 原先取「文件里最后一条完整行」。离线下 `now` 是快照的拍摄时刻，媒体日志在拍完之后还在写心跳 —— 取最后一行等于拿**更晚**的屏去比**更早**的系统值，换一次歌就误判 FAIL。改为 `last_at_or_before`：只认 `t <= 快照时刻` 的最后一条；全都更晚时判未核实并写明「两边不是同一时刻」。现场读的那条路两边钟同源（都是 `GetTickCount64`），取不到更晚的行，因此两条路共用一份判定，没有第二套缩进。
@@ -96,6 +97,7 @@
 - 预算改成按 `tokens::motion` 派生（展开 600 ms、收回 520 ms）——旧值 500 / 400 没把 200 / 120 ms 门槛算进去，健康产品会被判 FAIL。
 - **① 的覆盖面判定**（第八十二批）：`check m` 原先只看「快照时刻之前最后一拍」，而 ① 的判据要「暂停 / 切歌 / 直播流」三种情形都出现过 —— 只放一首歌循环时最后一拍当然对得上，旧口径直接 PASS，等于把没测的三样一起判过了。新增 `media::Coverage` / `coverage_of` / `coverage_verdict`：三种情形全从落盘行的形状认（`state=paused` / 出现过两首不同曲目 / 有曲目但没画进度条，后者即 `media::ratio` 对 `duration <= 0` 返回 `None` 的那条路），「未在播放」两个占位词不算曲目；缺一项即判 `UNVERIFIED` 并点名。`report::check_media_against` 里单拍红就是红、单拍绿而覆盖没跑全留「未核实」，证据同时打「① 对账」与「① 覆盖」两行。
 - **② 的三枚按钮覆盖面**（第八十三批）：`check t` 原先只看**最后一条被接受**的指令 —— 只按播放暂停、它真停了，上一首 / 下一首一次没测也跟着判 PASS，而 ② 的判据问的是「三枚传输按钮」。新增 `transport::{CmdTally, Coverage, coverage_of, coverage_verdict}`：三手各记 attempts / accepted / reacted / silent / short / no_base，每条被接受的指令各用它自己那一刻前的读数当基线；某手被接受、观察窗走完、一个字没动判 `FAIL`，三手都有过反应才 `PASS`，缺哪手点名判 `UNVERIFIED`。`report::check_transport` 里单拍红就是红、单拍绿而三手没跑全留「未核实」，证据多打「② 覆盖」与「② 覆盖判定」两行。同批修掉一处：观察窗之外的换歌原先被算成本次反应（扫的是点后所有行、不设上限），现收窄到 `t + REACTION_MS`。
+- **③ 见证的跨端测试**（第八十五批）：把 `hover_log` 写出的行按「采集器做绝对→相对换算」的约定喂进 `timing::tracks`，断言 sweep 判通过 —— 产品侧写、判定侧读的 `t=` / `e=` 形状不再只是口头一致。
 
 **这一路修掉的真缺陷**（都有真机或单测依据）
 
@@ -109,7 +111,7 @@
 
 **验证到什么程度**
 
-- Linux：`cargo test --workspace` **886 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839、第七十八批 862、第七十九批 873、第八十二批 878、第八十三批 886；`verify-rig` 110 → 117 → 126 → 131 → 139，`isled` 7 → 8，`isle-core system_readout` 13，`isle-core appearance_feed` 11）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过七种输入：PASS（满覆盖三行）/ 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3 / **单拍对上但覆盖没跑全未核实（rc 3，点名缺暂停、切歌、直播流）** / **满覆盖三行 PASS（rc 0）**。
+- Linux：`cargo test --workspace` **897 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820、第七十七批 839、第七十八批 862、第七十九批 873、第八十二批 878、第八十三批 886、第八十五批 897；`verify-rig` 110 → 117 → 126 → 131 → 139 → 140，`isled` 7 → 8，`isle-core system_readout` 13，`isle-core appearance_feed` 11）；`cargo fmt --all -- --check` 绿；host clippy 绿。`verify-rig check m` 用构造的媒体/快照两份文件在 Linux 上真跑过七种输入：PASS（满覆盖三行）/ 曲名不符 FAIL / 行龄过期未核实 / 次序反了未核实 / 不给快照退 3 / **单拍对上但覆盖没跑全未核实（rc 3，点名缺暂停、切歌、直播流）** / **满覆盖三行 PASS（rc 0）**。
 - `verify-rig check d` 同法在 Linux 上真跑过七种输入：PASS / 电量不符 FAIL / 行龄过期未核实 / 读数行晚于快照未核实 / 快照写 `no-adapter` 而屏上画「连」FAIL / 内存超容差 FAIL / 不给快照退 3（缺批准开关）。
 - `verify-rig check t` 同法在 Linux 上真跑过三种输入：三手各按一回且都有反应 PASS（rc 0，`② 覆盖：toggle 按 1 手（接受 1 / 有反应 1）…`）/ 只按 toggle 判未核实（rc 3，点名缺 prev、next）/ 观察窗之后才换歌判 FAIL（rc 4）。
 - 推前预演闸（第八十四批起）：`tools/qa/manifest_preview.py --gate` 跑五步 —— fmt / host clippy / test / msvc clippy / msvc check，msvc 目标没装判红、不静默跳过；本批清单在闸里 2m21s 全绿，负控用一处只在 msvc 可见的类型错换来 rc 4。
