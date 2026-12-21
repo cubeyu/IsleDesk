@@ -3,8 +3,14 @@
 # 做法：拷一份真清单，改一处，跑预演闸，比对预期报错。
 # 一条不红就等于那条断言是纸面的 —— 预演闸全绿反而更危险，因为它会给出假的安心。
 #
+# 前 12 条都不带 --gate：它们验的是「清单被改坏了」。第 13 条反着来 ——
+# 清单自洽（sha 与树都对），但内容编译不过，验的是「门禁真红了会不会被当成绿」。
+# 那一步要是静默返 0，前面 12 条全过也照样能把没编译过的字节推上去。
+#
 # 用法：bash tools/qa/manifest_preview_negctl.sh <manifest.json>
 # 退出码：0 全部按预期红；1 有哪条没红或红了别的错。
+# 第 13 条：热 target 约 20–30 s，冷 target 3–5 min。用 NEGCTL_TARGET_DIR 指定
+# CARGO_TARGET_DIR（默认 $ROOT/../_chain/target-preview）。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -138,6 +144,80 @@ f = dict(fs[0])
 f["path"] = "notes.log"
 fs.append(f)
 '
+
+# 13. gate 自己红了：清单完全自洽（b64、sha、落树复算都对），但里头那段字节编译不过。
+#     前 12 条都不带 --gate，所以「fmt/clippy/test/msvc 红了以后预演闸还返 0」这件事
+#     一次没被负控覆盖过 —— 而它的后果恰恰最重：清单一致，于是 OK 一路念到底。
+#     造法：从 base 树里挑一个被编译的 lib.rs，追加一行没闭合的括号，重算 blob sha
+#     与目标树，让清单自身仍然成立。
+BROKEN="$(git -C "$ROOT" -c core.quotepath=false ls-tree -r "$BASE" | grep -m1 -E '	crates/[^/]+/src/lib\.rs$' || true)"
+BROKEN_PATH="$(printf '%s' "$BROKEN" | awk -F'\t' '{print $2}')"
+BROKEN_MODE="$(printf '%s' "$BROKEN" | awk '{print $1}')"
+
+if [ -z "$BROKEN_PATH" ] || [ "$BROKEN_MODE" != "100644" ]; then
+  FAIL=$((FAIL + 1))
+  echo "FAIL [gate 红] base 树里挑不出 crates/*/src/lib.rs（或 mode 不是 100644），这条没法造"
+else
+  GTARGET="${NEGCTL_TARGET_DIR:-$ROOT/../_chain/target-preview}"
+  mkdir -p "$GTARGET" 2>/dev/null || true
+
+  if python3 - "$ROOT" "$BASE" "$BROKEN_PATH" "$TMP/mg.json" >"$TMP/mkgate.log" 2>&1 <<'PY'
+import base64, hashlib, json, pathlib, shutil, subprocess, sys, tempfile
+repo, base, rel, out = sys.argv[1:5]
+
+def g(*a, cwd=repo):
+    p = subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(f"git {' '.join(a[:2])} rc={p.returncode}: {p.stderr.strip()[:200]}")
+    return p.stdout.strip()
+
+base_tree = g("rev-parse", base + "^{tree}")
+wt = tempfile.mkdtemp(prefix="negctl-gate-")
+shutil.rmtree(wt)
+g("worktree", "add", "--detach", wt, base)
+p = pathlib.Path(wt) / rel
+raw = p.read_bytes() + b"\nfn broken(  {\n"     # 括号不闭合：fmt 与编译都过不去
+p.write_bytes(raw)
+g("add", "-A", cwd=wt)
+tree = g("write-tree", cwd=wt)
+g("worktree", "remove", "--force", wt)
+g("worktree", "prune")
+sha = hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+m = {"repo": "cubeyu/IsleDesk", "base_main": base, "steps": [{
+    "parents": [base], "message": "negctl: gate 红",
+    "base_tree": base_tree, "tree": tree,
+    "files": [{"path": rel, "mode": "100644", "sha": sha,
+               "b64": base64.b64encode(raw).decode()}]}]}
+pathlib.Path(out).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+print(f"  {rel} 追加一行没闭合的括号；tree {tree[:8]} / sha {sha[:8]}")
+PY
+  then
+    # 先不带 --gate 跑一遍：必须绿。这样后面那个 4 只可能来自门禁，
+    # 不是清单自己坏了 —— 否则这条「gate 红」的负控会和前 12 条混成一件事。
+    python3 "$GATE" "$TMP/mg.json" >"$TMP/gplain.log" 2>&1
+    prc=$?
+    if [ "$prc" -ne 0 ]; then
+      FAIL=$((FAIL + 1))
+      echo "FAIL [gate 红] 不带 --gate 时清单就不自洽（rc=$prc），红不是门禁给的"
+      sed 's/^/    /' "$TMP/gplain.log" | head -6
+    else
+      python3 "$GATE" "$TMP/mg.json" --gate --target-dir "$GTARGET" >"$TMP/grun.log" 2>&1
+      rc=$?
+      if [ "$rc" -eq 4 ] && grep -qF "gate 红" "$TMP/grun.log"; then
+        PASS=$((PASS + 1))
+        echo "pass [gate 红] rc=4 $(grep -m1 -o 'FAIL .*' "$TMP/grun.log" | cut -c1-96)"
+      else
+        FAIL=$((FAIL + 1))
+        echo "FAIL [gate 红] 该 rc=4 且点名 gate 红，实际 rc=$rc"
+        sed 's/^/    /' "$TMP/grun.log" | head -8
+      fi
+    fi
+  else
+    FAIL=$((FAIL + 1))
+    echo "FAIL [gate 红] 造清单那一步就失败了"
+    sed 's/^/    /' "$TMP/mkgate.log"
+  fi
+fi
 
 echo "----"
 echo "负控 $PASS pass / $FAIL fail"
