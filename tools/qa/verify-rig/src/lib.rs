@@ -11,6 +11,8 @@
 //! - [`transport`]：A–D ② 的对账（点了一次之后播放器动没动）。纯函数，两份证据都是落盘日志。
 //! - [`timing`]：A–D ③ 的对账（展开 / 收回 / 快速划过 / 短暂划出四条时序）。纯函数，吃一份
 //!   采样文本；`examples/timing_fixture.rs` 用产品自己的 `island_hover` 按 25 ms 拍出 golden。
+//! - [`compose`]：③ 的采样文本怎么来 —— 把绝对时刻的宽度拍与产品 `ISLED_HOVER_LOG` 的见证
+//!   按声明的窗口合成（绝对→段内相对），不补造见证、不跨段借行。纯函数，Linux 上可单测。
 //! - [`report`]：判定怎么打表 / 落证据 / 合成退出码。**跨平台** —— `check t` 只读两个文件、
 //!   `check h` 只读一份采样，所以它们在 Linux 上也能真跑，不必等隔离桌面。
 //! - `evidence`（`#[cfg(windows)]`）：只取证、不判定 —— 抓帧、枚举窗口、发消息、读系统数。
@@ -18,6 +20,7 @@
 //! `isle-core` 是本 crate 的**跨平台**依赖（第二十一批起）：读数行的解与三枚文本的类型都在
 //! 那边，判定复用同一份解析器；`isle-win32` 仍只在 Windows 上用。
 
+pub mod compose;
 pub mod judge;
 pub mod media;
 pub mod report;

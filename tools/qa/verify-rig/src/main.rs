@@ -29,6 +29,8 @@ fn usage() {
            verify-rig check <a|b|c|d|m|t|h|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
                                      [--readout 路径] [--readout-system 路径] [--media-log 路径]\n\
                                      [--media-system 路径] [--transport-log 路径] [--timing 路径]\n\
+           verify-rig compose --beats <拍文件> --hover-log <ISLED_HOVER_LOG 文件> [--windows <窗口文件>] [--out <采样文件>]\n\
+                                     （四个参数缺一不可；先声明窗口，再合成）\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
@@ -43,6 +45,10 @@ fn usage() {
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL / 9 用法错\n\
+         \n\
+         compose（③ 的采样文件从哪来）：宽度拍与见证都是**绝对**毫秒，采样文件的 `t=` 是段内\n\
+         相对 —— 换算在这里做，不靠手抄。见证只取落在本窗口内的行，窗口外的一律丢弃并计数，\n\
+         缺见证的段不补造（判官照旧判未核实）。不碰桌面，任何平台能跑。\n\
          \n\
          未验：a / b / c / m 一次、d 的现场读一次都没在 Windows 上跑过（无隔离桌面），见 docs/进度.md 第二十五批；
          t / h 已在本机能跑的地方真跑过（构造的日志分别出 PASS / FAIL / 未核实），但没吃过真机数据。"
@@ -89,8 +95,11 @@ fn main() {
         list();
         return;
     }
+    if args.first().map(String::as_str) == Some("compose") {
+        std::process::exit(compose_cli(&args));
+    }
     if args.first().map(String::as_str) != Some("check") {
-        eprintln!("只认 `--list` 与 `check <a|b|c|d|m|t|h|all>`，其余一律拒绝执行。");
+        eprintln!("只认 `--list`、`check <a|b|c|d|m|t|h|all>` 与 `compose`，其余一律拒绝执行。");
         usage();
         std::process::exit(9);
     }
@@ -189,6 +198,80 @@ fn main() {
             }
         }
     }
+}
+
+/// `compose`：把绝对时刻的宽度拍与产品 `ISLED_HOVER_LOG` 的见证合成一份采样文件。
+///
+/// 不碰桌面、不查环境变量（三个输入都必须显式给路径），任何平台都能跑：这一步是取证之后的
+/// 记账，混进「读哪个环境变量」只会让同一份原始流在两台机器上合出两份文件。
+fn compose_cli(args: &[String]) -> i32 {
+    let (Some(beats), Some(hover), Some(windows), Some(out)) = (
+        arg_value(args, "--beats"),
+        arg_value(args, "--hover-log"),
+        arg_value(args, "--windows"),
+        arg_value(args, "--out"),
+    ) else {
+        eprintln!(
+            "用法：verify-rig compose --beats <拍文件> --hover-log <见证文件> --windows <窗口文件> --out <采样文件>\n\
+             \n\
+             拍文件   每行 `t=<绝对毫秒>\tw=<像素>`（宽度采样器原本怎么采就怎么写）\n\
+             见证文件 产品 `ISLED_HOVER_LOG` 的原文件，每行 `t=<绝对毫秒>\te=enter|leave`\n\
+             窗口文件 每行 `seg=<expand|collapse|sweep|blip>\tfrom=<绝对毫秒>\tto=<绝对毫秒>`，\n\
+                      按时刻升序、互不重叠、段名不重复；左闭右开\n\
+             采样文件 段内相对毫秒，直接喂 `check h --timing <它>`\n\
+             \n\
+             退出码：0 写出 / 2 输入解不开 / 9 缺参数"
+        );
+        return 9;
+    };
+    let read = |p: &str| match std::fs::read_to_string(p) {
+        Ok(s) => Ok(s),
+        Err(e) => Err(format!("读不了 `{p}`：{e}")),
+    };
+    let (beats_raw, hover_raw, windows_raw) = match (read(&beats), read(&hover), read(&windows)) {
+        (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let beats = match verify_rig::compose::parse_beats(&beats_raw) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("拍文件有问题：{e}");
+            return 2;
+        }
+    };
+    let windows = match verify_rig::compose::parse_windows(&windows_raw) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("窗口文件有问题：{e}");
+            return 2;
+        }
+    };
+    // 见证那一侧用产品自己的解析器：坏行怎么处理，两侧不能有两种口径。
+    let seen = isle_core::hover_log::entries(&hover_raw);
+    let composed = match verify_rig::compose::compose(&beats, &seen, &windows) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("合不出来：{e}");
+            return 2;
+        }
+    };
+    if let Err(e) = std::fs::write(&out, &composed.text) {
+        eprintln!("写不了 `{out}`：{e}");
+        return 2;
+    }
+    println!(
+        "OK 写出 {out}：拍 {} / 见证 {} / 窗口 {}",
+        beats.len(),
+        seen.len(),
+        windows.len()
+    );
+    for note in &composed.notes {
+        println!("  附注：{note}");
+    }
+    0
 }
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
