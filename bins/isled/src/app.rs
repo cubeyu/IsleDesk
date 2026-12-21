@@ -8,6 +8,7 @@
 //! 配置损坏四种情况都降级继续跑，不崩。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -45,8 +46,6 @@ const HOTKEY_ISLAND_ID: i32 = 3;
 const COPYDATA_ISLAND_NOTE: usize = 0x4953_4C31; // "ISL1"
 /// 调度定时器 ID。
 const TIMER_ID: usize = 1;
-/// 调度采样周期（毫秒）。
-const TICK_MS: u32 = 10_000;
 
 /// 单实例竞态修复：拿不到锁后最多等待 3 s，每 100 ms 重试一次。
 const SINGLE_INSTANCE_WAIT: Duration = Duration::from_secs(3);
@@ -213,12 +212,65 @@ fn send_island_note(text: &str) -> Result<(), String> {
 
 /// 写一行日志到 `%APPDATA%\IsleDesk\isled.log`；任何 IO 失败都静默。
 /// `verbose` 为真时同时打印到 stdout。
+/// 本次运行的日志策略：份数与单份上限。
+///
+/// 两个键的生效方式都是「重启内核」，所以只在启动时从配置读一次；
+/// 运行中改配置不影响本次运行（下一轮重读），和文档表一致。
+/// `CAP == 0` 表示策略还没读进来（配置加载前的早期日志），此时不按大小切。
+static LOG_KEEP: AtomicU32 = AtomicU32::new(isle_core::log_rotate::MIN_KEEP);
+static LOG_CAP: AtomicU64 = AtomicU64::new(0);
+
+/// 启动时按 `advanced.log_retention_count` / `log_max_size_mb` 落定策略并轮转上一份日志。
+///
+/// 失败只写警告：日志轮转是维护动作，不能把产品挡在启动之外。
+fn rotate_logs(cfg: &Config, verbose: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let keep = cfg.advanced.log_retention_count;
+    let cap = isle_core::log_rotate::cap_bytes(cfg.advanced.log_max_size_mb);
+    LOG_KEEP.store(keep, Relaxed);
+    LOG_CAP.store(cap, Relaxed);
+    log(
+        "info",
+        &format!(
+            "日志策略：保留 {keep} 份、单份上限 {} MB",
+            cap / (1024 * 1024)
+        ),
+        verbose,
+    );
+
+    let path = isle_core::paths::log_path();
+    match isle_core::log_rotate::rotate(&path, keep) {
+        Ok(None) => {}
+        Ok(Some(r)) => log(
+            "info",
+            &format!(
+                "日志保留 {} 份，上一次的日志已排成 {}（挪 {} 个，删 {} 个）",
+                r.keep,
+                isle_core::log_rotate::numbered(&path, 1).display(),
+                r.moved,
+                r.dropped
+            ),
+            verbose,
+        ),
+        Err(e) => log("warn", &format!("日志轮转失败：{e}"), verbose),
+    }
+}
+
 fn log(level: &str, msg: &str, verbose: bool) {
     use std::io::Write;
+
+    use std::sync::atomic::Ordering::Relaxed;
 
     let path = isle_core::paths::log_path();
     if let Some(parent) = path.parent() {
         let _ = isle_core::paths::ensure_dir(parent);
+    }
+
+    // 单份写满了就先切：这一步失败也照常往下写，宁可文件偏大不许日志断掉。
+    let cap = LOG_CAP.load(Relaxed);
+    if cap > 0 {
+        let _ = isle_core::log_rotate::rotate_if_large(&path, LOG_KEEP.load(Relaxed), cap);
     }
 
     let now = clock::now_unix();
@@ -275,6 +327,10 @@ fn run_kernel(
     // 2. 加载配置（fatal / issues 都不阻断启动，默认值继续跑）。
     let loaded = isle_core::config::load(config_path);
     let initial = loaded.config.theme.start.resolve(registry::system_theme());
+    // 2.5 日志轮转（`advanced.log_retention_count` 的消费者）。
+    // 必须在本次第一条日志落盘之前：轮转把上一次的 isled.log 排成 .1/.2…，
+    // 晚一步就会把这次刚写进去的行一起搬走。
+    rotate_logs(&loaded.config, verbose);
     report_config(&loaded, verbose);
 
     // 首次运行：把内置默认值落盘（走 `config::store`，父目录由它建）。
@@ -364,9 +420,21 @@ fn run_kernel(
     sync_autostart(&loaded.config, verbose);
 
     // 7. 调度定时器。
-    let timer = unsafe { SetTimer(hwnd, TIMER_ID, TICK_MS, None) };
+    // 周期来自 `appearance.sample_period_s`（`Config::tick_ms` 夹到 1 s–1 h），
+    // 以前写死 10 s：设置里改采样周期对产品毫无影响。
+    let tick_ms = loaded.config.tick_ms();
+    let timer = unsafe { SetTimer(hwnd, TIMER_ID, tick_ms, None) };
     if timer == 0 {
         log("warn", "调度定时器创建失败（SetTimer 返回 0）", verbose);
+    } else {
+        log(
+            "info",
+            &format!(
+                "调度周期 {tick_ms} ms（appearance.sample_period_s={}）",
+                loaded.config.appearance.sample_period_s
+            ),
+            verbose,
+        );
     }
 
     // 启动时把当前调度主题落到注册表，保证注册表与调度状态一致。
@@ -786,6 +854,13 @@ fn on_reload(hwnd: HWND) {
 
     register_hotkeys(hwnd, &loaded.config);
     sync_autostart(&loaded.config, true);
+    // 采样周期也热生效：同一个 TIMER_ID 再 SetTimer 一次就是改周期（不会起第二个定时器）。
+    let tick_ms = loaded.config.tick_ms();
+    if unsafe { SetTimer(hwnd, TIMER_ID, tick_ms, None) } == 0 {
+        log("warn", "重载后改调度周期失败（SetTimer 返回 0）", true);
+    } else {
+        log("info", &format!("调度周期改为 {tick_ms} ms"), true);
+    }
     on_tick();
     log("info", "配置已重新加载", true);
 }

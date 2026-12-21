@@ -183,9 +183,18 @@ pub fn parse_line(raw: &str) -> Option<(u64, Line)> {
     ))
 }
 
+/// 整段文件内容里的全部完整行，按文件顺序（坏行、末尾半行一律丢弃）。
+///
+/// ② 的判定要的是**一前一后**：点之前那一刻的读数、点之后有没有变。只给「最后一行」看不出
+/// 变化，只给「第一行」没有之后，所以把整段按顺序交出来。`last` 由它定义 —— 「什么叫一条
+/// 完整行」只写一遍。
+pub fn entries(text: &str) -> Vec<(u64, Line)> {
+    text.lines().filter_map(parse_line).collect()
+}
+
 /// 整段文件内容里的最后一条完整行（末尾半行丢弃）。
 pub fn last(text: &str) -> Option<(u64, Line)> {
-    text.lines().rev().find_map(parse_line)
+    entries(text).pop()
 }
 
 /// 追加一行（create + append）。**父目录不建** —— 路径写错要当场报错，不替它猜。

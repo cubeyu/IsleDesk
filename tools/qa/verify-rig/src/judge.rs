@@ -28,12 +28,32 @@ pub const ACTIVE_MAX_DELTA: u8 = 64;
 /// 不许往上加容差把红变绿。
 pub const MEM_TOLERANCE_PP: f64 = 3.0;
 
-/// 岛展开到满宽的时间预算（毫秒）。来源：实机实测 344 ms（`docs/进度.md` §1 快照），
-/// 留出 45% 余量取 500。
-pub const HOVER_EXPAND_BUDGET_MS: u32 = 500;
+/// 采样与定时器抖动的余量（毫秒）：25 ms 一拍，跨两拍 + 一点点系统定时器延迟。
+pub const HOVER_SAMPLE_SLACK_MS: u32 = 60;
 
-/// 岛收回到静息宽的时间预算（毫秒）。实机实测 192 ms，同样留余量取 400。
-pub const HOVER_COLLAPSE_BUDGET_MS: u32 = 400;
+/// 岛「进入 → 到满宽」的时间预算：**悬停门槛 + 展开时长 + 余量**。
+///
+/// 原来的 500 ms 只算了动画（旧实测 344 ms 是悬停门槛引入前量的），于是采样从「指针进入」
+/// 起算时，健康产品也要 200 + 340 = 540 ms 才到满宽 —— 预算比物理下限还小，判据永远判不过。
+/// 这个错是 `timing` 的 golden（拿产品自己的状态机按 25 ms 拍出宽度）跑出来的，不是推导出来的。
+pub const HOVER_EXPAND_BUDGET_MS: u32 = isle_core::tokens::motion::ISLAND_HOVER_DELAY_MS as u32
+    + isle_core::tokens::motion::ISLAND_EXPAND_MS as u32
+    + HOVER_SAMPLE_SLACK_MS;
+
+/// 岛「离开 → 回静息宽」的时间预算：离开门槛 + 收起时长 + 余量。同理，原来的 400 ms 漏了
+/// 120 ms 的离开门槛（120 + 340 = 460 > 400）。
+pub const HOVER_COLLAPSE_BUDGET_MS: u32 = isle_core::tokens::motion::ISLAND_LEAVE_DELAY_MS as u32
+    + isle_core::tokens::motion::ISLAND_EXPAND_MS as u32
+    + HOVER_SAMPLE_SLACK_MS;
+
+/// 一条判定的说明文本。打印表与证据行共用同一份，别让两处各写一遍措辞。
+pub fn detail(v: &Verdict) -> String {
+    match v {
+        Verdict::Pass => "判据满足".to_string(),
+        Verdict::Fail { expected, actual } => format!("期望 {expected}；实得 {actual}"),
+        Verdict::Unverified { why } => format!("未核实：{why}"),
+    }
+}
 
 /// 「这次比上次多起了哪些进程」——**多条也要全报出来**。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -849,14 +869,36 @@ mod tests {
 
     #[test]
     fn 展开超预算是失败() {
+        // 预算 = 悬停门槛 200 + 展开 340 + 余量 60 = 600 ms
         let series = [(0u32, 192u32), (620, 480)];
         match expand_verdict(&series, 480, HOVER_EXPAND_BUDGET_MS) {
             Verdict::Fail { expected, actual } => {
-                assert!(expected.contains("500"));
+                assert!(
+                    expected.contains(&HOVER_EXPAND_BUDGET_MS.to_string()),
+                    "{expected}"
+                );
                 assert!(actual.contains("620"));
             }
             other => panic!("应为 Fail，实得 {other:?}"),
         }
+    }
+
+    #[test]
+    fn 预算把门槛算进去了() {
+        // 健康产品的物理下限：进入后 200 ms 起手 + 340 ms 行程
+        assert_eq!(
+            HOVER_EXPAND_BUDGET_MS,
+            HOVER_SAMPLE_SLACK_MS + 200 + 340,
+            "展开预算漏了悬停门槛就会比物理下限还紧"
+        );
+        assert_eq!(
+            HOVER_COLLAPSE_BUDGET_MS,
+            HOVER_SAMPLE_SLACK_MS + 120 + 340,
+            "收回预算漏了离开门槛同理"
+        );
+        // 物理下限：展开 200 + 340 = 540，收回 120 + 340 = 460（常量断言，编译期就成立）
+        const { assert!(HOVER_EXPAND_BUDGET_MS > 540) };
+        const { assert!(HOVER_COLLAPSE_BUDGET_MS > 460) };
     }
 
     #[test]

@@ -47,6 +47,63 @@
 - `read_cpu_times` / `read_memory` / `read_brightness` / `read_bluetooth` 没有一次真实读数被人工核对过。
 - 亮度缓存"是否真不掉帧"未测；≥6 h soak 未挂。
 
+## 未发版（0.0.6 之后）
+
+`Cargo.toml` 仍是 `0.0.6`，`ci.yml` 的 `VERSION` 与 `tools/package.ps1` 的默认值跟随；这一段没有 tag、没有 Release 资产，也**没有在真机上验收过**。列在这里是为了让"下一版要写什么"有据可查，不代表已发布。
+
+**IPC 数据面**（第四十～六十六批，均已合入 main）
+
+- `crates/isle-ipc`：信封（14 字节头 + payload + 尾 crc32，`MAGIC = "ISLD"`）、服务端/客户端会话、`link`/`inbox` 出站队列（4 MiB 背压）、14 条回环测试。
+- 管道 IO：`isle-core::pipe_io`（错误码归口）+ `isle-win32::pipe`（阻塞后端）→ `pipe_async`（重叠 IO，含"同步完成也点亮事件"的清理）→ `pipe_driver`（`Transport`）。
+- 总装：`ipc_host`（16 个动作）+ `ipc_driver::serve` + `WriteGate`（写侧背压）。
+
+**内核与设置台**（第五十二～五十七批）
+
+- `KernelResponder`：五类请求、五个稳定错误码、`Seats` / `Health` 答复体；`LiveResponder` 把"落实之后的表面开关"回灌进答复。
+- `KernelIpc`：内核第一次真 `CreateNamedPipeW`、起线程、可停。
+- 设置台侧：`api` 答复封套、`settings_client`（2 s 超时 + 重试一次）、`settings_link`（`FILE_FLAG_OVERLAPPED` 真连接）。设置台壳（`apps/settings`）**仍未接**这三个口。
+
+**配置**
+
+- `config::store`：先自检往返、内容没变不碰盘、先备份再原子替换、不 fsync。
+- **内核接上落盘**（第七十一批）：`ApplyConfig` 先写盘再记账，写不下去回码 `5` 且不推 `config_rev`；`KernelIpc` 用 `paths::config_path()`。落盘只保证"存住、下次启动生效"——内核自己不读 `config.toml`，`Kernel::reload` 只重读 `components.toml`，同一次运行内的热生效未接。
+- **写者互斥**（第七十二批）：`config::store` 一进门取进程内 `STORE_GATE`，把「读盘比对 → 备份 → 写 `<文件名>.tmp` → `rename`」整段串起来。托盘 `persist` 与内核 `ApplyConfig` 是同一进程里的两个写者、共用同一个 `.tmp` 名，不加闸时后一笔的 `rename` 会搬走前一笔写进去的字节（前一笔返回 `Written`、盘上是对方那份，后一笔报 `NotFound`）。跨进程不互斥，靠 `bins/isled/src/app.rs:266` 的单实例锁。新增并发单测（2×200 笔），删闸负控实测红。
+
+**外观调度**
+
+- **采样周期接线**（第七十三批）：`appearance.sample_period_s` 以前只是存在、被校验、被序列化，产品的调度周期是 `bins/isled/src/app.rs` 里写死的 `const TICK_MS = 10_000` —— 设置里改它对行为零影响。现在 `Config::tick_ms()`（`×1000` 四舍五入、夹 1 s–1 h、NaN/≤0 回 10 s）决定 `SetTimer` 周期，`on_reload` 对同一个 `TIMER_ID` 再 `SetTimer` 一次即替换，热重载顺带生效。`light_filter_tau_s` / `emit_delta` 仍无运行期读取者：产品的亮度是太阳高度角解析算的、没有噪声可滤，不硬接 IIR，登记进 §5 待裁定。
+
+**日志轮转**
+
+- **`advanced.log_retention_count` 接上**（第七十四批）：`log()` 一直往同一个 `isled.log` 里 append、从不轮转，而这个键从第六十批起只是存盘、校验、序列化——用户开几个月就是几百 MB 的单文件。新增 `isle-core::log_rotate`，按文档 07 那套**份数**口径在**启动时、本次第一条日志落盘之前**轮转（上次的日志 → `.1`，`.1` → `.2`，超出份数删掉；份数含当前这份，夹 1–20）。三个边界是有意的：空文件不占份数（崩溃留下的 0 字节文件不该把真日志挤掉）；份数调小时盘上多余的老文件一并清（只调大时守约等于没守约）；轮转失败只写警告、不挡启动。
+- **单份上限接上**（第七十五批）：文档同表那条「单日志大小上限 MB」是 `advanced.log_max_size_mb`（默认 10，范围 2–50，生效方式同为「重启内核」）。它是**单份**上限，所以在**下一条日志落盘之前**判：当前这份长度到顶，就先按份数轮转一次，让新的一行从空文件开始（`log_rotate::rotate_if_large` 与 `cap_bytes`，后者夹 2–50 MB）。判满只看文件长度、不做逐行长度预测；每写一行多一次 `metadata`，日志只记状态变化，开销可接受但真机没量过。`app.rs` 把份数与上限在启动时落进两个 `Atomic`，`log()` 在 `open` 之前判满先切、切分失败照常写（`log()` 里不能再调 `log()` 会递归）。
+- **两个上限键的分工**：`0` 一律由 `repair` 回默认（不是「关掉」），越界值留给消费侧夹——和 `log_retention_count` 同一套。
+- **同批审计出的事实**：`appearance.location_mode` 也没有运行期消费者——产品只读 `lat` / `lon`，`auto` 与 `manual` 行为一致，定位根本没实现（登记 `docs/进度.md` §5 待裁定）。
+
+**读数与落盘日志**
+
+- `readout`：顶栏三读数（内存 / 电量 / 音量）落盘（`ISLED_READOUT_LOG`）。
+- `media_log` / `transport_log`：媒体态与传输指令落盘（`ISLED_MEDIA_LOG` / `ISLED_TRANSPORT_LOG`），给 A–D ① ② 的判定当输入。
+
+**验收台 `verify-rig`**
+
+- 八项判定：`a` `b` `c` `d`（要真桌面）、`m` `t` `h`（只读日志，Linux 上可跑）、`all`。
+- `report` 报表层脱出 Windows 门控；`transport`（② 的真控制判据：只认状态词变化 / 曲目两行变化 / 进度退回 ≥ 5 pp）；`timing`（③ 的四段时序：展开 / 收回 / 划过 / 划出，划过与划出必须有 `enter|leave` 见证）。
+- 预算改成按 `tokens::motion` 派生（展开 600 ms、收回 520 ms）——旧值 500 / 400 没把 200 / 120 ms 门槛算进去，健康产品会被判 FAIL。
+
+**这一路修掉的真缺陷**（都有真机或单测依据）
+
+- 重叠 IO 同步完成时完成事件残留，导致下一轮读成"写在等"→ 断言炸（`Op::result` 清事件）。
+- 真 Windows 上 `DisconnectNamedPipe` 后客户端 `ReadFile` 给 `233`（`ERROR_PIPE_NOT_CONNECTED`），原码当真错上报 → 归口成 `Closed`。
+- `verify-rig` 项名解析只滤选项名不滤选项值，`--transport-log /tmp/x` 把路径当项名 → rc 9。
+- 两个时序预算漏算悬停/离开门槛。
+
+**验证到什么程度**
+
+- Linux：`cargo test --workspace` **820 passed / 0 failed**（34 target；第七十三批 805、第七十四批 813、第七十五批 820）；`cargo fmt --all -- --check` 绿；host clippy 绿。
+- Windows 目标：`cargo clippy` / `cargo check --all-targets` 绿（`x86_64-pc-windows-msvc`）；真机跑过的只有 CI 的 `windows-build`（最近一次 `run 50666460206` 双绿，落在 `ed31aac8`）。
+- 未验：A–D 四条真机判据一条没跑；日志轮转没在真机上跑过（启动那次按份数排、10 MB 时运行中真切、NTFS 上 `rename` 撞占用的退化路径、每行一次 `metadata` 的开销）（`isled.log.1` 是否真按份数排、NTFS 上 `rename` 撞占用时的降级路径）；`verify-rig` 整体没在 Windows 链接运行过；① 一次真数据没吃过；内核 IPC 线程没在真机起过。
+
 ## 版本纪律
 
 1. 合进 main 的功能批次，改动 `docs/进度.md` §4 台账；**只有**要发版时才动 `Cargo.toml` 的 `version`，并同步 `ci.yml` 的 `VERSION` 与 `tools/package.ps1` 的默认值（三处必须一致，否则 zip 名与 tag 名会错位）。

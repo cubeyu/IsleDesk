@@ -20,6 +20,7 @@ pub mod island;
 pub mod island_content;
 pub mod island_hover;
 pub mod layout;
+pub mod log_rotate;
 pub mod media;
 pub mod media_log;
 pub mod paint;

@@ -1,8 +1,12 @@
 //! `verify-rig` —— 把 A–D 四条实机验收做成一条命令出结论。
 //!
-//! ⚠️ **红线：这个二进制会接管桌面四表面**（抓窗口帧、往窗口里投 `WM_MOUSEMOVE`、读系统读数）。
-//! 没有用户明确批准的**隔离桌面**，一次都不许跑 —— 所以默认不带 `--i-approve-desktop-takeover`
-//! 时它只打印用法并退出（rc 3），一个系统调用都不发。
+//! ⚠️ **红线：需要桌面取证的项会接管桌面四表面**（抓窗口帧、往窗口里投 `WM_MOUSEMOVE`、读系统读数）。
+//! 没有用户明确批准的**隔离桌面**，一次都不许跑 —— 所以那些项默认不带
+//! `--i-approve-desktop-takeover` 时只打印用法并退出（rc 3），一个系统调用都不发。
+//!
+//! 例外是 `check t`（A–D ②）：它只读两分产品自己落的盘（`ISLED_TRANSPORT_LOG` /
+//! `ISLED_MEDIA_LOG`），不碰桌面，因此**不要批准开关、任何平台都能跑** —— 判定逻辑得先在
+//! 能跑的地方真跑过，再谈真机。
 //!
 //! `AUTOSTART_WRITE_ALLOWED` / `OVERLAY_ALLOWED` 两个红线常量本 crate 既不读也不写。
 
@@ -22,18 +26,22 @@ fn usage() {
          \n\
          用法：\n\
            verify-rig --list                 只列四条验收的判据，不碰系统\n\
-           verify-rig check <a|b|c|d|m|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
-                                     [--readout 路径] [--media-log 路径]\n\
+           verify-rig check <a|b|c|d|m|t|h|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
+                                     [--readout 路径] [--media-log 路径] [--transport-log 路径]\n\
+                                     [--timing 路径]\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
            --mem-external PCT   D 项对账用：任务管理器同一时刻的内存百分比\n\
            --readout 路径       D 项对账用：顶栏读数行文件（缺省取环境变量 ISLED_READOUT_LOG）\n\
-           --media-log 路径     M 项对账用：媒体读数行文件（缺省取环境变量 ISLED_MEDIA_LOG）\n\
+           --media-log 路径     M 项与 T 项对账用：媒体读数行文件（缺省取环境变量 ISLED_MEDIA_LOG）\n\
+           --transport-log 路径 T 项对账用：传输指令行文件（缺省取环境变量 ISLED_TRANSPORT_LOG）\n\
+           --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL / 9 用法错\n\
          \n\
-         未验：本二进制一次都没在 Windows 上跑过（无 link.exe、无隔离桌面），见 docs/进度.md 第二十五批。"
+         未验：a / b / c / d / m 一次都没在 Windows 上跑过（无隔离桌面），见 docs/进度.md 第二十五批；
+         t / h 已在本机能跑的地方真跑过（构造的日志分别出 PASS / FAIL / 未核实），但没吃过真机数据。"
     );
 }
 
@@ -47,6 +55,17 @@ fn list() {
          屏上那一侧读 --media-log（缺省 ISLED_MEDIA_LOG）里的最后一条完整行"
     );
     println!("C 时序   ：WM_MOUSEMOVE 直投后按 25 ms 采宽，<= 500 ms 到 480 px 算过；收回需真 WM_MOUSELEAVE，未核实");
+    println!(
+        "T 传输   ：岛上三枚按钮按下去播放器动没动 —— 取 --transport-log 里最后一次 accepted 的指令（t），\
+         与 --media-log 里点前最后一行比：点后 2 s 内状态词 / 曲目变了、或进度退回才算控制住；\
+         进度往前走不算（那只是时间在过）。两份缺省取 ISLED_TRANSPORT_LOG / ISLED_MEDIA_LOG"
+    );
+    println!(
+        "H 时序   ：③ 的四条 —— 展开到位 / 收回到位 / 快速划过不展开 / 短暂划出不收起。\
+         输入是 --timing 给的采样文件：`seg=expand|collapse|sweep|blip` 分段，段内 `t=… w=…` 是\
+         25 ms 一拍宽度，`t=… e=enter|leave` 是岛自己看见指针进出的见证（没有见证的「宽度没变」\
+         判未核实 — 指针可能压根没进去）。不碰桌面，任何平台能跑"
+    );
     println!(
         "D 读数   ：① 内存 —— isle_core::sysctl::mem_percent 与本机 --mem-external 值比，|差| <= 3.0 pp；\
          ② 顶栏三读数 —— 电量 / 音量 / Wi-Fi 对 GetSystemPowerStatus / Core Audio / GetAdaptersAddresses，\
@@ -65,23 +84,17 @@ fn main() {
         return;
     }
     if args.first().map(String::as_str) != Some("check") {
-        eprintln!("只认 `--list` 与 `check <a|b|c|d|m|all>`，其余一律拒绝执行。");
+        eprintln!("只认 `--list` 与 `check <a|b|c|d|m|t|h|all>`，其余一律拒绝执行。");
         usage();
         std::process::exit(9);
     }
-    if !args.iter().any(|a| a == APPROVE) {
-        eprintln!(
-            "拒绝执行：缺 `{APPROVE}`。\n\
-             这个程序会在当前桌面上抓帧、投消息；没有你当面的批准，一次都不跑。\n\
-             确认在隔离桌面上之后再带上这个开关。"
-        );
-        std::process::exit(3);
-    }
-
+    // 项名只取 `check` 之后、第一个 `--选项` 之前的那几个词。原先写的是 `filter` 把
+    // `--` 开头的都滤掉，于是 `--transport-log /tmp/x` 的值 `/tmp/x` 也被当成项名
+    // （`不认识的项`，rc 9）—— 只要带任何带值选项就一次都跑不起来。
     let which: Vec<String> = args
         .iter()
         .skip(1)
-        .filter(|a| !a.starts_with("--"))
+        .take_while(|a| !a.starts_with("--"))
         .flat_map(|a| a.split(',').map(|s| s.to_ascii_lowercase().to_string()))
         .collect();
     let evidence_dir = arg_value(&args, "--evidence-dir")
@@ -94,6 +107,32 @@ fn main() {
     let media_log = arg_value(&args, "--media-log")
         .map(PathBuf::from)
         .or_else(isle_core::media_log::log_path);
+    let transport_log = arg_value(&args, "--transport-log")
+        .map(PathBuf::from)
+        .or_else(isle_core::transport_log::log_path);
+    let timing_log = arg_value(&args, "--timing").map(PathBuf::from);
+
+    // 只有真要桌面的项才拦批准开关：`t` 读两个文件就出结论，把它也拦下来等于让一条
+    // 能跑的验收永远没有执行机会。
+    let mut needs_desktop = false;
+    for w in &which {
+        match verify_rig::report::needs_desktop(w) {
+            Some(true) => needs_desktop = true,
+            Some(false) => {}
+            None => {
+                eprintln!("不认识的项 `{w}`（只认 a / b / c / d / m / t / h / all）");
+                std::process::exit(9);
+            }
+        }
+    }
+    if needs_desktop && !args.iter().any(|a| a == APPROVE) {
+        eprintln!(
+            "拒绝执行：缺 `{APPROVE}`。\n\
+             这一项会在当前桌面上抓帧、投消息、读系统读数；没有你当面的批准，一次都不跑。\n\
+             确认在隔离桌面上之后再带上这个开关。（只读日志的 `check t` / `check h` 不需要它。）"
+        );
+        std::process::exit(3);
+    }
 
     #[cfg(windows)]
     {
@@ -103,17 +142,36 @@ fn main() {
             mem_external,
             readout_log,
             media_log,
+            transport_log,
+            timing: timing_log,
         });
         std::process::exit(code);
     }
     #[cfg(not(windows))]
     {
-        let _ = (which, evidence_dir, mem_external, readout_log, media_log);
-        eprintln!(
-            "这条命令只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。\n\
-             判定逻辑本身是纯函数，已在 Linux 上单测：`cargo test -p verify-rig`。"
-        );
-        std::process::exit(2);
+        let _ = (mem_external, readout_log);
+        if needs_desktop {
+            eprintln!(
+                "这一项只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。\n\
+                 只读日志的 `check t` / `check h` 在任何平台都能跑：
+                 `verify-rig check t --transport-log <路径> --media-log <路径>`、
+                 `verify-rig check h --timing <路径>`。"
+            );
+            std::process::exit(2);
+        }
+        match verify_rig::report::run_log_checks(
+            &which,
+            transport_log.as_deref(),
+            media_log.as_deref(),
+            timing_log.as_deref(),
+            &evidence_dir,
+        ) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(9);
+            }
+        }
     }
 }
 

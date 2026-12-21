@@ -6,10 +6,11 @@
 //!
 //! ## 四条定死
 //!
-//! 1. **错误码是稳定契约**，窄到四个。日志、文案、设置台的分支都按它走，所以这里
+//! 1. **错误码是稳定契约**，窄到五个。日志、文案、设置台的分支都按它走，所以这里
 //!    只能加，不能改数值，更不能把一个码复用给第二种意思：
 //!    `1` 热键串不合法（含系统保留键）、`2` 键已被别的动作占着、
-//!    `3` 配置 blob 不是合法 TOML、`4` 请求体解不出（kind 未登记 / 截断 / 尾部多余）。
+//!    `3` 配置 blob 不是合法 TOML、`4` 请求体解不出（kind 未登记 / 截断 / 尾部多余）、
+//!    `5` 配置存不进盘（没有写权限、目录被占、磁盘满）。
 //! 2. **释放热键幂等**。`KeybindRelease` 一个没申请的动作也回成功：设置台等 2 s 超时
 //!    后会重发，把「重发」判成错会让它分不清「内核没收到」和「内核收到了但你记错账」。
 //!    真正需要看见的是「占着这个键的是别人」，那条由申请侧用码 `2` 报。
@@ -26,12 +27,18 @@
 //!   推一条只能制造假信号。
 //! - **不管鉴权**。谁能连上谁就能改配置，SID / 完整性级别校验（§5.6.5）在管道侧，
 //!   两套后端都还是 `TODO(待验证)`。
-//! - **配置只留在内存**。`ApplyConfig` 收下的 `Config` 不落盘：落盘要跟 `paths` 与
-//!   备份策略一起定，且失败要能回报给设置台，这一批不动文件。
+//! - **配置落盘只在给了路径时**。`with_store(path)` 之后 `ApplyConfig` 会先 `store`
+//!   再记账（写不下去回码 `5`、旧配置原样留着）；不给路径（单测、纯逻辑调用）仍旧
+//!   只留内存。落盘走 [`crate::config::store`] 的四条契约（先自检、没变不碰盘、先备份、
+//!   原子替换），这一层不重复实现，也不 fsync。
+//! - **热键账本不落盘**。`KeybindClaim` 记的是"现在这一进程占着哪个键"，和配置文件里的
+//!   `[hotkeys]` 段是两件事：前者是运行期账，后者由设置台写成配置再经 `ApplyConfig` 进来。
+//!   把账本也写进配置会让"申请失败"变成"改文件"，这一批不动。
 //! - 真管道上的往返没跑过（第五十二批的 `PipeTransport` 还没上 CI）；这里全是内存里
 //!   的字节，Linux 上可测。
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use isle_ipc::payload::{Error as PayloadError, Request, Response};
 use isle_ipc::Envelope;
@@ -50,6 +57,8 @@ pub const ERR_CHORD_TAKEN: u16 = 2;
 pub const ERR_BAD_CONFIG: u16 = 3;
 /// 请求体解不出：kind 未登记、字段截断、尾部多余字节。
 pub const ERR_UNKNOWN_REQUEST: u16 = 4;
+/// 配置存不进盘：没写权限、目录被独占、磁盘满。配置本身是合法的，只是没留住。
+pub const ERR_CONFIG_STORE: u16 = 5;
 
 /// `Seats` 答复体的布局版本。
 pub const SEATS_LAYOUT: u8 = 1;
@@ -65,6 +74,8 @@ const HEALTH_FIELDS: usize = 8;
 #[derive(Debug, Default)]
 pub struct KernelResponder {
     components: Components,
+    /// 落盘目标；`None` 时 `ApplyConfig` 只改内存（单测与纯逻辑调用走这条）。
+    store_path: Option<PathBuf>,
     config: Option<Config>,
     config_rev: u32,
     issues: usize,
@@ -88,6 +99,20 @@ impl KernelResponder {
             components,
             ..Self::default()
         }
+    }
+
+    /// 让 `ApplyConfig` 落盘到这个路径。不给就是只改内存。
+    ///
+    /// 落盘失败**不算收下**：回码 `5`、`config_rev` 不加、手上那份旧配置原样留着。
+    /// 反过来（内存收下、盘上没写）会让设置台以为存住了，重启即丢。
+    pub fn with_store(mut self, path: impl Into<PathBuf>) -> Self {
+        self.store_path = Some(path.into());
+        self
+    }
+
+    /// 落盘目标。日志与测试要看它现在往哪儿写。
+    pub fn store_path(&self) -> Option<&PathBuf> {
+        self.store_path.as_ref()
     }
 
     /// 最近一次 `ApplyConfig` 收下的配置；一次都没成功过时是 `None`。
@@ -210,6 +235,12 @@ impl KernelResponder {
         };
         match Config::parse(text) {
             Ok((config, issues)) => {
+                if let Some(path) = &self.store_path {
+                    // 先落盘再记账：写不下去就是没存住，不能回一个成功让设置台以为存了。
+                    if let Err(e) = crate::config::store(path, &config) {
+                        return err(ERR_CONFIG_STORE, format!("配置存不下去：{e}"));
+                    }
+                }
                 self.config = Some(config);
                 self.config_rev = self.config_rev.wrapping_add(1);
                 self.issues = issues.len();
@@ -377,6 +408,105 @@ mod tests {
             &Request::ApplyConfig(vec![0xff, 0xfe]).encode(),
         ));
         assert_eq!(code, ERR_BAD_CONFIG);
+    }
+
+    /// 每例一个独立目录：同名测试并行跑也不会互相踩（pid + tag）。
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("isle-respond-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+
+        fn config(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 改一处非默认值，保证"存进去的"和"默认值"能区分开。
+    fn non_default() -> Config {
+        let mut cfg = Config::default();
+        cfg.theme.apply_system = false; // 默认是 true，改它才和默认值区分得开
+        cfg
+    }
+
+    #[test]
+    fn 落盘的配置下次启动读得回来() {
+        let d = Dir::new("store");
+        let path = d.config();
+        let mut r = KernelResponder::new().with_store(&path);
+        let cfg = non_default();
+        let toml = cfg.to_toml().unwrap();
+        let body = ok_body(ask(
+            &mut r,
+            20,
+            &Request::ApplyConfig(toml.into_bytes()).encode(),
+        ));
+        assert!(body.is_empty(), "ApplyConfig 成功不带 body");
+        assert_eq!(r.config_rev(), 1);
+
+        // 关键一步：不是问应答者记没记住，是真从盘上读回来。
+        let back = crate::config::load(&path);
+        assert_eq!(back.config, cfg, "盘上的值与收下的那份必须一致");
+    }
+
+    #[test]
+    fn 存不进盘回码5且旧配置不动() {
+        let d = Dir::new("nostore");
+        // 目标指向一个目录：`read_to_string` 直接失败，写也写不进去。
+        let mut r = KernelResponder::new().with_store(&d.0);
+        let (code, message) = err_code(ask(
+            &mut r,
+            21,
+            &Request::ApplyConfig(Config::default().to_toml().unwrap().into_bytes()).encode(),
+        ));
+        assert_eq!(code, ERR_CONFIG_STORE);
+        assert!(message.contains("存不下去"), "文案要带原因：{message}");
+        assert_eq!(r.config_rev(), 0, "没存住就不该推版本");
+        assert!(r.config().is_none(), "不该把一份没落盘的配置说成收下了");
+    }
+
+    #[test]
+    fn 同一份配置再存一次不碰盘() {
+        let d = Dir::new("again");
+        let path = d.config();
+        let mut r = KernelResponder::new().with_store(&path);
+        let toml = Config::default().to_toml().unwrap();
+        for seq in [22, 23] {
+            ok_body(ask(
+                &mut r,
+                seq,
+                &Request::ApplyConfig(toml.clone().into_bytes()).encode(),
+            ));
+        }
+        assert_eq!(r.config_rev(), 2, "两次都算收下");
+        // 第二次 `store` 走 `Unchanged`：不产生 `.bak-*`，目录里只有那一份配置。
+        let names: Vec<String> = std::fs::read_dir(&d.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["config.toml".to_string()], "多出来的是备份");
+    }
+
+    #[test]
+    fn 不给落盘路径时仍是只改内存() {
+        let mut r = KernelResponder::new();
+        ok_body(ask(
+            &mut r,
+            24,
+            &Request::ApplyConfig(Config::default().to_toml().unwrap().into_bytes()).encode(),
+        ));
+        assert!(r.store_path().is_none());
+        assert_eq!(r.config_rev(), 1);
     }
 
     #[test]

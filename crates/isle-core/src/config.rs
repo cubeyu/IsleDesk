@@ -5,6 +5,7 @@
 //! 与文档 schema 的命名保持一致，后续里程碑只做增量。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -506,6 +507,9 @@ pub struct AdvancedConfig {
     pub autostart: bool,
     #[serde(default = "default_log_retention")]
     pub log_retention_count: u32,
+    /// 单份日志的大小上限（MB，夹到 2–50 由 `log_rotate::cap_bytes` 负责）
+    #[serde(default = "default_log_max_size")]
+    pub log_max_size_mb: u32,
 }
 
 impl Default for AdvancedConfig {
@@ -513,12 +517,17 @@ impl Default for AdvancedConfig {
         Self {
             autostart: true,
             log_retention_count: default_log_retention(),
+            log_max_size_mb: default_log_max_size(),
         }
     }
 }
 
 fn default_log_retention() -> u32 {
     5
+}
+
+fn default_log_max_size() -> u32 {
+    10
 }
 
 impl Default for Config {
@@ -592,6 +601,26 @@ impl Config {
         Ok(format!("{HEADER}\n{body}"))
     }
 
+    /// 调度定时器的周期（毫秒）：`appearance.sample_period_s` 就是"多久重新判一次"。
+    ///
+    /// 夹到 1 s–1 h 的理由：周期为 0 会把消息泵打成忙等（`SetTimer` 对 0 也当 0 ms）；
+    /// 大于 1 h 等于关掉跟随，用户不如直接 `schedule.paused = true`，那种意图不该靠
+    /// 一个越界周期表达。非有限值（NaN/∞）回默认 10 s。
+    ///
+    /// 另外两个外观键 `light_filter_tau_s` / `emit_delta` 目前**没有消费者**：
+    /// 产品的亮度是太阳高度角解析算出来的（`preview::luminance_at`），不是屏幕采样，
+    /// 没有噪声可滤，所以 `LowPass` 只在单测里跑过。这条已登记进 §5，别照键名猜行为。
+    pub fn tick_ms(&self) -> u32 {
+        const MIN_MS: f64 = 1_000.0;
+        const MAX_MS: f64 = 3_600_000.0;
+        const DEFAULT_S: f64 = 10.0;
+        let s = self.appearance.sample_period_s;
+        if !s.is_finite() || s <= 0.0 {
+            return (DEFAULT_S * 1000.0) as u32;
+        }
+        (s * 1000.0).round().clamp(MIN_MS, MAX_MS) as u32
+    }
+
     /// 校验并保证结果可用（非法值就地回填默认值），返回问题列表。
     pub fn validate(&self) -> Vec<ConfigIssue> {
         let mut out = Vec::new();
@@ -646,6 +675,9 @@ impl Config {
         }
         if self.advanced.log_retention_count == 0 {
             self.advanced.log_retention_count = d.advanced.log_retention_count;
+        }
+        if self.advanced.log_max_size_mb == 0 {
+            self.advanced.log_max_size_mb = d.advanced.log_max_size_mb;
         }
         let dock = self.dock.repaired();
         if dock != self.dock {
@@ -905,6 +937,9 @@ pub enum StoreOutcome {
     },
 }
 
+/// 同一进程内所有 [`store`] 的串行闸。只保序，不保护数据。
+static STORE_GATE: Mutex<()> = Mutex::new(());
+
 /// 把配置写到 `path`。
 ///
 /// 四条契约，每条对着一个已知会出事的场景：
@@ -922,10 +957,20 @@ pub enum StoreOutcome {
 ///    `rename` 在 Windows 上走 `MOVEFILE_REPLACE_EXISTING`，能覆盖已存在文件；目标
 ///    被别的进程独占打开时会失败 —— 如实报错，不假装写成功。
 ///
+/// 5. **同一进程内的两笔写串行**：托盘线程（[`crate::paths`] 那份 `KernelState`）与内核
+///    IPC 线程（`ApplyConfig`）写的是同一个文件，且临时名都是 `<文件名>.tmp`。两笔同时
+///    进来时，后一笔的 `rename` 可能把前一笔刚写完的 `.tmp` 搬走，于是前一笔返回
+///    `Written` 而后一笔报 `NotFound`，盘上到底是谁的那份说不清。这里用进程内互斥把
+///    「读盘比对 → 备份 → 写 tmp → rename」整段串起来；**跨进程不互斥**（第二个 isled
+///    实例仍是谁后写谁赢），那要靠单实例约束，不在这一层。
+///
 /// 没做的一件事：**不 fsync**。掉电窗口还在（`rename` 之后内容可能还没进盘）。这一层
 /// 要么做全套（含父目录 fsync，Windows 上没有等价物），要么不做；半个 `sync_all` 只会
 /// 让人以为保住了。
 pub fn store(path: &Path, cfg: &Config) -> Result<StoreOutcome, ConfigError> {
+    // 毒化了也照用：这个锁只保序，不保护数据，前一笔 panic 不该让后面所有写都失败。
+    let _gate = STORE_GATE.lock().unwrap_or_else(|e| e.into_inner());
+
     // 结构版本高于本程序：写下去等于把用户的配置文件锁成「下次启动读不了」。
     if cfg.schema_version > SCHEMA_VERSION {
         return Err(ConfigError::Migration(MigrationError::UnsupportedVersion {
@@ -1125,6 +1170,10 @@ fn migrate_v0_to_v1(mut value: toml::Value) -> Result<toml::Value, MigrationErro
 }
 
 /// 写入 `config_dir` 下的迁移备份（`config.toml.bak-<timestamp>`），返回备份路径。
+///
+/// 时间戳只到秒：同一秒里连改两次，第二次的备份会盖掉第一次的（只剩「这一秒的上一版」）。
+/// 这是有意的取舍 —— 备份目录不能随每次改设置无限长出来；真要更细的粒度得换命名规则，
+/// 会连带改掉文档里认的 `bak-<14 位时间戳>` 形状，不在这一层动。
 pub fn backup_config(path: &Path) -> std::io::Result<PathBuf> {
     let stamp = timestamp_compact();
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -1160,6 +1209,54 @@ const HEADER: &str = "\
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 采样周期就是定时器周期() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.tick_ms(), 10_000, "默认 10 s");
+
+        cfg.appearance.sample_period_s = 2.5;
+        assert_eq!(cfg.tick_ms(), 2_500);
+
+        // 下限：周期 0 会让消息泵忙等，夹到 1 s
+        cfg.appearance.sample_period_s = 0.001;
+        assert_eq!(cfg.tick_ms(), 1_000);
+
+        // 上限：超过 1 h 按 1 h 算（关掉跟随应该用 schedule.paused）
+        cfg.appearance.sample_period_s = 3600.0;
+        assert_eq!(cfg.tick_ms(), 3_600_000);
+
+        cfg.appearance.sample_period_s = f64::NAN;
+        assert_eq!(cfg.tick_ms(), 10_000, "非有限值回默认");
+    }
+
+    #[test]
+    fn 日志大小上限默认十兆且零回默认() {
+        assert_eq!(Config::default().advanced.log_max_size_mb, 10);
+
+        // 老配置里没有这个键：serde 默认补 10，不该变成 0（0 会被当成「不切」）
+        let mut cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.advanced.log_max_size_mb, 10);
+
+        // 0 是坏值（没有任何档位是 0 MB），repair 回默认
+        cfg.advanced.log_max_size_mb = 0;
+        cfg.repair();
+        assert_eq!(cfg.advanced.log_max_size_mb, 10);
+
+        // 越界值留到消费者夹（和 log_retention_count 一样，repair 不管越界）
+        cfg.advanced.log_max_size_mb = 51;
+        cfg.repair();
+        assert_eq!(cfg.advanced.log_max_size_mb, 51);
+        assert_eq!(
+            isle_core_log_cap(51),
+            50 * 1024 * 1024,
+            "消费者把 51 夹到 50 MB"
+        );
+    }
+
+    fn isle_core_log_cap(mb: u32) -> u64 {
+        crate::log_rotate::cap_bytes(mb)
+    }
 
     #[test]
     fn defaults_roundtrip() {
@@ -1588,6 +1685,60 @@ lon = 114.0
         let nested = d.0.join("a").join("b").join("config.toml");
         store(&nested, &tweaked()).unwrap();
         assert!(nested.is_file());
+    }
+
+    #[test]
+    fn 两个写者并发写同一个文件时不互相踩() {
+        // 同进程里真有两个写者：托盘线程和内核 IPC 线程。它们共用 `<文件名>.tmp`，
+        // 没有串行闸时后一笔的 rename 会搬走前一笔写的东西（前一笔报 Written，
+        // 后一笔报 NotFound），盘上是谁的那份说不清。
+        let d = TmpDir::new("twowriters");
+        let hard = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for who in 0..2u32 {
+            let path = d.config();
+            let hard = hard.clone();
+            let mut cfg = Config::default();
+            cfg.appearance.lat = 10.0 + f64::from(who);
+            handles.push(std::thread::spawn(move || {
+                hard.wait();
+                let mut errs: Vec<String> = Vec::new();
+                let mut written = 0usize;
+                for _ in 0..200 {
+                    // 两个写者交替改一点东西，保证每笔都不是 Unchanged
+                    cfg.appearance.lon += 0.001;
+                    match store(&path, &cfg) {
+                        Ok(StoreOutcome::Written { .. }) => written += 1,
+                        Ok(StoreOutcome::Unchanged) => {}
+                        Err(e) => errs.push(e.to_string()),
+                    }
+                }
+                (errs, written)
+            }));
+        }
+        let mut all_errs = Vec::new();
+        for h in handles {
+            let (errs, written) = h.join().expect("线程不许 panic");
+            assert!(written > 0, "200 笔里一笔都没写进去，测试没测到东西");
+            all_errs.extend(errs);
+        }
+        assert!(
+            all_errs.is_empty(),
+            "并发写报了 {} 笔错：{:?}",
+            all_errs.len(),
+            &all_errs[..all_errs.len().min(3)]
+        );
+
+        let loaded = load(&d.config());
+        assert_eq!(
+            loaded.fatal, None,
+            "并发写完之后盘上必须还是一份能解析的配置"
+        );
+        assert!(
+            d.others().iter().all(|n| n.contains(".bak-")),
+            "不许留 .tmp 或半截文件，实得 {:?}",
+            d.others()
+        );
     }
 
     #[test]

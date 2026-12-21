@@ -5,9 +5,14 @@
 //! `AUTOSTART_WRITE_ALLOWED` / `OVERLAY_ALLOWED` 在本 crate 里既不读也不写，原样不动。
 //!
 //! 分层：
-//! - [`judge`]：纯函数判定 + 阈值常量。**Linux 上可单测**，也是本 crate 唯一能自证的部分。
+//! - [`judge`]：纯函数判定 + 阈值常量。**Linux 上可单测**。
 //! - [`media`]：A–D ① 的对账（两行曲目 / 状态词 / 进度比）。同样是纯函数，期望值取自
 //!   `isle_core::media` 里产品画字用的那一份 `track_view`，不另写一套降级规则。
+//! - [`transport`]：A–D ② 的对账（点了一次之后播放器动没动）。纯函数，两份证据都是落盘日志。
+//! - [`timing`]：A–D ③ 的对账（展开 / 收回 / 快速划过 / 短暂划出四条时序）。纯函数，吃一份
+//!   采样文本；`examples/timing_fixture.rs` 用产品自己的 `island_hover` 按 25 ms 拍出 golden。
+//! - [`report`]：判定怎么打表 / 落证据 / 合成退出码。**跨平台** —— `check t` 只读两个文件、
+//!   `check h` 只读一份采样，所以它们在 Linux 上也能真跑，不必等隔离桌面。
 //! - `evidence`（`#[cfg(windows)]`）：只取证、不判定 —— 抓帧、枚举窗口、发消息、读系统数。
 //!
 //! `isle-core` 是本 crate 的**跨平台**依赖（第二十一批起）：读数行的解与三枚文本的类型都在
@@ -15,9 +20,18 @@
 
 pub mod judge;
 pub mod media;
+pub mod report;
+pub mod timing;
+pub mod transport;
 
 #[cfg(windows)]
 pub mod evidence;
+
+pub use timing::{
+    blip_verdict, collapse_track_verdict, expand_track_verdict, timing_verdict, tracks, Seen, Seg,
+    Track, ISLAND_EXPAND_W, ISLAND_REST_W,
+};
+pub use transport::{last_accepted, reaction_of, reaction_verdict, RATIO_REWIND_PP, REACTION_MS};
 
 pub use media::{
     media_log_verdict, media_verdict, parse_state, ratio_pct_verdict, side_of_line, state_word,

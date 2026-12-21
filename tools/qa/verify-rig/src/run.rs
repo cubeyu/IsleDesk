@@ -1,4 +1,7 @@
-//! 四条验收的编排：**取证调 `evidence`，判定调 `judge`**，这里不做任何判定。
+//! 四条验收的编排：**取证调 `evidence`，判定调 `judge`，打表调 `report`**，这里不做任何判定。
+//!
+//! 本文件整体 `#[cfg(windows)]`：留下的是**真要桌面**的那几项。只读落盘日志的 `T 传输` 已经
+//! 搬进跨平台的 [`verify_rig::report`]，Linux 上也能真跑（`check t`）。
 //!
 //! A–D 与 `docs/进度.md` §1 快照里那四条判据对应：
 //! - A 启窗：四表面窗口都在、`isled.exe` 进程在（**不自己起进程**，起进程仍归人工）；
@@ -10,11 +13,11 @@
 //! - M 媒体对账（A–D ① 的另一半）：岛屏上两行 / 状态 / 进度比，与 `isle_win32::media::snapshot()`
 //!   同一时刻的 GSMTC 读数比。屏上那一侧读 `ISLED_MEDIA_LOG` 的最后一条完整行，同样不靠 OCR。
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use verify_rig::evidence;
-use verify_rig::judge::{self, Verdict};
+use verify_rig::judge;
+use verify_rig::report::{self, detail, Report, Verdict};
 
 /// 四表面的窗口类名（GPU 上真出现的名字，见各 crate 的 `RegisterClassW`）。
 pub const SURFACES: [&str; 4] = [
@@ -24,9 +27,8 @@ pub const SURFACES: [&str; 4] = [
     "IsleDeskStageSurface",
 ];
 
-/// 岛收起 / 展开的物理宽度（144 dpi 下 128 / 320 DIP）。
-pub const ISLAND_REST_W: u32 = 192;
-pub const ISLAND_EXPAND_W: u32 = 480;
+/// 岛收起 / 展开的物理宽度（144 dpi 下 128 / 320 DIP）——与判定侧同源，不在这里写第二份。
+pub use verify_rig::timing::ISLAND_REST_W;
 
 pub struct Args {
     pub which: Vec<String>,
@@ -36,12 +38,10 @@ pub struct Args {
     pub readout_log: Option<PathBuf>,
     /// 媒体读数行文件（`--media-log`，缺省取 `ISLED_MEDIA_LOG`）。
     pub media_log: Option<PathBuf>,
-}
-
-struct Report {
-    name: String,
-    verdict: Verdict,
-    evidence: Vec<String>,
+    /// 传输指令行文件（`--transport-log`，缺省取 `ISLED_TRANSPORT_LOG`）。
+    pub transport_log: Option<PathBuf>,
+    /// ③ 时序采样文件（`--timing`）。
+    pub timing: Option<PathBuf>,
 }
 
 pub fn go(args: Args) -> i32 {
@@ -58,96 +58,26 @@ pub fn go(args: Args) -> i32 {
             "c" => reports.push(check_c(&args)),
             "d" => reports.push(check_d(&args)),
             "m" => reports.push(check_media(&args)),
+            "t" => reports.push(check_transport(&args)),
+            "h" => reports.push(report::check_timing(args.timing.as_deref())),
             "all" => {
                 reports.push(check_a(&args));
                 reports.push(check_b(&args));
                 reports.push(check_c(&args));
                 reports.push(check_d(&args));
                 reports.push(check_media(&args));
+                reports.push(check_transport(&args));
+                reports.push(report::check_timing(args.timing.as_deref()));
             }
             other => {
-                eprintln!("不认识的项 `{other}`（只认 a / b / c / d / m / all）");
+                eprintln!("不认识的项 `{other}`（只认 a / b / c / d / m / t / h / all）");
                 return 9;
             }
         }
     }
-    print_table(&reports);
-    write_log(&args.evidence_dir, &reports);
-    summary_code(&reports)
-}
-
-fn print_table(reports: &[Report]) {
-    println!("{:<6}{:<8}说明", "项", "结论");
-    for r in reports {
-        println!(
-            "{:<6}{:<8}{}",
-            r.name,
-            r.verdict.label(),
-            detail(&r.verdict)
-        );
-        for line in &r.evidence {
-            println!("        · {line}");
-        }
-    }
-}
-
-/// 一条判定的说明文本。打印表与证据行共用一份，别让两处各写一遍措辞。
-fn detail(v: &Verdict) -> String {
-    match v {
-        Verdict::Pass => "判据满足".to_string(),
-        Verdict::Fail { expected, actual } => format!("期望 {expected}；实得 {actual}"),
-        Verdict::Unverified { why } => format!("未核实：{why}"),
-    }
-}
-
-fn write_log(dir: &Path, reports: &[Report]) {
-    let path = dir.join("verify-rig.log");
-    let mut out = String::new();
-    out.push_str(&format!("# verify-rig 运行于 {}\n", now_stamp()));
-    for r in reports {
-        out.push_str(&format!("{} {} ", r.name, r.verdict.label()));
-        match &r.verdict {
-            Verdict::Pass => out.push_str("ok"),
-            Verdict::Fail { expected, actual } => {
-                out.push_str(&format!("expected={expected} actual={actual}"))
-            }
-            Verdict::Unverified { why } => out.push_str(&format!("why={why}")),
-        }
-        out.push('\n');
-        for line in &r.evidence {
-            out.push_str(&format!("    {line}\n"));
-        }
-    }
-    if let Ok(mut f) = std::fs::File::create(&path) {
-        let _ = f.write_all(out.as_bytes());
-        println!("\n证据写到 {}", path.display());
-    } else {
-        eprintln!("\n证据日志写不进去：{}", path.display());
-    }
-}
-
-fn now_stamp() -> String {
-    // 不引 time crate：这条只给日志抬头用，秒级 epoch 够。
-    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => format!("epoch+{}s", d.as_secs()),
-        Err(_) => "epoch 未知".to_string(),
-    }
-}
-
-fn summary_code(reports: &[Report]) -> i32 {
-    if reports
-        .iter()
-        .any(|r| matches!(r.verdict, Verdict::Fail { .. }))
-    {
-        return 4;
-    }
-    if reports
-        .iter()
-        .any(|r| matches!(r.verdict, Verdict::Unverified { .. }))
-    {
-        return 3;
-    }
-    0
+    report::print_table(&reports);
+    report::write_log(&args.evidence_dir, &reports);
+    report::summary_code(&reports)
 }
 
 fn check_a(args: &Args) -> Report {
@@ -240,7 +170,13 @@ fn check_c(_args: &Args) -> Report {
         series.len(),
         series
     ));
-    let expand = judge::expand_verdict(&series, ISLAND_EXPAND_W, judge::HOVER_EXPAND_BUDGET_MS);
+    // 预算取判定侧那份（悬停门槛 + 展开时长 + 余量）：这里原来自带 500 ms，漏了悬停门槛，
+    // 健康产品从「指针进入」起算要 540 ms 才到满宽，永远判不过 —— 见 §3 第七十批。
+    let expand = verify_rig::timing::expand_track_verdict(&verify_rig::timing::Track {
+        kind: Some(verify_rig::timing::Seg::Expand),
+        samples: series.clone(),
+        seen: Vec::new(),
+    });
     // 收回这一段产不出证据：`WM_MOUSELEAVE` 由系统按真实光标位置合成，`SendMessageW` 造不出来。
     let collapse = Verdict::unverified(format!(
         "收回需要真实的 WM_MOUSELEAVE（系统按光标位置合成），本 rig 造不出，静息宽 {ISLAND_REST_W} px 未采到"
@@ -405,6 +341,12 @@ fn check_media(args: &Args) -> Report {
         verdict,
         evidence,
     }
+}
+
+/// A–D ②：转调跨平台的 [`report::check_transport`] —— 这一项的证据全在落盘日志里，
+/// 不需要本文件里的任何 Windows 取证。
+fn check_transport(args: &Args) -> Report {
+    report::check_transport(args.transport_log.as_deref(), args.media_log.as_deref())
 }
 
 fn dir_of(args: &Args) -> &Path {

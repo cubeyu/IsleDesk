@@ -239,9 +239,17 @@ fn parse_hr(value: &str) -> Option<Option<i32>> {
     Some(Some(bits as i32))
 }
 
+/// 整段文件内容里的全部完整行，按文件顺序（坏行、末尾半行一律丢弃）。
+///
+/// ② 的判定要挑「最后一次**被接受**的指令」，不是「最后一行」—— 点完可能还有人点了一次没
+/// 送到的，那一行不能顶替真正进播放器的那一手。`last` 由它定义，口径只写一遍。
+pub fn entries(text: &str) -> Vec<(u64, Line)> {
+    text.lines().filter_map(parse_line).collect()
+}
+
 /// 文件里最后一条完整行。空文件 / 全是坏行 → `None`。
 pub fn last(text: &str) -> Option<(u64, Line)> {
-    text.lines().rev().find_map(parse_line)
+    entries(text).pop()
 }
 
 /// 追加一行（create + append；父目录不建 —— 路径给了就得存在，建目录是调用方的事）。

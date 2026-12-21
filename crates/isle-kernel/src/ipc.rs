@@ -22,6 +22,11 @@
 //! - `serve` 里 `Wait(ms)` 的退避粒度、`CancelIoEx` 的延迟、客户端半路挂掉的表现，
 //!   全都没有真机数据。
 //! - 线程 panic 只会在 `stop()` 的 `join` 里被看见；`serve` 不 panic 的假设没有测试兜。
+//! - **落盘不等于热生效**。`ApplyConfig` 现在会写到 `paths::config_path()`，可内核自己不读
+//!   这份配置，`Kernel::reload` 也只重读 `components.toml`——所以写盘只保证"存住了、下次启动
+//!   生效"，同一次运行内改了外观/主题不会立刻反映到表面。热生效要么内核也读 config，要么
+//!   走一条 `Update::Config` 回灌，两条都还没做。
+//! - "设置台存一次 → 盘上多一份 → 重启读回来"这条整链没在真机上走过。
 
 use std::sync::mpsc::{channel, Sender};
 use std::thread::{self, JoinHandle};
@@ -71,11 +76,19 @@ impl KernelIpc {
         };
 
         let (tx, rx) = channel::<Update>();
-        let mut responder = LiveResponder::new(KernelResponder::with_components(components), rx);
+        // 落盘目标 = 全产品唯一那份配置（`bins/isled` 启动时 `config::load` 读的、设置台写的
+        // 都是它）。内核自己不消费这份配置，但"设置台存下来的东西要留在盘上"这条得由握管道
+        // 的这一侧负责——不接这一根，存下去的配置只活在内存里，重启即丢。
+        let config_path = isle_core::paths::config_path();
+        let mut responder = LiveResponder::new(
+            KernelResponder::with_components(components).with_store(&config_path),
+            rx,
+        );
         println!(
             "内核: IPC 线程起，管道 {}（读缓冲 {READ_CAP} B，一实例，拒绝远程客户端）",
             isle_core::pipe_io::KERNEL_PIPE
         );
+        println!("内核: ApplyConfig 落盘目标 {}", config_path.display());
 
         let handle = thread::spawn(move || {
             let mut host = Host::new();
