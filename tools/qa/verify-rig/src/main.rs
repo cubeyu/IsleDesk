@@ -40,6 +40,9 @@ fn usage() {
                                      --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>\n\
                                      {APPROVE} [--rect x,y,w,h] [--period 25] [--lead 1500]\n\
                                      （③ 的一键演练：重定基线 → 采集 → 清场 → 回读 → 合成 → check h）\n\
+           verify-rig script --rect <x,y,w,h> [--segs expand,collapse,sweep,blip] [--base 1000]\n\
+                                     [--park left|right] [--out <路径文件>]\n\
+                                     （③ 的路径脚本生成器：坐标与 base= 由矩形和段长推出来，生成即自检）\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
@@ -146,9 +149,12 @@ fn main() {
     if args.first().map(String::as_str) == Some("drill") {
         std::process::exit(drill_cli(&args));
     }
+    if args.first().map(String::as_str) == Some("script") {
+        std::process::exit(script_cli(&args));
+    }
     if args.first().map(String::as_str) != Some("check") {
         eprintln!(
-            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor`、`collect` 与 `drill`，其余一律拒绝执行。"
+            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor`、`collect`、`drill` 与 `script`，其余一律拒绝执行。"
         );
         usage();
         std::process::exit(9);
@@ -652,6 +658,101 @@ fn drill_cli(args: &[String]) -> i32 {
         lead_ms: lead,
     };
     drill_desktop(inputs, &beats_out, &windows_out, &timing_out, args)
+}
+
+fn script_cli(args: &[String]) -> i32 {
+    let Some(rect_text) = arg_value(args, "--rect") else {
+        eprintln!(
+            "用法：verify-rig script --rect <x,y,w,h> [--segs expand,collapse,sweep,blip]\n\
+                        [--base 1000] [--park left|right] [--out <路径文件>]\n\
+             \n\
+             --rect   岛体静息矩形（屏幕物理像素，右开下开）：岛心与停车点全由它推出来\n\
+             --segs   段名，逗号分隔、顺序保留、不许重复；默认全部四段（expand,collapse,sweep,blip）\n\
+             --base   第一段的绝对毫秒名义起点（默认 1000）。真跑 `drill` 会把整条时间线重定到「现在 + lead」；\n\
+                      直接跑 `collect` 才要自己填成当前 GetTickCount64 的未来值\n\
+             --park   停车侧；不给就取左边，左边出屏才换右边。明确要 left 而左边出屏直接报错，不悄悄改边\n\
+             --out    写到文件；不给就打到 stdout（人看的账走 stderr，不污染管道）\n\
+             \n\
+             坐标与段内相对毫秒都由矩形与段长算，不用手写绝对毫秒。生成即自检：正文解不回原段数、\n\
+             或者编不出时间表，直接报错不出货。\n\
+             退出码：0 生成成功 / 2 输入解不开或自检不过 / 9 缺参数"
+        );
+        return 9;
+    };
+    let rect = match verify_rig::cursor::Rect::parse(&rect_text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("--rect `{rect_text}` 解不开：{e}");
+            return 2;
+        }
+    };
+    let segs = match arg_value(args, "--segs") {
+        None => verify_rig::script::segments().to_vec(),
+        Some(v) => match verify_rig::script::parse_segs(&v) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("--segs 有问题：{e}");
+                return 2;
+            }
+        },
+    };
+    let base = match arg_value(args, "--base") {
+        None => verify_rig::script::LEAD_MS,
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("--base `{v}` 不是非负整数：{e}");
+                return 9;
+            }
+        },
+    };
+    let park = match arg_value(args, "--park") {
+        None => None,
+        Some(v) => match verify_rig::script::Park::parse(&v) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("--park 有问题：{e}");
+                return 9;
+            }
+        },
+    };
+    let script = match verify_rig::script::generate(rect, base, &segs, park) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("生成失败：{e}");
+            return 2;
+        }
+    };
+    let mut notes = vec![script.summary()];
+    match verify_rig::collect::plan(&script.paths, verify_rig::collect::DEFAULT_PERIOD_MS) {
+        Ok(p) => notes.push(p.summary()),
+        Err(e) => notes.push(format!("时间表编不出来（{e}）")),
+    }
+    notes.extend(
+        script
+            .expect(rect)
+            .into_iter()
+            .map(|line| format!("  按几何该看见 {line}")),
+    );
+    match arg_value(args, "--out") {
+        Some(out) => {
+            if let Err(e) = std::fs::write(&out, &script.text) {
+                eprintln!("写不了 `{out}`：{e}");
+                return 2;
+            }
+            println!("写 {out}（{} B）", script.text.len());
+            for n in notes {
+                println!("{n}");
+            }
+        }
+        None => {
+            print!("{}", script.text);
+            for n in notes {
+                eprintln!("{n}");
+            }
+        }
+    }
+    0
 }
 
 #[cfg(windows)]

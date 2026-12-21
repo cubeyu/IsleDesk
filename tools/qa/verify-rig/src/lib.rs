@@ -22,6 +22,9 @@
 //! - [`drill`]：③ 的一键演练 —— 重定基线（脚本里的绝对 `base=` 总会过期）→ 采集 → 收尾清场
 //!   （指针停回岛外、量静息宽）→ 回读自检 → 合成，每步各留一行账。判定仍交 `check h`，
 //!   不另立口径。循环只经 [`collect::Probe`]，Linux 上可用假探针整条跑。
+//! - [`script`]：③ 的路径脚本生成器 —— 岛矩形 + 段名 → 带 `base=` 的脚本正文，坐标与相对
+//!   毫秒全由矩形与段长推出来，省掉真机上手写绝对毫秒。生成即自检（`parse_paths` +
+//!   `plan` 两关过不了就报错），纯函数，Linux 上可单测。
 //! - [`report`]：判定怎么打表 / 落证据 / 合成退出码。**跨平台** —— `check t` 只读两个文件、
 //!   `check h` 只读一份采样，所以它们在 Linux 上也能真跑，不必等隔离桌面。
 //! - `evidence`（`#[cfg(windows)]`）：只取证、不判定 —— 抓帧、枚举窗口、发消息、读系统数。
@@ -36,6 +39,7 @@ pub mod drill;
 pub mod judge;
 pub mod media;
 pub mod report;
+pub mod script;
 pub mod timing;
 pub mod transport;
 
