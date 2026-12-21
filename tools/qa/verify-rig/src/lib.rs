@@ -11,6 +11,9 @@
 //! - [`transport`]：A–D ② 的对账（点了一次之后播放器动没动）。纯函数，两份证据都是落盘日志。
 //! - [`timing`]：A–D ③ 的对账（展开 / 收回 / 快速划过 / 短暂划出四条时序）。纯函数，吃一份
 //!   采样文本；`examples/timing_fixture.rs` 用产品自己的 `island_hover` 按 25 ms 拍出 golden。
+//! - [`cursor`]：③ 的指针那一半 —— 脚本化的指针路径按几何该看见哪些进出，再与产品
+//!   `ISLED_HOVER_LOG` 对账；对不上判未核实（指针没送进窗口 vs 岛没收到，这一层分不出来）。
+//!   纯函数，Linux 上可单测。
 //! - [`compose`]：③ 的采样文本怎么来 —— 把绝对时刻的宽度拍与产品 `ISLED_HOVER_LOG` 的见证
 //!   按声明的窗口合成（绝对→段内相对），不补造见证、不跨段借行。纯函数，Linux 上可单测。
 //! - [`report`]：判定怎么打表 / 落证据 / 合成退出码。**跨平台** —— `check t` 只读两个文件、
@@ -21,6 +24,7 @@
 //! 那边，判定复用同一份解析器；`isle-win32` 仍只在 Windows 上用。
 
 pub mod compose;
+pub mod cursor;
 pub mod judge;
 pub mod media;
 pub mod report;

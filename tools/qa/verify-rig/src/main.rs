@@ -31,6 +31,8 @@ fn usage() {
                                      [--media-system 路径] [--transport-log 路径] [--timing 路径]\n\
            verify-rig compose --beats <拍文件> --hover-log <ISLED_HOVER_LOG 文件> [--windows <窗口文件>] [--out <采样文件>]\n\
                                      （四个参数缺一不可；先声明窗口，再合成）\n\
+           verify-rig cursor --script <路径文件> --rect <x,y,w,h> [--product-hover <见证文件>] [--tol 50]\n\
+                                     （③ 的指针那一半：按几何算该看见哪些进出，再与产品见证对账）\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
@@ -45,6 +47,12 @@ fn usage() {
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL / 9 用法错\n\
+         \n\
+         cursor（③ 的指针那一半）：把脚本化的指针路径（`seg=… base=… t=… x=… y=…`）按岛体矩形\n\
+         逐毫秒算一遍 —— 这一段按几何该看见哪几个 enter / leave。给了 `--product-hover` 就与产品\n\
+         `ISLED_HOVER_LOG` 对账：对不上判未核实（rc 3），因为「指针没送进窗口」与「岛没收到」\n\
+         在这一层分不出来。几何算出来的行**不许**拿去喂 compose 合成采样，那会把\n\
+         「采集器认为指针进去了」冒充成「岛看见了」。不碰桌面，任何平台能跑。\n\
          \n\
          compose（③ 的采样文件从哪来）：宽度拍与见证都是**绝对**毫秒，采样文件的 `t=` 是段内\n\
          相对 —— 换算在这里做，不靠手抄。见证只取落在本窗口内的行，窗口外的一律丢弃并计数，\n\
@@ -98,8 +106,13 @@ fn main() {
     if args.first().map(String::as_str) == Some("compose") {
         std::process::exit(compose_cli(&args));
     }
+    if args.first().map(String::as_str) == Some("cursor") {
+        std::process::exit(cursor_cli(&args));
+    }
     if args.first().map(String::as_str) != Some("check") {
-        eprintln!("只认 `--list`、`check <a|b|c|d|m|t|h|all>` 与 `compose`，其余一律拒绝执行。");
+        eprintln!(
+            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose` 与 `cursor`，其余一律拒绝执行。"
+        );
         usage();
         std::process::exit(9);
     }
@@ -272,6 +285,121 @@ fn compose_cli(args: &[String]) -> i32 {
         println!("  附注：{note}");
     }
     0
+}
+
+/// `cursor`：按几何算这一段该看见哪些进出，并与产品 `ISLED_HOVER_LOG` 对账。
+///
+/// 不碰桌面、不查环境变量：脚本与矩形都必须显式给。退出码 0 对账一致（没给见证文件时即
+/// 「算完了」）/ 2 输入解不开 / 3 对不上（未核实）/ 9 缺参数。
+///
+/// 对不上为什么不是 4：产品少写一行，可能是采集器没把指针送进窗口，也可能是岛没收到消息，
+/// 这一层分不出来；判失败等于把采集器自己的毛病记到产品账上。
+fn cursor_cli(args: &[String]) -> i32 {
+    let (Some(script), Some(rect_text)) = (arg_value(args, "--script"), arg_value(args, "--rect"))
+    else {
+        eprintln!(
+            "用法：verify-rig cursor --script <路径文件> --rect <x,y,w,h> [--product-hover <见证文件>] [--tol 50]\n\
+             \n\
+             路径文件 每行 `seg=<expand|collapse|sweep|blip>\tbase=<绝对毫秒>\tt=<段内毫秒>\tx=<像素>\ty=<像素>`，\n\
+                      四个键顺序无关；`base=` 只在段首写（缺省 0），`t=` 不倒退，段与段不重叠\n\
+             矩形     岛体在屏幕上的物理像素矩形，右开下开（与 GetWindowRect 同坐标）\n\
+             见证文件 产品 `ISLED_HOVER_LOG` 的原文件；给了就对账，段外的行丢弃并计数\n\
+             容差     默认 50 ms（两拍），只影响配对，不改任何一行的时刻\n\
+             \n\
+             几何算出来的行只用于对账，不许喂 `compose` 合成采样文件。\n\
+             退出码：0 算完（或对账一致） / 2 输入解不开 / 3 对不上（未核实） / 9 缺参数"
+        );
+        return 9;
+    };
+    let tol = match arg_value(args, "--tol") {
+        None => verify_rig::cursor::DEFAULT_SKEW_MS,
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("--tol `{v}` 不是非负整数：{e}");
+                return 9;
+            }
+        },
+    };
+    let rect = match verify_rig::cursor::Rect::parse(&rect_text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("矩形有问题：{e}");
+            return 2;
+        }
+    };
+    let script_raw = match std::fs::read_to_string(&script) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("读不了 `{script}`：{e}");
+            return 2;
+        }
+    };
+    let paths = match verify_rig::cursor::parse_paths(&script_raw) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("路径文件有问题：{e}");
+            return 2;
+        }
+    };
+    let product: Option<Vec<isle_core::hover_log::Line>> = match arg_value(args, "--product-hover")
+    {
+        None => None,
+        Some(p) => match std::fs::read_to_string(&p) {
+            Ok(text) => Some(verify_rig::cursor::product_lines(&text)),
+            Err(e) => {
+                eprintln!("读不了 `{p}`：{e}");
+                return 2;
+            }
+        },
+    };
+    let mut total = verify_rig::cursor::CrossCheck::default();
+    for path in &paths {
+        let cur = verify_rig::cursor::crossings(path, rect);
+        println!(
+            "段 {}（base {}，{} → {} ms）：几何见证 {} 条{}",
+            path.seg.name(),
+            path.base_ms,
+            path.points.first().map(|p| p.at_ms).unwrap_or(0),
+            path.span_ms(),
+            cur.len(),
+            if cur.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "（{}）",
+                    cur.iter()
+                        .map(|l| format!("{}@{}", l.what.word(), l.at_ms))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            }
+        );
+        if let Some(product) = &product {
+            let (dropped, rel) = verify_rig::cursor::product_relative(
+                product,
+                path.base_ms,
+                path.start_ms(),
+                path.span_ms(),
+            );
+            let cc = verify_rig::cursor::cross_check(&cur, &rel, tol);
+            println!("  对账：{}（段外产品行 {dropped} 条丢弃）", cc.summary());
+            total.agreed += cc.agreed;
+            total.max_skew_ms = total.max_skew_ms.max(cc.max_skew_ms);
+            total.only_cursor.extend(cc.only_cursor);
+            total.only_product.extend(cc.only_product);
+        }
+    }
+    if product.is_none() {
+        println!("OK 只算了几何见证；要对账请给 --product-hover（产品 ISLED_HOVER_LOG）");
+        return 0;
+    }
+    println!("合计：{}", total.summary());
+    if total.clean() {
+        0
+    } else {
+        3
+    }
 }
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
