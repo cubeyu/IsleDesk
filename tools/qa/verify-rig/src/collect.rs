@@ -624,7 +624,7 @@ mod tests {
             "停够久该涨满"
         );
         assert!(
-            beats.iter().map(|b| b.at_ms).is_sorted(),
+            !beats.windows(2).any(|w| w[0].at_ms > w[1].at_ms),
             "时刻必须单调，判官按行序读"
         );
         assert_eq!(probe.widths, beats.iter().map(|b| b.w).collect::<Vec<_>>());

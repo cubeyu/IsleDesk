@@ -19,6 +19,9 @@
 //!   Linux 上可用假探针整条跑；`SetCursorPos` 那一手在 `#[cfg(windows)]` 里，只有真桌面能回答。
 //! - [`compose`]：③ 的采样文本怎么来 —— 把绝对时刻的宽度拍与产品 `ISLED_HOVER_LOG` 的见证
 //!   按声明的窗口合成（绝对→段内相对），不补造见证、不跨段借行。纯函数，Linux 上可单测。
+//! - [`drill`]：③ 的一键演练 —— 重定基线（脚本里的绝对 `base=` 总会过期）→ 采集 → 收尾清场
+//!   （指针停回岛外、量静息宽）→ 回读自检 → 合成，每步各留一行账。判定仍交 `check h`，
+//!   不另立口径。循环只经 [`collect::Probe`]，Linux 上可用假探针整条跑。
 //! - [`report`]：判定怎么打表 / 落证据 / 合成退出码。**跨平台** —— `check t` 只读两个文件、
 //!   `check h` 只读一份采样，所以它们在 Linux 上也能真跑，不必等隔离桌面。
 //! - `evidence`（`#[cfg(windows)]`）：只取证、不判定 —— 抓帧、枚举窗口、发消息、读系统数。
@@ -29,6 +32,7 @@
 pub mod collect;
 pub mod compose;
 pub mod cursor;
+pub mod drill;
 pub mod judge;
 pub mod media;
 pub mod report;

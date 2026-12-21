@@ -36,6 +36,10 @@ fn usage() {
            verify-rig collect --script <路径文件> --beats-out <拍文件> --windows-out <窗口文件>\n\
                                      {APPROVE} [--period 25]\n\
                                      （③ 的采集器：挪真光标、按周期量宽；只有 Windows 能跑）\n\
+           verify-rig drill --script <路径文件> --hover-log <ISLED_HOVER_LOG 文件>\n\
+                                     --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>\n\
+                                     {APPROVE} [--rect x,y,w,h] [--period 25] [--lead 1500]\n\
+                                     （③ 的一键演练：重定基线 → 采集 → 清场 → 回读 → 合成 → check h）\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
@@ -68,6 +72,18 @@ fn usage() {
          这一条会在用户桌面上真挪光标，所以缺 `{APPROVE}` 直接退 3；在 Linux 上只解脚本、编时间表，
 \
          然后退 2（没有 Win32 就没有 SetCursorPos）。\n\
+         \n\
+         drill（③ 的一键演练，只有 Windows 能跑）：把 collect → compose → check h 串成一条。脚本里的
+\
+         `base=` 是绝对刻度（GetTickCount64），手写必然过期，所以先按「现在 + `--lead`（默认 1500 ms）」
+\
+         整体平移，段与段的间隔一个不改。采完先把指针挪到岛体下方（`--rect` 给的矩形下缘再 40 px），
+\
+         等 800 ms 量一次静息宽 —— 回到 192 才算收干净；采集中止也走这一步，中止不等于桌面干净。
+\
+         然后回读自检（刚落盘的拍与窗口必须能被 compose 原样读回）、读见证、合成，最后交 `check h`
+\
+         同一套判定打表。每个阶段各留一行账，卡在哪一步当场点名。\n\
          \n\
          compose（③ 的采样文件从哪来）：宽度拍与见证都是**绝对**毫秒，采样文件的 `t=` 是段内\n\
          相对 —— 换算在这里做，不靠手抄。见证只取落在本窗口内的行，窗口外的一律丢弃并计数，\n\
@@ -127,9 +143,12 @@ fn main() {
     if args.first().map(String::as_str) == Some("collect") {
         std::process::exit(collect_cli(&args));
     }
+    if args.first().map(String::as_str) == Some("drill") {
+        std::process::exit(drill_cli(&args));
+    }
     if args.first().map(String::as_str) != Some("check") {
         eprintln!(
-            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor` 与 `collect`，其余一律拒绝执行。"
+            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor`、`collect` 与 `drill`，其余一律拒绝执行。"
         );
         usage();
         std::process::exit(9);
@@ -542,6 +561,182 @@ fn collect_desktop(
         plan.windows.len(),
         plan.steps.len()
     );
+    2
+}
+
+/// `drill`：③ 的一键演练 —— 重定基线 → 采集 → 清场 → 回读 → 见证 → 合成 → 判定。
+///
+/// 参数解不开 / 脚本解不开 / `--rect` 解不开 → 2 或 9；缺批准开关 → 3；采集中止 → 2；
+/// 清场发现岛没收回 → 4（这是一条真结论）；其余交 `check h` 那套退出码。
+fn drill_cli(args: &[String]) -> i32 {
+    let (Some(script), Some(hover_log), Some(beats_out), Some(windows_out), Some(timing_out)) = (
+        arg_value(args, "--script"),
+        arg_value(args, "--hover-log"),
+        arg_value(args, "--beats-out"),
+        arg_value(args, "--windows-out"),
+        arg_value(args, "--timing-out"),
+    ) else {
+        eprintln!(
+            "用法：verify-rig drill --script <路径文件> --hover-log <ISLED_HOVER_LOG 文件>\n\
+                        --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>\n\
+                        {APPROVE} [--rect x,y,w,h] [--period 25] [--lead 1500]\n\
+             \n\
+             路径文件    与 `collect` 同一个脚本格式；`base=` 不用手算，`--lead` 会把它平移到「现在 + lead」\n\
+             见证文件    产品落的 `ISLED_HOVER_LOG`（岛看见指针进出那一份）；读不了按「没有见证」走\n\
+             三个出口    拍 / 窗口 / 采样文本三份产物；采样文本就是 `check h` 吃的那份\n\
+             --rect      岛体矩形（屏幕物理像素）。给了才做收尾清场核对：指针挪到岛外、等 800 ms 量静息宽\n\
+             --lead      重定基线留的提前量，默认 1500 ms\n\
+             \n\
+             只有 Windows 能跑：Linux 上会解脚本、校验时间表、打出来，然后退 2。\n\
+             退出码：0 判定全过 / 2 采集或环境解不开 / 3 没批准或未核实 / 4 有判据不过 / 9 缺参数"
+        );
+        return 9;
+    };
+    let period = match arg_value(args, "--period") {
+        None => verify_rig::collect::DEFAULT_PERIOD_MS,
+        Some(v) => match v.parse::<u32>() {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("--period `{v}` 不是非负整数：{e}");
+                return 9;
+            }
+        },
+    };
+    let lead = match arg_value(args, "--lead") {
+        None => verify_rig::drill::DEFAULT_LEAD_MS,
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("--lead `{v}` 不是非负整数：{e}");
+                return 9;
+            }
+        },
+    };
+    let island = match arg_value(args, "--rect") {
+        None => None,
+        Some(v) => match verify_rig::cursor::Rect::parse(&v) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("--rect `{v}` 解不开：{e}");
+                return 2;
+            }
+        },
+    };
+    let script_raw = match std::fs::read_to_string(&script) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("读不了脚本 `{script}`：{e}");
+            return 2;
+        }
+    };
+    let paths = match verify_rig::cursor::parse_paths(&script_raw) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("路径文件有问题：{e}");
+            return 2;
+        }
+    };
+    // 与 `compose` 用同一个解析器（`hover_log::entries`）：两侧对「哪一行算数」只有一套口径。
+    let witness = match std::fs::read_to_string(&hover_log) {
+        Ok(text) => isle_core::hover_log::entries(&text),
+        Err(e) => {
+            eprintln!("见证文件 `{hover_log}` 读不了（{e}）：当作没有见证往下走，判定会判未核实");
+            Vec::new()
+        }
+    };
+    let inputs = verify_rig::drill::Inputs {
+        paths: &paths,
+        period_ms: period,
+        island,
+        witness: &witness,
+        lead_ms: lead,
+    };
+    drill_desktop(inputs, &beats_out, &windows_out, &timing_out, args)
+}
+
+#[cfg(windows)]
+fn drill_desktop(
+    inputs: verify_rig::drill::Inputs<'_>,
+    beats_out: &str,
+    windows_out: &str,
+    timing_out: &str,
+    args: &[String],
+) -> i32 {
+    if !args.iter().any(|a| a == APPROVE) {
+        eprintln!(
+            "拒绝执行：缺 `{APPROVE}`。这一条会在桌面上真挪光标、按 25 ms 量宽、最后把指针停到岛外，\
+             只在用户明确批准的隔离桌面上跑。"
+        );
+        return 3;
+    }
+    // 与 `collect` 同一条坑：不先声明 DPI 感知，坐标是缩放过的，挪过去的点不是岛中心。
+    verify_rig::evidence::dpi_aware();
+    let Some(hwnd) = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000) else {
+        eprintln!("3 秒内没找到 `IsleDeskIslandSurface`：isled 没起来，或者岛不在这个桌面上");
+        return 2;
+    };
+    let mut probe = verify_rig::collect::DesktopProbe::new(hwnd);
+    let drilled = verify_rig::drill::run(inputs, &mut probe);
+    print!("{}", drilled.report());
+    for (path, text) in [
+        (beats_out, &drilled.beats),
+        (windows_out, &drilled.windows),
+        (timing_out, &drilled.timing),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("写不了 `{path}`：{e}");
+            return 2;
+        }
+    }
+    if drilled.has_timing() {
+        println!("拍 `{beats_out}` / 窗口 `{windows_out}` / 采样 `{timing_out}`");
+    }
+    match drilled.first_trouble {
+        // 清场判不过是一条真结论（进岛不回位），不是环境问题：照样把 ③ 的判定打出来再退 4。
+        Some(verify_rig::drill::Stage::Settle) => {
+            if drilled.has_timing() {
+                let rep = verify_rig::report::check_timing(Some(std::path::Path::new(timing_out)));
+                verify_rig::report::print_table(std::slice::from_ref(&rep));
+            }
+            4
+        }
+        Some(_) => 2,
+        None => {
+            let rep = verify_rig::report::check_timing(Some(std::path::Path::new(timing_out)));
+            let code = verify_rig::report::summary_code(std::slice::from_ref(&rep));
+            verify_rig::report::print_table(std::slice::from_ref(&rep));
+            code
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn drill_desktop(
+    inputs: verify_rig::drill::Inputs<'_>,
+    _beats_out: &str,
+    _windows_out: &str,
+    _timing_out: &str,
+    _args: &[String],
+) -> i32 {
+    // 能验的先验掉：重定基线 + 编表都是纯逻辑，脚本写错不该等到切到 Windows 那台才发现。
+    match verify_rig::drill::rebase(inputs.paths, 0, inputs.lead_ms) {
+        Ok(shifted) => match verify_rig::collect::plan(&shifted, inputs.period_ms) {
+            Ok(plan) => eprintln!(
+                "这一台不是 Windows：没有 SetCursorPos，演练跑不了。计划已解出并校验过（{}）；\
+                 按 `--lead {} ms` 平移后各段落在 {}…{}（Linux 上不读真钟，这两个绝对毫秒只做结构校验，\
+                 真值由 Windows 的 GetTickCount64 定）。要在隔离的 Windows 上跑。",
+                plan.summary(),
+                inputs.lead_ms,
+                plan.from_ms,
+                plan.to_ms
+            ),
+            Err(e) => eprintln!("编不出时间表：{e}"),
+        },
+        Err(e) => eprintln!("重定基线失败：{e}"),
+    }
     2
 }
 
