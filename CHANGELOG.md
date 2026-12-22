@@ -51,6 +51,8 @@
 
 `Cargo.toml` 仍是 `0.0.6`，`ci.yml` 的 `VERSION` 与 `tools/package.ps1` 的默认值跟随；这一段没有 tag、没有 Release 资产，也**没有在真机上验收过**。列在这里是为了让"下一版要写什么"有据可查，不代表已发布。
 
+**第一百批已合入 main**：2026-12-22 提交 `0c4e9476`（parents `34bb9ebb`，tree `82aa013b`，4 文件），CI run `50968153028` 四 job 全绿（Linux / Windows 编译 + 实跑门禁 / 结果回写），回写 `640cebe4`；只动 `tools/qa/manifest_preview.py` 与它的负控脚本，没动 Rust，也没有 tag。
+
 **第九十二～九十八批已合入 main**：2026-12-22 经 `merge-batch51/both.json` 一次提交 `8c617d9a`（parents `3f2c1ba6`，tree `441fd8bd`）落 main，CI run `50957784571` 四 job 全绿（Linux / Windows 编译 + 实跑门禁 / 结果回写；Release 打包 skipped），回写后 main `3c01b44`。下面各条此前标注的「只在本地、未进 main」自本日起不成立；**仍无 tag、无 Release 资产，Windows 运行期行为一次没在真桌面验过**。
 
 **IPC 数据面**（第四十～六十六批，均已合入 main）
