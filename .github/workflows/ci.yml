@@ -73,6 +73,13 @@ jobs:
       - name: CI status writer self-check
         run: bash tools/qa/ci_status_write_negctl.sh
 
+      # 日志会话扫描自检：`dock-smoke.ps1` 那条「日志里有 present 结果打点」的纯逻辑
+      # （整份读、切到最后一次启动之后、`--quit` 后等 teardown 末行）在任何一台机器
+      # 上都能验，不需要交互桌面。造三份日志钉住：新读法数得到开头的 present ok、
+      # 旧 -Tail 60 数不到、锚点之前的 [quit] 不计入本轮、读不到要报错。
+      - name: Log scan helper self-check
+        run: pwsh -NoProfile -File tools/qa/logscan_test.ps1
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
 

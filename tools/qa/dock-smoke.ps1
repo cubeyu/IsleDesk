@@ -20,6 +20,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+Import-Module (Join-Path $PSScriptRoot 'logscan.psm1') -Force
 Set-Location $repoRoot
 if (-not $Exe) { $Exe = Join-Path $repoRoot 'target\release\isled.exe' }
 if (-not (Test-Path $Exe)) { Write-Host "找不到 $Exe，先 cargo build --release --bin isled"; exit 2 }
@@ -311,15 +312,31 @@ Start-Sleep -Milliseconds 900
 & $Exe --quit 2>&1 | Out-Null
 $gone = Wait-NoIsled -TimeoutMs 8000
 Add-Check $gone '退出后进程消失'
-Start-Sleep -Milliseconds 300
-if (Test-Path $logPath) {
-    $tail = Get-Content $logPath -Tail 60 -Encoding UTF8
-    $quitLines = ($tail | Where-Object { $_ -match '\[quit\]' }).Count
-    Add-Check ($quitLines -ge 7) '日志里 [quit] 打点齐全' "本次末尾 $quitLines 条（--no-tray 时共 8 条，含 1/4~4/4 与 5/5 若干）"
-    $presentLines = ($tail | Where-Object { $_ -match 'present ok|present 失败' }).Count
-    Add-Check ($presentLines -ge 1) '日志里有 present 结果打点' "$presentLines 条"
+
+# 进程消失 ≠ 清理写完：`--quit` 只是把消息投给主实例，teardown 里还要 join 帧线程
+# （`dock::destroy()` 的 `stop_frame_thread()`）。旧版固定 sleep 300 ms 再读一次，
+# 正好落在那个竞态窗口上；改成等 teardown 的最后一行真落盘（最多 5 s）。
+#
+# 也不再用 `Get-Content -Tail 60`：`present ok` 只在第 1–3 帧写（`dock.rs` 的
+# `log_present()`），位置在日志开头，会话一长就掉出尾巴 → 数到 0 条，红的是读法。
+# 现在读整份、切到最后一条「日志策略」之后的本次会话（`logscan.psm1`），
+# 判据 detail 自带「等了多久 / 本次会话几行 / 锚点是否定位到 / 读盘报错」。
+$wait = Wait-SessionLog -Path $logPath -TimeoutMs 5000 -PollMs 100
+$sess = $wait.Session
+if ($null -eq $sess) {
+    $why = if ($wait.Error) { $wait.Error } else { '读不到日志内容' }
+    Add-Check $false 'isled.log 存在' ("$logPath（等了 $($wait.WaitedMs) ms：$why）")
 } else {
-    Add-Check $false 'isled.log 存在' $logPath
+    $quitLines = Measure-LogLine -Text $sess.Text -Pattern '\[quit\]'
+    $presentLines = Measure-LogLine -Text $sess.Text -Pattern 'present ok|present 失败'
+    $origin = if ($sess.Anchored) {
+        "本次会话 $($sess.Lines) 行（锚点「日志策略」已定位）"
+    } else {
+        "找不到「日志策略」，无法确认是本次会话；整份 $($sess.Lines) 行"
+    }
+    $waitNote = if ($wait.Ok) { "等到 teardown 末行，用时 $($wait.WaitedMs) ms" } else { "等 5000 ms 没等到 teardown 末行" }
+    Add-Check ($sess.Anchored -and $quitLines -ge 7) '日志里 [quit] 打点齐全' "本次会话 $quitLines 条（--no-tray 时共 8 条，含 1/4~4/4 与 5/5 若干）；$origin；$waitNote"
+    Add-Check ($sess.Anchored -and $presentLines -ge 1) '日志里有 present 结果打点' "$presentLines 条；$origin；$waitNote"
 }
 
 Write-Host ''
