@@ -16,13 +16,21 @@
 //!    宽度回到静息宽才算收干净。**中止不等于桌面干净**。
 //! 3. **回读自检**（[`Stage::Readback`]）。刚落盘的拍与窗口必须能被 `compose` 原样读回去。
 //!    读不回去说明采集器自己有 bug —— 这时拿这两个文件去判读，只会把 bug 记到产品账上。
+//! 4. **脚本不必手写**（[`resolve`]）。没给 `--script` 就按岛矩形与段名现场生成一份，
+//!    坐标与 `base=` 全由算术推出来；生成的那份正文随演练一起留下，真机出了问题能拿回来对。
+//! 5. **分段对账**（[`reconcile`]）。`check h` 只回答「这一趟过不过」，回答不了「差在哪一段」：
+//!    四段里有一段没对上，判据给的是同一个「未核实」。这里把每段的几何往来与落在这一段窗口里
+//!    的见证配起来，差的那一段当场点名，精确到哪个 `enter@` / `leave@` 缺了。
+//! 6. **证据目录**（[`write_evidence`]）。一趟演练四五个产物，各写一个路径，真机跑完拷回来就得
+//!    靠人记哪份是哪份；少一份也看不出来。给一个目录就按固定名字全部摆好，另加一份清单点名缺件。
 //!
 //! 本模块同样不碰 Win32：桌面只经 [`Probe`] 的四个动词进来，所以整条链在 Linux 上就能真跑
 //! （假探针）。真机那一手（`SetCursorPos`）仍只在 Windows 上，文档里一律写「待验」。
 
 use crate::collect::{self, Plan, Probe, Summary};
 use crate::compose::{self, Window};
-use crate::cursor::{Path, Rect};
+use crate::cursor::{self, Path, Rect};
+use crate::script;
 use crate::timing::{self, ISLAND_REST_W};
 use isle_core::hover_log;
 
@@ -151,6 +159,8 @@ pub struct Drill {
     pub windows: String,
     /// 合成后的采样文本（`check h` 吃的就是它）。
     pub timing: String,
+    /// 分段对账：差在哪一段。采集与回读都过了才有行。
+    pub recon: Recon,
 }
 
 impl Drill {
@@ -173,13 +183,14 @@ impl Drill {
         !self.timing.is_empty()
     }
 
-    /// 整段报表：每阶段一行，末尾一句点明卡在哪、下一步看什么。
+    /// 整段报表：每阶段一行，再一张分段对账表，末尾一句点明卡在哪、下一步看什么。
     pub fn report(&self) -> String {
         let mut text = String::new();
         for note in &self.log {
             text.push_str(&note.render());
             text.push('\n');
         }
+        text.push_str(&self.recon.report());
         match (self.first_trouble, self.first_skip) {
             (Some(stage), _) => {
                 text.push_str(&format!("卡在「{}」：{}\n", stage.name(), stage.hint()))
@@ -197,6 +208,58 @@ impl Drill {
     }
 }
 
+/// 演练要的脚本从哪来。
+///
+/// 两条路只许走一条：要么给一份人手写的脚本，要么给岛矩形与段名现场生成。都给了就说不清
+/// 「真跑的是哪一份」，静默挑一方会把证据记到另一份脚本上；所以在 [`resolve`] 里当场拒。
+pub enum Origin<'a> {
+    /// 人手写的脚本正文（`--script`）。
+    Text(&'a str),
+    /// 岛矩形 + 段名，现场生成（`--rect` + `--segs`）。
+    Rect {
+        rect: Rect,
+        base_ms: u64,
+        segs: &'a [timing::Seg],
+        park: Option<script::Park>,
+    },
+}
+
+/// 解出来的脚本：路径表，外加「若是现场生成的那份正文」。
+///
+/// 正文要留着进证据：真机上出了问题，人得能拿回当初跑的那份脚本，而不是凭命令行长什么样
+/// 反推坐标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub paths: Vec<Path>,
+    pub generated: Option<script::Script>,
+}
+
+/// 按 [`Origin`] 拿到路径表。
+///
+/// 现场生成那一路不做任何补写：`script::generate` 自己会验 `base≠0`、验段不空、拿
+/// `parse_paths` + `plan` 自检，错就原样退回错误 —— 演练这一步只负责别把两种来源混在一起。
+pub fn resolve(origin: Origin<'_>) -> Result<Resolved, String> {
+    match origin {
+        Origin::Text(text) => Ok(Resolved {
+            paths: cursor::parse_paths(text).map_err(|e| format!("路径文件有问题：{e}"))?,
+            generated: None,
+        }),
+        Origin::Rect {
+            rect,
+            base_ms,
+            segs,
+            park,
+        } => {
+            let generated = script::generate(rect, base_ms, segs, park)
+                .map_err(|e| format!("现场生成脚本失败：{e}"))?;
+            Ok(Resolved {
+                paths: generated.paths.clone(),
+                generated: Some(generated),
+            })
+        }
+    }
+}
+
 /// 一次演练的输入。结构体而不是位置参数：七个参数里有三个是「可选/时长」，位置一错
 /// 就是「拿 lead 当 period」。
 pub struct Inputs<'a> {
@@ -210,6 +273,9 @@ pub struct Inputs<'a> {
     pub witness: &'a [hover_log::Line],
     /// 重定基线留的提前量。
     pub lead_ms: u64,
+    /// 分段对账的容差（毫秒）。默认 [`RECON_TOL_MS`]；`--tol` 能改，因为默认值只有 Linux
+    /// 假探针的数据撑着，真机上该多宽没人知道。
+    pub tol_ms: u64,
 }
 
 /// 把整条时间线平移到「`at_ms` + `lead_ms`」。
@@ -251,6 +317,220 @@ pub fn rebase(paths: &[Path], at_ms: u64, lead_ms: u64) -> Result<Vec<Path>, Str
         });
     }
     Ok(out)
+}
+
+/// 分段对账的容差：与 `cursor --product-hover` 同一个默认值（两拍 50 ms）。
+///
+/// 只影响配对，不改任何一行的时刻。真机上产品那一侧的写入由消息驱动，比采样网格晚半拍到
+/// 一拍是常态；容差给小了，表上天天「差」，人就不看了。
+pub const RECON_TOL_MS: u64 = cursor::DEFAULT_SKEW_MS;
+
+/// `--tol` 的下界。0 等于「要求两拍落在同一毫秒上」，真机上不可能，给了只会让整张表天天全差。
+pub const RECON_TOL_MIN_MS: u64 = 1;
+/// `--tol` 的上界。容差一路放大到段间沉降（1500 ms）那个量级，配出来的「对齐」就不再说明什么了。
+pub const RECON_TOL_MAX_MS: u64 = 1_000;
+
+/// `--tol` 落在允许区间里（含两端）。
+pub fn tol_in_range(tol: u64) -> bool {
+    (RECON_TOL_MIN_MS..=RECON_TOL_MAX_MS).contains(&tol)
+}
+
+/// 一段的对账：几何该看见什么、见证在这一段窗口里看见什么、差在哪。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegRecon {
+    pub seg: timing::Seg,
+    /// 段窗口（绝对毫秒，右开：`to_ms` 那一行算下一段）。
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// 几何按段序推出来的进出（绝对毫秒）。
+    pub expected: Vec<hover_log::Line>,
+    /// 见证里落在这一段窗口的行（绝对毫秒）。
+    pub seen: Vec<hover_log::Line>,
+    /// 两边配对的结果。
+    pub check: cursor::CrossCheck,
+}
+
+impl SegRecon {
+    /// 这一段对上了（配齐、也没有多出来的行）。
+    pub fn aligned(&self) -> bool {
+        self.check.clean()
+    }
+
+    /// 一段一行：对齐的报对数与最大偏差，没对上的照 `CrossCheck` 的原话点名缺哪一条。
+    pub fn render(&self) -> String {
+        if self.aligned() {
+            format!(
+                "对齐 {}（{}…{}）：{} 条全对上，最大偏差 {} ms",
+                self.seg.name(),
+                self.from_ms,
+                self.to_ms,
+                self.check.agreed,
+                self.check.max_skew_ms
+            )
+        } else {
+            format!(
+                "差   {}（{}…{}）：几何 {} 条 [{}]、见证 {} 条 [{}]；{}",
+                self.seg.name(),
+                self.from_ms,
+                self.to_ms,
+                self.expected.len(),
+                words(&self.expected),
+                self.seen.len(),
+                words(&self.seen),
+                self.check.summary()
+            )
+        }
+    }
+}
+
+fn words(lines: &[hover_log::Line]) -> String {
+    if lines.is_empty() {
+        return "无".to_string();
+    }
+    lines
+        .iter()
+        .map(|l| format!("{}@{}", l.what.word(), l.at_ms))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 分段对账的产物：要么一段一行，要么一句为什么没有表。
+///
+/// 「没有表」也要有个说法：`--script` 那一路不给 `--rect` 时几何推不出进出，静默留空会让人
+/// 以为四段都对上了。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recon {
+    pub rows: Vec<SegRecon>,
+    pub skipped: Option<String>,
+    /// 这一趟配对用的容差（毫秒）。表头把它写出来：同一份见证换个容差能换出一张不同的表，
+    /// 不写下来就没人知道这张表是按哪把尺量的。
+    pub tol_ms: u64,
+}
+
+impl Default for Recon {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            skipped: None,
+            tol_ms: RECON_TOL_MS,
+        }
+    }
+}
+
+impl Recon {
+    /// 对齐了几段。
+    pub fn aligned(&self) -> usize {
+        self.rows.iter().filter(|r| r.aligned()).count()
+    }
+
+    /// 差了几段。
+    pub fn differs(&self) -> usize {
+        self.rows.len() - self.aligned()
+    }
+
+    /// 对齐的那几段里最大的偏差（毫秒）。一段都没对上时是 `None`。
+    ///
+    /// 这是「容差该定多少」手上唯一能拿到的实测值。容差只管配对、不改任何时刻，所以真机上
+    /// 把它跟 [`RECON_TOL_MS`] 摆一起看一眼，就知道默认值给小了还是够用。
+    pub fn widest(&self) -> Option<u64> {
+        self.rows
+            .iter()
+            .filter(|r| r.aligned())
+            .map(|r| r.check.max_skew_ms)
+            .max()
+    }
+
+    /// 整张表（含表头那句口径）。没有行、也没有跳过理由时返回空串。
+    pub fn report(&self) -> String {
+        if self.rows.is_empty() {
+            return match &self.skipped {
+                Some(why) => format!("分段对账：跳过（{why}）\n"),
+                None => String::new(),
+            };
+        }
+        let mut text = format!(
+            "分段对账（几何按段序推、段间指针状态带过去；第一段按「开跑前指针不在岛上」起算；\
+             容差 {} ms）：\n",
+            self.tol_ms
+        );
+        for row in &self.rows {
+            text.push_str("  ");
+            text.push_str(&row.render());
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "  {} 段里 {} 对齐 / {} 差（容差 {} ms 只影响配对、不改时刻；判据仍以 `check h` 为准，\
+             这张表只回答差在哪一段）\n",
+            self.rows.len(),
+            self.aligned(),
+            self.differs(),
+            self.tol_ms
+        ));
+        if let Some(widest) = self.widest() {
+            text.push_str(&format!(
+                "  本趟见证最大偏差 {widest} ms：真机上拿它跟容差摆一起，就知道 `--tol` 该不该动\n"
+            ));
+        }
+        text
+    }
+}
+
+/// 按段序把几何与见证配起来。
+///
+/// 段与段之间**带着指针状态**（[`cursor::end_inside`] → [`cursor::crossings_from`]）：上一段
+/// 把指针留在岛心时，这一段的段首不该凭空多出一条 `enter`。第一段的状态无从得知，按「开跑前
+/// 指针不在岛上」起算，表头把这条假设写出来 —— 猜错的表现是第一段多出一条「几何该看见、
+/// 产品没写」，而后面几段照常，人一眼能认出来。
+///
+/// 见证按 [`Window`] 右开切（与 `compose` 同一套边界），所以同一行不会被两段各算一次。
+///
+/// `tol_ms` 只交给 [`cursor::cross_check`] 定配对，几何与见证两边的时刻一个都不动。
+pub fn reconcile(
+    plan: &Plan,
+    paths: &[Path],
+    rect: Rect,
+    witness: &[hover_log::Line],
+    tol_ms: u64,
+) -> Recon {
+    if paths.len() != plan.windows.len() {
+        return Recon {
+            rows: Vec::new(),
+            skipped: Some(format!(
+                "段数 {} 与时间表的窗口数 {} 对不上，配不出表",
+                paths.len(),
+                plan.windows.len()
+            )),
+            tol_ms,
+        };
+    }
+    let mut inside = false;
+    let mut rows = Vec::with_capacity(paths.len());
+    for (path, window) in paths.iter().zip(plan.windows.iter()) {
+        let expected: Vec<hover_log::Line> = cursor::crossings_from(path, rect, inside)
+            .into_iter()
+            .map(|l| hover_log::Line::new(path.base_ms + l.at_ms, l.what))
+            .collect();
+        let seen: Vec<hover_log::Line> = witness
+            .iter()
+            .filter(|l| l.at_ms >= window.from_ms && l.at_ms < window.to_ms)
+            .copied()
+            .collect();
+        let check = cursor::cross_check(&expected, &seen, tol_ms);
+        inside = cursor::end_inside(path, rect);
+        rows.push(SegRecon {
+            seg: path.seg,
+            from_ms: window.from_ms,
+            to_ms: window.to_ms,
+            expected,
+            seen,
+            check,
+        });
+    }
+    Recon {
+        rows,
+        skipped: None,
+        tol_ms,
+    }
 }
 
 /// 跑一遍：重定基线 → 编表 → 采集 → 清场 → 回读 → 见证 → 合成。
@@ -334,6 +614,17 @@ pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
             windows.len()
         ),
     );
+
+    // 分段对账放在回读之后：两份文件先证明自己没毛病，再拿见证去配几何，否则配出来的差异
+    // 分不清是采集器写坏了还是岛没看见。
+    drill.recon = match inputs.island {
+        Some(rect) => reconcile(&plan, &shifted, rect, inputs.witness, inputs.tol_ms),
+        None => Recon {
+            rows: Vec::new(),
+            skipped: Some("没给 `--rect`，不知道岛体在哪，几何推不出进出".to_string()),
+            tol_ms: inputs.tol_ms,
+        },
+    };
 
     let inside: Vec<hover_log::Line> = inputs
         .witness
@@ -474,6 +765,153 @@ pub fn seg_names(text: &str) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
+/// 一个证据目录里的固定文件名 —— 真机跑完整个目录拷回来，不必再猜哪份是哪份。
+pub const EVID_SCRIPT: &str = "script.txt";
+pub const EVID_BEATS: &str = "beats.txt";
+pub const EVID_WINDOWS: &str = "windows.txt";
+pub const EVID_TIMING: &str = "timing.txt";
+pub const EVID_REPORT: &str = "report.txt";
+pub const EVID_INDEX: &str = "index.txt";
+
+/// 证据目录里的一件：固定文件名、一句人话说明、正文。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvFile {
+    pub name: &'static str,
+    pub what: String,
+    pub text: String,
+}
+
+/// 这一趟的证据：有正文的那几件，外加「该有而没有」的那几件。
+///
+/// 缺件要单独记，不许静默少写一个文件：真机上少一份拍文件，看目录的人只会以为「本来就不产这个」。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Evidence {
+    pub files: Vec<EvFile>,
+    /// 文件名 + 为什么没有。
+    pub missing: Vec<(&'static str, String)>,
+}
+
+impl Evidence {
+    /// 有正文的几件加起来的字节数（不算清单自己）。
+    pub fn bytes(&self) -> usize {
+        self.files.iter().map(|f| f.text.len()).sum()
+    }
+
+    /// 清单正文：件数、各自字节与说明、缺件原因。判定结论在 `report.txt` 里，这里不重复。
+    pub fn index(&self) -> String {
+        let mut text = format!(
+            "drill 证据：{} 件 / 共 {} B\n",
+            self.files.len(),
+            self.bytes()
+        );
+        for f in &self.files {
+            text.push_str(&format!(
+                "  {:<12}{:>8} B  {}\n",
+                f.name,
+                f.text.len(),
+                f.what
+            ));
+        }
+        if self.missing.is_empty() {
+            text.push_str("  缺件：无\n");
+        } else {
+            let why: Vec<String> = self
+                .missing
+                .iter()
+                .map(|(name, reason)| format!("{name}（{reason}）"))
+                .collect();
+            text.push_str(&format!(
+                "  缺件 {}：{}\n",
+                self.missing.len(),
+                why.join("、")
+            ));
+        }
+        text
+    }
+}
+
+/// 把这一趟的产物收成一份证据。
+///
+/// 脚本正文永远有（人手写的那份，或现场生成的那份都行）—— 真机上出了问题，人得能拿回当初跑的
+/// 是哪个脚本，而不是凭命令行长什么样反推坐标。报表也永远有：它就是 [`Drill::report`] 的全文，
+/// 含分段对账，缺了它目录里只剩三份没有结论的中间文件。
+pub fn evidence(script_text: &str, drill: &Drill) -> Evidence {
+    let mut files = vec![EvFile {
+        name: EVID_SCRIPT,
+        what: "脚本正文（这一趟真跑的那份）".to_string(),
+        text: script_text.to_string(),
+    }];
+    let mut missing = Vec::new();
+
+    if drill.beats.is_empty() {
+        missing.push((EVID_BEATS, "采集没产拍文件".to_string()));
+    } else {
+        files.push(EvFile {
+            name: EVID_BEATS,
+            what: drill
+                .summary
+                .as_ref()
+                .map(|s| s.line())
+                .unwrap_or_else(|| "拍文件".to_string()),
+            text: drill.beats.clone(),
+        });
+    }
+    if drill.windows.is_empty() {
+        missing.push((EVID_WINDOWS, "采集没产窗口文件".to_string()));
+    } else {
+        files.push(EvFile {
+            name: EVID_WINDOWS,
+            what: "段窗口（`compose` 按这个切片）".to_string(),
+            text: drill.windows.clone(),
+        });
+    }
+    if drill.timing.is_empty() {
+        missing.push((
+            EVID_TIMING,
+            "没合成出采样文本（卡在前面某一步）".to_string(),
+        ));
+    } else {
+        files.push(EvFile {
+            name: EVID_TIMING,
+            what: "采样文本（`check h` 吃这份）".to_string(),
+            text: drill.timing.clone(),
+        });
+    }
+    files.push(EvFile {
+        name: EVID_REPORT,
+        what: "报表全文（含分段对账与结论句）".to_string(),
+        text: drill.report(),
+    });
+    Evidence { files, missing }
+}
+
+/// 把证据写进一个目录：先建目录，再按固定名字逐件落盘，清单最后写。
+///
+/// 清单最后写是有意的：中途失败（盘满、目录没权限）时目录里不会留一份「说全都有」的清单，
+/// 看目录的人只会看到少文件，而不是看到一份骗人的清单。
+pub fn write_evidence(
+    dir: &std::path::Path,
+    script_text: &str,
+    drill: &Drill,
+) -> Result<Vec<(String, u64)>, String> {
+    let ev = evidence(script_text, drill);
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("证据目录写不了：建不了 `{}`（{e}）", dir.display()))?;
+    let mut wrote = Vec::new();
+    for f in &ev.files {
+        let path = dir.join(f.name);
+        std::fs::write(&path, &f.text)
+            .map_err(|e| format!("证据目录写不了：`{}`（{e}）", path.display()))?;
+        wrote.push((f.name.to_string(), f.text.len() as u64));
+    }
+    let index = ev.index();
+    let path = dir.join(EVID_INDEX);
+    std::fs::write(&path, &index)
+        .map_err(|e| format!("证据目录写不了：`{}`（{e}）", path.display()))?;
+    wrote.push((EVID_INDEX.to_string(), index.len() as u64));
+    Ok(wrote)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +1038,7 @@ mod tests {
             island,
             witness,
             lead_ms: DEFAULT_LEAD_MS,
+            tol_ms: RECON_TOL_MS,
         }
     }
 
@@ -791,5 +1230,371 @@ mod tests {
         let mut probe = Fake::new(0);
         let drill = run(inputs(&paths, &witness, Some(rect())), &mut probe);
         assert_eq!(seg_names(&drill.timing), vec!["expand"]);
+    }
+
+    #[test]
+    fn 现场生成能吃矩形与段名() {
+        let segs = [Seg::Expand, Seg::Collapse];
+        let got = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: None,
+        })
+        .expect("现场生成");
+        assert_eq!(got.paths.len(), 2, "段序与段数原样保留");
+        assert_eq!(got.paths[0].seg, Seg::Expand);
+        assert_eq!(got.paths[1].seg, Seg::Collapse);
+        let generated = got.generated.expect("生成的那份正文要留下");
+        assert!(
+            generated.text.contains("seg=collapse"),
+            "{}",
+            generated.text
+        );
+        // 跨段间隔只由生成器给：上一段跨度 + 沉降。
+        assert_eq!(
+            got.paths[1].base_ms - got.paths[0].base_ms,
+            got.paths[0].span_ms() + script::SEG_GAP_MS
+        );
+    }
+
+    #[test]
+    fn 现场生成的段序按人给的来() {
+        let segs = [Seg::Blip, Seg::Expand];
+        let got = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: 5_000,
+            segs: &segs,
+            park: Some(script::Park::Right),
+        })
+        .expect("现场生成");
+        assert_eq!(
+            got.paths.iter().map(|p| p.seg).collect::<Vec<_>>(),
+            vec![Seg::Blip, Seg::Expand],
+            "生成器不许替人排序"
+        );
+        assert_eq!(got.paths[0].base_ms, 5_000, "第一段落在给的 base 上");
+    }
+
+    #[test]
+    fn 现场生成一段都不给就报错() {
+        let err = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: script::LEAD_MS,
+            segs: &[],
+            park: None,
+        })
+        .expect_err("该拒");
+        assert!(err.contains("现场生成脚本失败"), "{err}");
+    }
+
+    #[test]
+    fn 现场生成不补写坏的基点() {
+        let segs = [Seg::Expand];
+        let err = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: 0,
+            segs: &segs,
+            park: None,
+        })
+        .expect_err("该拒");
+        assert!(err.contains("base"), "{err}");
+    }
+
+    #[test]
+    fn 手写脚本解不开要点名来源() {
+        let err = resolve(Origin::Text("seg=expand\n")).expect_err("该拒");
+        assert!(err.contains("路径文件有问题"), "{err}");
+    }
+
+    #[test]
+    fn 现场生成的展开段在假岛上真能走完整条链() {
+        // 生成器算出来的进出点是几何值，这里换成假岛再走一遍：坐标真进得去、清场真能收回。
+        let segs = [Seg::Expand];
+        let got = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: None,
+        })
+        .expect("现场生成");
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&got.paths, &[], Some(rect())), &mut probe);
+        assert_eq!(drill.first_trouble, None, "{}", drill.report());
+        let tracks = timing::tracks(&drill.timing).expect("采样文本能解");
+        let ex = tracks
+            .iter()
+            .find(|t| t.seg() == Some(Seg::Expand))
+            .expect("展开段");
+        assert!(
+            timing::expand_track_verdict(ex).is_pass(),
+            "{}",
+            drill.report()
+        );
+        assert_eq!(
+            probe.last,
+            Some((rect().x + rect().w / 2, rect().y + rect().h + PARK_GAP_PX))
+        );
+    }
+
+    /// 生成一段链（名义 base 1000）并编好时间表：对账测试按它算绝对毫秒。
+    fn chain(segs: &[Seg]) -> (Vec<Path>, Plan) {
+        let got = script::generate(rect(), script::LEAD_MS, segs, None).expect("生成");
+        let plan = collect::plan(&got.paths, collect::DEFAULT_PERIOD_MS).expect("编表");
+        (got.paths, plan)
+    }
+
+    #[test]
+    fn 分段对账把上一段留在岛上的状态带过去() {
+        let (paths, plan) = chain(&[Seg::Expand, Seg::Collapse]);
+        let recon = reconcile(&plan, &paths, rect(), &[], RECON_TOL_MS);
+        // 展开：从岛左外侧进来，进来之后一直停着 —— 只有一条 enter（x 从 624 挪到 864 要 72 ms）。
+        assert_eq!(
+            recon.rows[0].expected,
+            vec![Line::new(1_072, Witness::Enter)]
+        );
+        // 收回：段首指针就在岛心（上一段留的），产品那边没有发生转换，几何也不许凭空记一条。
+        assert_eq!(recon.rows[1].from_ms, 3_300);
+        assert_eq!(
+            recon.rows[1].expected,
+            vec![Line::new(4_129, Witness::Leave)],
+            "段首多出 enter 就是把状态丢了"
+        );
+        // 孤立口径会给段首加一条 enter —— 两种口径的差别正是这一条，混用就会误报第一段。
+        assert_eq!(
+            cursor::crossings(&paths[1], rect()),
+            vec![Line::new(0, Witness::Enter), Line::new(829, Witness::Leave)]
+        );
+    }
+
+    #[test]
+    fn 分段对账把差的那一段点名() {
+        let (paths, plan) = chain(&[Seg::Expand, Seg::Collapse]);
+        // 见证只写了展开那一条：收回那一段一条都没写。
+        let witness = [Line::new(1_072, Witness::Enter)];
+        let recon = reconcile(&plan, &paths, rect(), &witness, RECON_TOL_MS);
+        assert_eq!(recon.aligned(), 1);
+        assert_eq!(recon.differs(), 1);
+        assert!(recon.rows[0].aligned(), "{}", recon.rows[0].render());
+        assert!(!recon.rows[1].aligned());
+        let line = recon.rows[1].render();
+        assert!(line.starts_with("差   collapse"), "{line}");
+        assert!(line.contains("leave@4129"), "{line}");
+        assert!(line.contains("产品没写"), "{line}");
+        // 表里两段都要出现，合计一句点明几段差。
+        let text = recon.report();
+        assert!(text.contains("2 段里 1 对齐 / 1 差"), "{text}");
+    }
+
+    #[test]
+    fn 分段对账的窗口是右开的() {
+        let (paths, plan) = chain(&[Seg::Expand, Seg::Collapse]);
+        // 段尾那一行属于「谁也不属于」（两段之间有 1500 ms 沉降），段首那一行属于这一段。
+        let witness = [
+            Line::new(1_800, Witness::Enter),
+            Line::new(3_300, Witness::Leave),
+        ];
+        let recon = reconcile(&plan, &paths, rect(), &witness, RECON_TOL_MS);
+        assert!(recon.rows[0].seen.is_empty(), "段尾那一行不许算进本段");
+        assert_eq!(recon.rows[1].seen, vec![Line::new(3_300, Witness::Leave)]);
+    }
+
+    #[test]
+    fn 容差只管配对不改时刻() {
+        let (paths, plan) = chain(&[Seg::Expand, Seg::Collapse]);
+        // 见证晚 60 ms 才写：几何说 1 072，产品写 1 132。
+        let witness = [
+            Line::new(1_132, Witness::Enter),
+            Line::new(4_189, Witness::Leave),
+        ];
+        let tight = reconcile(&plan, &paths, rect(), &witness, 50);
+        assert_eq!(
+            tight.aligned(),
+            0,
+            "60 ms 的偏差在 50 ms 容差下不该算对上：{}",
+            tight.report()
+        );
+        let loose = reconcile(&plan, &paths, rect(), &witness, 80);
+        assert_eq!(loose.aligned(), 2, "{}", loose.report());
+        // 容差只进配对：两侧的时刻、段窗口一条都不许跟着动。
+        assert_eq!(loose.rows[0].expected, tight.rows[0].expected);
+        assert_eq!(loose.rows[0].seen, tight.rows[0].seen);
+        assert_eq!(loose.rows[0].from_ms, tight.rows[0].from_ms);
+        assert_eq!(loose.rows[1].to_ms, tight.rows[1].to_ms);
+    }
+
+    #[test]
+    fn 对账表把头一句的容差和本趟最大偏差都写出来() {
+        let (paths, plan) = chain(&[Seg::Expand, Seg::Collapse]);
+        let witness = [
+            Line::new(1_112, Witness::Enter),
+            Line::new(4_189, Witness::Leave),
+        ];
+        let recon = reconcile(&plan, &paths, rect(), &witness, 80);
+        assert_eq!(recon.tol_ms, 80);
+        assert_eq!(recon.widest(), Some(60), "两段偏差 40 / 60，取大的那个");
+        let text = recon.report();
+        assert!(text.contains("容差 80 ms"), "{text}");
+        assert!(text.contains("最大偏差 60 ms"), "{text}");
+        // 默认容差下同一个 widest 不变：它量的是见证，不是尺子。
+        let tight = reconcile(&plan, &paths, rect(), &witness, 25);
+        assert_eq!(tight.widest(), None, "一段都没对上时没有实测值可报");
+        assert!(
+            !tight.report().contains("本趟见证最大偏差"),
+            "{}",
+            tight.report()
+        );
+    }
+
+    #[test]
+    fn 容差区间把两端都算进来() {
+        assert!(!tol_in_range(0), "0 等于要求同一毫秒");
+        assert!(tol_in_range(RECON_TOL_MIN_MS));
+        assert!(tol_in_range(RECON_TOL_MS), "默认值必须在区间里");
+        assert!(tol_in_range(RECON_TOL_MAX_MS));
+        assert!(!tol_in_range(RECON_TOL_MAX_MS + 1));
+    }
+
+    #[test]
+    fn 没给矩形的对账说明为什么没有表() {
+        let paths = expand_script();
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&paths, &[], None), &mut probe);
+        assert!(drill.recon.rows.is_empty());
+        assert!(
+            drill
+                .recon
+                .skipped
+                .as_deref()
+                .unwrap_or("")
+                .contains("--rect"),
+            "{:?}",
+            drill.recon.skipped
+        );
+        assert!(
+            drill.report().contains("分段对账：跳过"),
+            "{}",
+            drill.report()
+        );
+    }
+
+    #[test]
+    fn 整条链跑完报表里带着四段对账() {
+        let (paths, _plan) = chain(&script::segments());
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&paths, &[], Some(rect())), &mut probe);
+        assert!(drill.first_trouble.is_none(), "{}", drill.report());
+        assert_eq!(drill.recon.rows.len(), 4, "{}", drill.report());
+        // 一句见证都没给：四段全差，表里得四行都点名，不许只报一句「未核实」。
+        assert_eq!(drill.recon.aligned(), 0);
+        assert_eq!(drill.recon.differs(), 4);
+        let text = drill.report();
+        for seg in ["expand", "collapse", "sweep", "blip"] {
+            assert!(text.contains(seg), "{text}");
+        }
+        assert!(text.contains("4 段里 0 对齐 / 4 差"), "{text}");
+        assert!(
+            text.contains("第一段按「开跑前指针不在岛上」起算"),
+            "{text}"
+        );
+    }
+
+    /// 测试用临时目录：名字带进程号 + 用例名，避免并行跑时互相踩。
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("vrig-evidence-{}-{tag}", std::process::id()))
+    }
+
+    #[test]
+    fn 证据目录把这一趟的产物按固定名字摆好() {
+        let (paths, _plan) = chain(&script::segments());
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&paths, &[], Some(rect())), &mut probe);
+        assert!(drill.has_timing(), "{}", drill.report());
+        let ev = evidence("脚本正文", &drill);
+        let names: Vec<&str> = ev.files.iter().map(|f| f.name).collect();
+        assert_eq!(
+            names,
+            vec![
+                EVID_SCRIPT,
+                EVID_BEATS,
+                EVID_WINDOWS,
+                EVID_TIMING,
+                EVID_REPORT
+            ],
+            "顺序固定，脚本在最前、报表在最后"
+        );
+        assert!(ev.missing.is_empty(), "{:?}", ev.missing);
+        // 报表那份就是 Drill::report 的全文，不是另攒一段摘要。
+        let report = ev
+            .files
+            .iter()
+            .find(|f| f.name == EVID_REPORT)
+            .map(|f| f.text.clone())
+            .expect("报表");
+        assert_eq!(report, drill.report());
+        assert!(report.contains("分段对账"), "{report}");
+        let index = ev.index();
+        assert!(index.starts_with("drill 证据：5 件"), "{index}");
+        assert!(index.contains("script.txt"), "{index}");
+        assert!(index.contains("缺件：无"), "{index}");
+        assert_eq!(
+            ev.bytes(),
+            ev.files.iter().map(|f| f.text.len()).sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn 证据目录点名缺件而不是静默少文件() {
+        // 一步没跑：只有脚本可交，其余三份都得作为「缺件」点名，并说清为什么。
+        let ev = evidence("脚本正文", &Drill::default());
+        let names: Vec<&str> = ev.files.iter().map(|f| f.name).collect();
+        assert_eq!(names, vec![EVID_SCRIPT, EVID_REPORT]);
+        assert_eq!(ev.missing.len(), 3, "{:?}", ev.missing);
+        let index = ev.index();
+        assert!(index.starts_with("drill 证据：2 件"), "{index}");
+        assert!(index.contains("缺件 3"), "{index}");
+        assert!(index.contains("beats.txt（采集没产拍文件）"), "{index}");
+        assert!(index.contains("timing.txt（没合成出采样文本"), "{index}");
+        // 空正文不算「有」：`has_files` 与这里的口径必须一致。
+        assert!(!Drill::default().has_files());
+    }
+
+    #[test]
+    fn 证据目录真落盘且清单把每件都写上() {
+        let (paths, _plan) = chain(&[Seg::Expand]);
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&paths, &[], Some(rect())), &mut probe);
+        let dir = temp_dir("落盘");
+        let _ = std::fs::remove_dir_all(&dir);
+        let wrote = write_evidence(&dir, "脚本正文", &drill).expect("写证据");
+        assert_eq!(wrote.len(), 6, "五件产物 + 清单");
+        assert_eq!(wrote.last().map(|(n, _)| n.as_str()), Some(EVID_INDEX));
+        for (name, bytes) in &wrote {
+            let got = std::fs::metadata(dir.join(name)).expect(name);
+            assert_eq!(got.len(), *bytes, "{name} 落盘的字节与清单不一致");
+        }
+        let index = std::fs::read_to_string(dir.join(EVID_INDEX)).expect("读清单");
+        for (name, _) in &wrote[..5] {
+            assert!(index.contains(name.as_str()), "清单里少了 {name}：{index}");
+        }
+        let script = std::fs::read_to_string(dir.join(EVID_SCRIPT)).expect("读脚本");
+        assert_eq!(script, "脚本正文");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 证据目录写不了时点名目录() {
+        // 拿一个普通文件当目录用：`create_dir_all` 必然失败，错误里得带路径，不然真机上不知道是哪个目录。
+        let blocker = temp_dir("挡路");
+        let _ = std::fs::remove_dir_all(&blocker);
+        if let Some(parent) = blocker.parent() {
+            std::fs::create_dir_all(parent).expect("建父目录");
+        }
+        std::fs::write(&blocker, b"not a dir").expect("写挡路文件");
+        let dir = blocker.join("evidence");
+        let err = write_evidence(&dir, "脚本正文", &Drill::default()).expect_err("应该失败");
+        assert!(err.starts_with("证据目录写不了："), "{err}");
+        assert!(err.contains("evidence"), "{err}");
+        let _ = std::fs::remove_file(&blocker);
     }
 }

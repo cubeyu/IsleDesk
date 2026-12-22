@@ -24,6 +24,9 @@
 //!   岛没收到（产品的缺陷），本层分不出来，所以只报「对不上 + 差在哪」，由人去看。
 //! - **1 ms 步进不猜插值**：两点之间按整数线性插值逐毫秒判是否在矩形内；插值截断误差 ≤1 px，
 //!   与右开边界一起，落在 50 ms 的默认容差里。
+//! - **段首状态是传进来的，不是猜的**：孤立一段不知道指针开跑前在哪，按第一点定
+//!   （[`crossings`]）；串起来跑的一排段知道上一段把指针留在哪，把状态带过去
+//!   （[`crossings_from`] + [`end_inside`]）。两种口径在「段首那一刻」不同，别混用。
 //!
 //! 脚本行格式（四个键，顺序无关，多一个不认识即整行作废）：
 //!
@@ -276,11 +279,46 @@ pub fn crossings(path: &Path, rect: Rect) -> Vec<Line> {
     let Some(first) = path.points.first() else {
         return out;
     };
-    let mut inside = rect.contains(first.x, first.y);
+    let inside = rect.contains(first.x, first.y);
     if inside {
         out.push(Line::new(first.at_ms, Witness::Enter));
     }
-    for t in (first.at_ms + 1)..=path.span_ms() {
+    scan(path, rect, inside, first.at_ms, &mut out);
+    out
+}
+
+/// 段首之前指针在不在岛上由外面告诉时的越线推算。
+///
+/// [`crossings`] 是**孤立一段**的口径：段首状态不知道，就按第一点定，段首那一刻只有它在岛内
+/// 才记一条 `enter`。串起来跑的一排段不能这么算 —— 上一段把指针留在岛心，这一段头一个点在
+/// 岛内，产品那边压根没有发生转换、什么都不会写，而按孤立口径几何会多出一条
+/// 「该看见 `enter@段首`」。真机上「差在哪一段」正是会被这一条带偏：指针一动没动，表上却
+/// 写着第一段就对不上，后面真正差的那一段反而被淹了。
+///
+/// 所以段首状态改成参数：它与第一点的内外**不一致**时，在 `first.at_ms` 记一条转换
+/// （指针是被搬过去的，那一瞬确实发生了进出）；一致时什么都不记。
+pub fn crossings_from(path: &Path, rect: Rect, inside_before: bool) -> Vec<Line> {
+    let mut out = Vec::new();
+    let Some(first) = path.points.first() else {
+        return out;
+    };
+    let mut inside = inside_before;
+    let now = rect.contains(first.x, first.y);
+    if now != inside {
+        let what = if now { Witness::Enter } else { Witness::Leave };
+        out.push(Line::new(first.at_ms, what));
+        inside = now;
+    }
+    scan(path, rect, inside, first.at_ms, &mut out);
+    out
+}
+
+/// 从 `from_ms + 1` 扫到段尾，按 1 ms 步进记内外翻转。
+///
+/// 两个入口共用这一段：进出两种口径只在「段首那一刻记不记」上不同，往后逐毫秒的判法必须是
+/// 同一份，否则同一段路径算出来的 `leave` 时刻会因入口不同而差几毫秒。
+fn scan(path: &Path, rect: Rect, mut inside: bool, from_ms: u64, out: &mut Vec<Line>) {
+    for t in (from_ms + 1)..=path.span_ms() {
         let Some(at) = point_at(path, t) else {
             break;
         };
@@ -291,7 +329,16 @@ pub fn crossings(path: &Path, rect: Rect) -> Vec<Line> {
             inside = now;
         }
     }
-    out
+}
+
+/// 一段走完之后指针在不在岛内：下一段拿它当段首状态。
+///
+/// 取最后一个点的位置：`span_ms` 就是最后一个点的 `at_ms`，段尾那一刻没有别的插值可能。
+pub fn end_inside(path: &Path, rect: Rect) -> bool {
+    path.points
+        .last()
+        .map(|p| rect.contains(p.x, p.y))
+        .unwrap_or(false)
 }
 
 /// 把产品写的绝对刻度行搬进段内相对：`[开始, 段尾]` 之外的行丢掉。
@@ -495,6 +542,38 @@ mod tests {
         assert_eq!(got[0], (0, Witness::Enter), "开跑时光标就压在岛上");
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got[1].1, Witness::Leave);
+    }
+
+    #[test]
+    fn 段首状态带进来说明指针早就在岛上() {
+        // 上一段把指针留在岛心，这一段头一个点还在岛心：产品那边没有发生转换，一行都不写。
+        let p = path(Seg::Collapse, &[(0, 960, 18), (200, 960, 90)]);
+        let got = words(&crossings_from(&p, rect(), true));
+        assert_eq!(got.len(), 1, "只该剩离开那一条：{got:?}");
+        assert_eq!(got[0].1, Witness::Leave);
+        // 孤立口径会把段首那一下记成进入 —— 两种口径的差别就在这里，别混用。
+        assert_eq!(words(&crossings(&p, rect())).len(), 2);
+    }
+
+    #[test]
+    fn 段首状态不一致时在段首记一条转换() {
+        // 上一段留在岛内，这一段头一个点已经在岛外：指针是被搬过去的，那一瞬确实出界。
+        let p = path(
+            Seg::Expand,
+            &[(0, 1900, 10), (100, 960, 10), (800, 960, 10)],
+        );
+        let got = words(&crossings_from(&p, rect(), true));
+        assert_eq!(got[0], (0, Witness::Leave), "{got:?}");
+        assert_eq!(got.len(), 2, "离开一次、再进来一次：{got:?}");
+        assert_eq!(got[1].1, Witness::Enter);
+        assert!(end_inside(&p, rect()), "走完停在岛心");
+        assert!(
+            !end_inside(
+                &path(Seg::Sweep, &[(0, 700, 10), (40, 960, 10), (80, 700, 10)]),
+                rect()
+            ),
+            "划过那一段走完在岛外"
+        );
     }
 
     #[test]

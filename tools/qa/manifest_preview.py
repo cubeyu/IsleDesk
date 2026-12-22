@@ -21,8 +21,11 @@
      job 抓（第六十七批就是这么逮到两处真缺陷的）。msvc 目标没装时不静默跳过，
      直接判红并说清装哪个。
 
-不支持「删文件」：清单只表达写与改。上游 make_manifest.py 用 diff --name-only
-取路径，删掉的文件会先在 ls-tree 那一步 assert 掉，到不了这里。
+落树这一支认「删文件」：step 里可带 `dels: [{path, mode, sha}]`（sha 是 base 里被删掉
+的那个 blob，Git Data API 侧靠 tree 条目 sha:null 表达）。四条断言：结构合规、与 files
+不重叠、base 树里真有这份内容、落树后它必须真没了。但这个仓库的推送脚本
+`apply-merges.ps1` 还没写过 dels（那份在 VIBEBOOK 上，vm 摸不到），所以清单带删除时
+默认判红，只验不推要显式加 `--allow-dels`。
 
 用法：
     python3 tools/qa/manifest_preview.py <manifest.json>
@@ -110,8 +113,13 @@ def check_shape(m):
                 raise Bad(f"step {i} {k} 不是 40 位 sha")
         if not isinstance(s["files"], list):
             raise Bad(f"step {i} files 不是数组")
-        if not s["files"]:
-            raise Bad(f"step {i} files 为空")
+        dels = s.get("dels", [])
+        if dels is None:
+            dels = []
+        if not isinstance(dels, list):
+            raise Bad(f"step {i} dels 不是数组")
+        if not s["files"] and not dels:
+            raise Bad(f"step {i} files 与 dels 都为空")
 
 
 def check_path(path):
@@ -154,6 +162,55 @@ def check_files(step):
                       f"    实际 sha {got}（{len(raw)} 字节）")
         out.append((path, f["mode"], raw))
     return out
+
+
+def check_dels(step, file_paths):
+    """逐条核删除条目，返回 [(path, mode, sha)]。
+
+    删除条目只记「base 里原本是哪一份」（mode + blob sha），不带内容 —— Git Data API
+    靠 POST /git/trees 里 sha:null 表达删除。同一路径既写又删是自相矛盾的清单。
+    """
+    seen = {}
+    out = []
+    for f in step.get("dels") or []:
+        if not isinstance(f, dict):
+            raise Bad("dels 里有非对象元素")
+        for k in ("path", "mode", "sha"):
+            if k not in f:
+                raise Bad(f"删除条目缺字段 {k}：{f.get('path')!r}")
+        path = check_path(f["path"])
+        if path in seen:
+            raise Bad(f"同一步里删除 path 重复：{path}")
+        if path in file_paths:
+            raise Bad(f"同一路径既要写又要删：{path}（清单自己在打架）")
+        seen[path] = True
+        if f["mode"] not in MODES:
+            raise Bad(f"删除条目的 mode 不在白名单：{path} → {f['mode']}")
+        if not is_sha(f["sha"]):
+            raise Bad(f"删除条目的 sha 不是 40 位十六进制：{path}")
+        out.append((path, f["mode"], f["sha"]))
+    return out
+
+
+def check_dels_against_base(repo, base, dels):
+    """要删的东西在 base 树里必须真有，而且就是清单说的那一份。
+
+    对不上有两种现实来源：清单是在另一个 main 头上生成的；或者那个文件在生成清单
+    之后又被改过/删过了。两种情况下推上去的树都不是预演过的那棵。
+    """
+    if not dels:
+        return
+    have = tree_entries(repo, base)
+    for path, mode, sha in dels:
+        ent = have.get(path)
+        if ent is None:
+            raise Bad(f"清单说删 {path}，但 base 树里没有这个文件"
+                      f"（删一个不存在的东西 = 清单看的是另一棵 base）")
+        if ent != (mode, sha):
+            raise Bad(f"清单说删 {path}，但 base 里的不是这个内容\n"
+                      f"    清单 {mode} {sha[:8]}\n"
+                      f"    实际 {ent[0]} {ent[1][:8]}"
+                      "（生成清单之后那个文件又改过？）")
 
 
 def tree_entries(repo, treeish):
@@ -201,13 +258,17 @@ def drop_worktree(repo, work, keep):
     git(repo, "worktree", "prune", check=False)
 
 
-def apply_step(repo, work, step, files):
+def apply_step(repo, work, step, files, dels):
     for path, mode, raw in files:
         dst = work / path
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(raw)
         if mode == "100755":
             dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    for path, _mode, _sha in dels:
+        dst = work / path
+        if dst.exists():
+            dst.unlink()                    # 删真了 git add -A 才会把删除记进索引
     git(work, "add", "-A")
     p = git(work, "write-tree")
     got = p.stdout.strip()
@@ -226,24 +287,63 @@ def apply_step(repo, work, step, files):
         if ent != (mode, want_sha):
             raise Bad(f"预演树里的 {path} 不对：{ent[0]} {ent[1][:8]}"
                       f" ≠ 清单 {mode} {want_sha[:8]}")
+    # 删除的那一半单独核：树里还留着它 = 这一条删除没落到树上（POST /git/trees 那边
+    # 得给 sha:null 才算删，少写一条就静默成「什么都没删」）。
+    for path, _mode, _sha in dels:
+        if path in have:
+            raise Bad(f"清单说删 {path}，但预演树里还在：{have[path][0]} "
+                      f"{have[path][1][:8]}")
     diff_entries(want, have, "落树复算")
     return got
 
 
-def msvc_target_installed():
-    """msvc 目标装没装。rustup 不在就返回 None（说不清，不装懂）。"""
-    p = subprocess.run(["rustup", "target", "list", "--installed"],
-                       capture_output=True, text=True)
+def gate_env(target_dir):
+    """门禁子进程的环境。PATH 前面挂上 ~/.cargo/bin —— 这一份同时给 rustup 探测
+    和 cargo 五步用，两边才不会各看一个 rustup。"""
+    env = dict(os.environ)
+    env["CARGO_TARGET_DIR"] = str(target_dir)
+    env.setdefault("PATH", "")
+    env["PATH"] = os.path.expanduser("~/.cargo/bin") + ":" + env["PATH"]
+    return env
+
+
+def msvc_target_installed(env):
+    """msvc 目标装没装。rustup 不在就返回 None（说不清，不装懂）。
+
+    两处踩过：
+    - rustup 根本不在时 subprocess 抛 FileNotFoundError，不走退出码 —— 异常原先
+      一路穿到 main 的 ``except FileNotFoundError``，被报成「清单文件读不到」rc 2，
+      「缺 rustup」这条判红分支永远走不到。
+    - 原先这里不带 env，探的是调用者的 PATH，而 cargo 五步用的是 run_gate 里那份
+      挂过 ~/.cargo/bin 的。两边不是一个 rustup，探测结论就管不住真正跑的那两步。
+    两处都是第九十五批负控第 14、15 条造出来才看见的。
+    """
+    try:
+        p = subprocess.run(["rustup", "target", "list", "--installed"],
+                           capture_output=True, text=True, env=env)
+    except OSError:
+        return None
     if p.returncode != 0:
         return None
     return MSVC_TARGET in p.stdout.split()
 
 
+def cargo_installed(env):
+    """cargo 在不在。按 gate 自己那份 PATH 找，跟下面五次 subprocess 看的是同一处。
+
+    原先没有这一道：cargo 不在时 subprocess.run 抛 FileNotFoundError，穿透到 main 的
+    兜底被报成「清单文件读不到：[Errno 2] … 'cargo'」rc 2 —— 清单明明是对的，人却去查
+    清单。与第九十五批 rustup 那条是同一类错（异常不走退出码）。
+    """
+    return shutil.which("cargo", path=env.get("PATH")) is not None
+
+
 def run_gate(work, target_dir):
-    env = dict(os.environ)
-    env["CARGO_TARGET_DIR"] = str(target_dir)
-    env.setdefault("PATH", "")
-    env["PATH"] = os.path.expanduser("~/.cargo/bin") + ":" + env["PATH"]
+    env = gate_env(target_dir)
+    # 五步都靠 cargo。它不在就一步也验不了，判红 —— 不许静默把这一棵树当「验过」。
+    if not cargo_installed(env):
+        print("  gate 找不到 cargo，五步都跑不了，判红（别把没验的当验过）")
+        return ["gate(缺 cargo)"]
     plan = [
         ("fmt", ["cargo", "fmt", "--all", "--", "--check"]),
         ("clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--",
@@ -252,7 +352,7 @@ def run_gate(work, target_dir):
     ]
     # msvc 两步：`#[cfg(windows)]` 的接线只有这条能覆盖。目标没装时整闸判红，
     # 不静默跳过 —— 跳过会让这棵树以「gate 全绿」的名义推上去。
-    ready = msvc_target_installed()
+    ready = msvc_target_installed(env)
     if ready is False:
         print(f"  gate msvc 目标未装：rustup target add {MSVC_TARGET}")
         return ["msvc(目标未装)"]
@@ -290,6 +390,8 @@ def main():
     ap.add_argument("--gate", action="store_true",
                    help="在预演树上跑五步门禁 fmt/clippy/test/msvc clippy/msvc check")
     ap.add_argument("--keep", action="store_true", help="跑完不删预演 worktree")
+    ap.add_argument("--allow-dels", action="store_true",
+                    help="清单含删除时放行（apply-merges.ps1 还没写过 dels，默认判红）")
     a = ap.parse_args()
 
     repo = os.path.abspath(a.repo)
@@ -315,24 +417,34 @@ def main():
                           "清单是在另一个 main 头上生成的，得重新生成")
 
         nfiles = sum(len(s["files"]) for s in m["steps"])
+        ndels = sum(len(s.get("dels") or []) for s in m["steps"])
         print(f"清单 {a.manifest}：{len(m['steps'])} step / {nfiles} 文件 / "
-              f"base {base[:8]} / tree {m['steps'][-1]['tree'][:8]}")
+              f"{ndels} 删除 / base {base[:8]} / tree {m['steps'][-1]['tree'][:8]}")
+        if ndels and not a.allow_dels:
+            raise Bad(f"清单含 {ndels} 条删除，但推送脚本 apply-merges.ps1 还没写过 dels ——"
+                      " 它只按 files 建树，推上去的树会跟这里验过的差一个删除。"
+                      "那份脚本在 VIBEBOOK 上，本机改不了；只验不推加 --allow-dels")
 
-        # 3. 逐文件核 sha
+        # 3. 逐文件核 sha，删除条目核结构与 base 侧底稿
         allfiles = []
         for i, step in enumerate(m["steps"]):
             files = check_files(step)
-            allfiles.append((i, step, files))
-        print(f"  sha 全部吻合 {nfiles}/{nfiles}（b64 严格解码后复算）")
+            dels = check_dels(step, {p for p, _m, _b in files})
+            if i == 0:      # 第 0 步的底稿就是 base_main；后续步叠在上一步的树上，
+                check_dels_against_base(repo, base, dels)   # 那份树本机不一定有
+            allfiles.append((i, step, files, dels))
+        print(f"  sha 全部吻合 {nfiles}/{nfiles}（b64 严格解码后复算）"
+              + (f"；删除 {ndels} 条在 base 里核到了底稿" if ndels else ""))
 
         # 4. 落树复算
         parent = a.work or tempfile.mkdtemp(prefix="manifest-preview-")
         work = make_worktree(repo, base, parent)
         ok_codes = 0
         try:
-            for i, step, files in allfiles:
-                got = apply_step(repo, work, step, files)
-                print(f"  step {i} 落树复算 {got[:8]} == 清单 {step['tree'][:8]}")
+            for i, step, files, dels in allfiles:
+                got = apply_step(repo, work, step, files, dels)
+                print(f"  step {i} 落树复算 {got[:8]} == 清单 {step['tree'][:8]}"
+                      + (f"（含删 {len(dels)}）" if dels else ""))
                 ok_codes += 1
             # 5. 门禁
             bad = []
@@ -347,7 +459,8 @@ def main():
             print(f"FAIL 清单一致，但 gate 红：{', '.join(bad)}")
             return 4
         tail = "五步 gate 全绿" if a.gate else "未跑 gate（没给 --gate）"
-        print(f"OK  {nfiles} 文件 / base {base[:8]} / 树 {ok_codes} 步复算一致 / {tail}")
+        dele = f" / 删 {ndels}" if ndels else ""
+        print(f"OK  {nfiles} 文件{dele} / base {base[:8]} / 树 {ok_codes} 步复算一致 / {tail}")
         return 0
     except Bad as e:
         print(f"FAIL {e}")

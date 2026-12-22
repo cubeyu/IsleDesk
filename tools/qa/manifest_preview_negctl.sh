@@ -7,8 +7,28 @@
 # 清单自洽（sha 与树都对），但内容编译不过，验的是「门禁真红了会不会被当成绿」。
 # 那一步要是静默返 0，前面 12 条全过也照样能把没编译过的字节推上去。
 #
+# 第 14、15 条也带 --gate，验的是另外一件事：msvc 两步跑不了时的判红名义。
+# 一条说「目标未装」，一条说「没有 rustup」。这两种情况下门禁都不许静默跳过 ——
+# 也不许换成别的名义判红（原先「缺 rustup」会抛成「清单文件读不到」rc 2）。
+#
+# 第 16–20 条验的是「清单表达删除」这一支（第九十六批补）：
+#   16 清单说删、但目标树里还留着它（清单自己打架）
+#   17 删一个 base 里没有的路径（清单看的是另一棵 base）
+#   18 删的东西 base 里内容不是它（生成清单之后那个文件又改过）
+#   19 同一路径既写又删
+#   20 带删除的清单默认不放行（apply-merges.ps1 还没写过 dels）
+# 第 21 条是正向：真删一条、树也对，必须绿 —— 否则「删除表达」永远红，等于没做。
+# 这几条都要 --allow-dels，所以 16–19 的 extra 都带它，20 特意不带。
+#
+# 第 22–25 条验的是门禁五步自己的判红分支（第九十八批补）：
+#   22 只有 test 红时，判红名单里必须正好是 test
+#   23 五步全红时五个名字都得在（中途 break 会漏）
+#   24 argv 逐字对（`-- -D warnings` 这类早晚被人改掉的参数有据可查）
+#   25 根本没有 cargo 时必须报「gate(缺 cargo)」，不许报成「清单文件读不到」
+# 前三条是第 13 条盖不住的：13 只证明「红了会返 4」，没证明红的是哪一步、跑了哪几次。
+
 # 用法：bash tools/qa/manifest_preview_negctl.sh <manifest.json>
-# 退出码：0 全部按预期红；1 有哪条没红或红了别的错。
+# 退出码：0 全部按预期红（或预期的绿）；1 有哪条没红或红了别的错。
 # 第 13 条：热 target 约 20–30 s，冷 target 3–5 min。用 NEGCTL_TARGET_DIR 指定
 # CARGO_TARGET_DIR（默认 $ROOT/../_chain/target-preview）。
 set -u
@@ -42,10 +62,10 @@ expect_fail() {
   local name="$1" expect="$2" snippet="$3" extra="${4:-}"
   cp "$M" "$TMP/m.json"
   if ! python3 - "$TMP/m.json" "$snippet" >"$TMP/tamper.log" 2>&1 <<'PY'
-import json, sys
+import json, os, sys
 p, code = sys.argv[1], sys.argv[2]
 m = json.load(open(p, encoding="utf-8"))
-exec(code, {"m": m, "json": json})
+exec(code, {"m": m, "json": json, "os": os})
 json.dump(m, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 PY
   then
@@ -217,6 +237,269 @@ PY
     echo "FAIL [gate 红] 造清单那一步就失败了"
     sed 's/^/    /' "$TMP/mkgate.log"
   fi
+fi
+
+# 假 HOME 的造法：门禁 prepend 的是 $HOME/.cargo/bin，那份目录里的 rustup / cargo
+# 就是五步会用的那一套。$1 目录，$2 rustup 报的已装目标（空=不放 rustup），
+# $3 放不放 cargo（1/0）。cargo 垫片照 FAKE_CARGO_FAIL 决定红哪一步，
+# 每次 argv 都追加到 FAKE_CARGO_LOG —— 这样门禁的五条红分支不用真编译就能走到。
+fake_home() {
+  local dir="$1" targets="${2:-}" with_cargo="${3:-1}"
+  mkdir -p "$dir/.cargo/bin"
+  if [ -n "$targets" ]; then
+    printf '#!/bin/sh\nif [ "$1" = target ] && [ "$2" = list ]; then echo %s; exit 0; fi\nexit 0\n' \
+      "$targets" >"$dir/.cargo/bin/rustup"
+    chmod +x "$dir/.cargo/bin/rustup"
+  fi
+  if [ "$with_cargo" = 1 ]; then
+    cat >"$dir/.cargo/bin/cargo" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "${FAKE_CARGO_LOG:-/dev/null}"
+want="${FAKE_CARGO_FAIL:-}"
+[ -z "$want" ] && exit 0
+[ "$want" = all ] && exit 101
+msvc=no
+case " $* " in *" --target x86_64-pc-windows-msvc "*) msvc=yes ;; esac
+case "$want" in
+  fmt|test)     [ "$1" = "$want" ] && exit 101 ;;
+  clippy)       [ "$1" = clippy ] && [ "$msvc" = no ] && exit 101 ;;
+  msvc-clippy)  [ "$1" = clippy ] && [ "$msvc" = yes ] && exit 101 ;;
+  msvc-check)   [ "$1" = check ] && [ "$msvc" = yes ] && exit 101 ;;
+esac
+exit 0
+SH
+    chmod +x "$dir/.cargo/bin/cargo"
+  fi
+}
+
+# 14. msvc 目标没装：假 HOME 里放一个只报 linux 目标的 rustup。
+#     判红名义必须是「msvc(目标未装)」—— 那句提示是给人照抄去装目标的，糊成别的就没用。
+#     这条同时守着另一件事：探测与 cargo 五步必须看同一个 rustup（原先探测不看 PATH）。
+FAKEA="$TMP/home-nomsvc"
+fake_home "$FAKEA" x86_64-unknown-linux-gnu
+HOME="$FAKEA" python3 "$GATE" "$M" --gate --target-dir "$TMP/t14" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 4 ] && grep -qF "msvc(目标未装)" "$TMP/run.log"; then
+  PASS=$((PASS + 1))
+  echo "pass [msvc 目标未装] rc=4 $(grep -m1 -o 'FAIL .*' "$TMP/run.log" | cut -c1-72)"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [msvc 目标未装] 该 rc=4 且点名，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -6
+fi
+
+# 15. 根本没有 rustup：假 HOME 的 .cargo/bin 只有 cargo，PATH 里所有 .cargo/bin 都擦掉。
+#     原先这里抛 FileNotFoundError，一路穿到 main 的兜底，报成「清单文件读不到」rc 2 ——
+#     判红的名义错了，人照着去查清单，其实该去装 rustup。
+#     第九十八批补：这份 HOME 现在带 cargo 垫片，好让这条只管「缺 rustup」一件事，
+#     「缺 cargo」另有第 25 条。
+FAKEB="$TMP/home-norustup"
+fake_home "$FAKEB" "" 1
+CLEANPATH="$(printf '%s' "${PATH:-}" | tr ':' '\n' | grep -v '\.cargo/bin' | paste -sd: -)"
+HOME="$FAKEB" PATH="$CLEANPATH" python3 "$GATE" "$M" --gate --target-dir "$TMP/t15" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 4 ] && grep -qF "msvc(缺 rustup)" "$TMP/run.log" \
+   && ! grep -qF "清单文件读不到" "$TMP/run.log"; then
+  PASS=$((PASS + 1))
+  echo "pass [缺 rustup] rc=4 $(grep -m1 -o 'FAIL .*' "$TMP/run.log" | cut -c1-72)"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [缺 rustup] 该 rc=4 且点名，不许报成「清单文件读不到」，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -6
+fi
+
+# ---- 删除表达（第九十六批）----
+# 挑一个 base 里真有、且这份清单不碰的文件当「要删的东西」。用 README.md：
+# 它不在任何一批的 files 里，删它对树的影响只有那一条删除。
+DELROW="$(git -C "$ROOT" -c core.quotepath=false ls-tree -r "$BASE" | grep -m1 -E '	README\.md$' || true)"
+DEL_PATH="$(printf '%s' "$DELROW" | awk -F'\t' '{print $2}')"
+DEL_MODE="$(printf '%s' "$DELROW" | awk '{print $1}')"
+DEL_SHA="$(printf '%s' "$DELROW" | awk '{print $3}')"
+
+if [ -z "$DEL_PATH" ]; then
+  FAIL=$((FAIL + 1))
+  echo "FAIL [删除表达] base 树里没有 README.md，16–21 没法造"
+else
+  export DEL_PATH DEL_MODE DEL_SHA
+
+  # 16. 清单说删、目标树里还留着它 —— 清单自己在打架。
+  #     后果最隐蔽：推上去删除生效，树却跟清单写的那棵不一样，而预演闸若只按
+  #     files 判，这一条根本不会被看。
+  expect_fail "清单说删、树里还有" "（清单有，预演树没有）" '
+s = m["steps"][0]
+s["dels"] = [{"path": os.environ["DEL_PATH"], "mode": os.environ["DEL_MODE"],
+              "sha": os.environ["DEL_SHA"]}]
+' "--allow-dels"
+
+  # 17. 删一个 base 里没有的路径：清单看的是另一棵 base
+  expect_fail "删 base 里没有的" "但 base 树里没有这个文件" '
+s = m["steps"][0]
+s["dels"] = [{"path": "docs/从来没有过.md", "mode": "100644", "sha": "0" * 40}]
+' "--allow-dels"
+
+  # 18. 删的东西 base 里内容不是它：生成清单之后那个文件又改过
+  expect_fail "删的不是那一份" "但 base 里的不是这个内容" '
+s = m["steps"][0]
+s["dels"] = [{"path": os.environ["DEL_PATH"], "mode": os.environ["DEL_MODE"],
+              "sha": "f" * 40}]
+' "--allow-dels"
+
+  # 19. 同一路径既写又删：清单自己在打架的另一种
+  expect_fail "既写又删" "既要写又要删" '
+s = m["steps"][0]
+p = s["files"][0]["path"]
+s["dels"] = [{"path": p, "mode": s["files"][0]["mode"], "sha": "a" * 40}]
+' "--allow-dels"
+
+  # 20. 带删除的清单默认不放行：apply-merges.ps1 只按 files 建树，
+  #     不认 dels 就静默成「什么都没删」—— 这一条特意不带 --allow-dels。
+  expect_fail "带删除默认不放行" "还没写过 dels" '
+s = m["steps"][0]
+s["dels"] = [{"path": os.environ["DEL_PATH"], "mode": os.environ["DEL_MODE"],
+              "sha": os.environ["DEL_SHA"]}]
+'
+
+  # 21. 正向：真删一条、树也对，必须绿。没有这一条，「删除表达」红得再漂亮
+  #     也可能是因为它根本不会绿。
+  if python3 - "$ROOT" "$BASE" "$DEL_PATH" "$TMP/mdel.json" >"$TMP/mkdel.log" 2>&1 <<'PY'
+import json, pathlib, shutil, subprocess, sys, tempfile
+repo, base, rel, out = sys.argv[1:5]
+
+def g(*a, cwd=repo):
+    p = subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(f"git {' '.join(a[:2])} rc={p.returncode}: {p.stderr.strip()[:200]}")
+    return p.stdout.strip()
+
+base_tree = g("rev-parse", base + "^{tree}")
+ent = g("ls-tree", base, "--", rel).split("\t")[0].split(" ")
+mode, sha = ent[0], ent[2]
+wt = tempfile.mkdtemp(prefix="negctl-del-")
+shutil.rmtree(wt)
+g("worktree", "add", "--detach", wt, base)
+p = pathlib.Path(wt) / rel
+p.unlink()
+g("add", "-A", cwd=wt)
+tree = g("write-tree", cwd=wt)
+g("worktree", "remove", "--force", wt)
+g("worktree", "prune")
+m = {"repo": "cubeyu/IsleDesk", "base_main": base, "steps": [{
+    "parents": [base], "message": "negctl: 真删一条",
+    "base_tree": base_tree, "tree": tree, "files": [],
+    "dels": [{"path": rel, "mode": mode, "sha": sha}]}]}
+pathlib.Path(out).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+print(f"  {rel} 从 base 删掉；tree {tree[:8]} / 原 blob {sha[:8]}")
+PY
+  then
+    python3 "$GATE" "$TMP/mdel.json" --allow-dels >"$TMP/drun.log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] && grep -qF "删 1" "$TMP/drun.log"; then
+      PASS=$((PASS + 1))
+      echo "pass [正向：真删一条] rc=0 $(tail -1 "$TMP/drun.log" | cut -c1-72)"
+    else
+      FAIL=$((FAIL + 1))
+      echo "FAIL [正向：真删一条] 该绿没绿（rc=$rc）"
+      sed 's/^/    /' "$TMP/drun.log" | head -8
+    fi
+  else
+    FAIL=$((FAIL + 1))
+    echo "FAIL [正向：真删一条] 造清单那一步就失败了"
+    sed 's/^/    /' "$TMP/mkdel.log"
+  fi
+fi
+
+# ---- 门禁五步的判红分支（第九十八批）----
+# 第 13 条只证明「有一步真红了，预演闸会返 4」。它没证明的是：红的那一步会不会被点名、
+# 五步是不是真按顺序都跑了、argv 有没有被悄悄改掉（比如少个 `--`、丢个 `-D warnings`）、
+# 以及 cargo 根本不在时会报成什么。这四件事每批推送前都经过，但一次没被负控走过。
+# 造法：假 HOME 里放一份 cargo 垫片，按 FAKE_CARGO_FAIL 决定红哪一步、把 argv 记下来。
+# 垫片不编译，所以这几条是秒级；它们验的是门禁的判红与点名，不是那棵树编不编得过。
+FAKEG="$TMP/home-gate"
+fake_home "$FAKEG" x86_64-pc-windows-msvc
+
+# 22. 只有 test 红：判红名单里必须正好是 test —— 点名错了，人会去查错的那一步
+HOME="$FAKEG" FAKE_CARGO_FAIL=test FAKE_CARGO_LOG="$TMP/g22.log" \
+  python3 "$GATE" "$M" --gate --target-dir "$TMP/t22" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 4 ] && grep -qF "gate 红：test" "$TMP/run.log" \
+   && grep -qF "gate test rc=101" "$TMP/run.log" && ! grep -q "^OK" "$TMP/run.log"; then
+  PASS=$((PASS + 1))
+  echo "pass [gate 只 test 红] rc=4 $(grep -m1 -o 'FAIL .*' "$TMP/run.log" | cut -c1-72)"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [gate 只 test 红] 该 rc=4 且只点名 test，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -8
+fi
+
+# 23. 五步全红：五个名字都得在。门禁中途 break 的话，后面几步红了也不会有人说
+HOME="$FAKEG" FAKE_CARGO_FAIL=all FAKE_CARGO_LOG="$TMP/g23.log" \
+  python3 "$GATE" "$M" --gate --target-dir "$TMP/t23" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 4 ] \
+   && grep -qF "gate 红：fmt, clippy, test, msvc-clippy, msvc-check" "$TMP/run.log"; then
+  PASS=$((PASS + 1))
+  echo "pass [gate 五步全红] rc=4 五个名字都在"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [gate 五步全红] 该 rc=4 且五个名字都在，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -10
+fi
+
+# 24. argv 逐字对：垫片全绿，把五次调用原样记下来。
+#     将来有人把 `-- -D warnings` 或 `--all-targets` 改掉/挪走，这一步会红；
+#     没有它，门禁「跑了什么」只有 run_gate 自己那一份说法。
+cat >"$TMP/argv.want" <<'WANT'
+fmt --all -- --check
+clippy --workspace --all-targets -- -D warnings
+test --workspace
+clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+check --target x86_64-pc-windows-msvc --workspace --all-targets
+WANT
+HOME="$FAKEG" FAKE_CARGO_LOG="$TMP/g24.log" \
+  python3 "$GATE" "$M" --gate --target-dir "$TMP/t24" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qF "五步 gate 全绿" "$TMP/run.log" \
+   && diff -u "$TMP/argv.want" "$TMP/g24.log" >"$TMP/g24.diff" 2>&1; then
+  PASS=$((PASS + 1))
+  echo "pass [gate argv 逐字] rc=0 五次调用与计划一致"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [gate argv 逐字] 该 rc=0 且五次 argv 一致，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -6
+  sed 's/^/    /' "$TMP/g24.diff" | head -12
+fi
+
+# 25. 根本没有 cargo：判红名义必须是「gate(缺 cargo)」。
+#     原先这里是 FileNotFoundError 穿到兜底，报「清单文件读不到：[Errno 2] … 'cargo'」rc 2 ——
+#     清单是对的，那句话却让人去查清单。跟第 15 条是同一类错，只差在缺的是哪个工具。
+FAKEC="$TMP/home-nocargo"
+fake_home "$FAKEC" x86_64-pc-windows-msvc 0
+HOME="$FAKEC" PATH="$CLEANPATH" python3 "$GATE" "$M" --gate --target-dir "$TMP/t25" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 4 ] && grep -qF "gate(缺 cargo)" "$TMP/run.log" \
+   && ! grep -qF "清单文件读不到" "$TMP/run.log"; then
+  PASS=$((PASS + 1))
+  echo "pass [缺 cargo] rc=4 $(grep -m1 -o 'FAIL .*' "$TMP/run.log" | cut -c1-72)"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [缺 cargo] 该 rc=4 且点名「gate(缺 cargo)」，不许报成「清单文件读不到」，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -8
+fi
+
+# 26. 只有 msvc-check 红：判红名单里必须正好是 msvc-check。
+#     这条单挑出来，是因为 22（test）与 23（全红）都区分不出「宿主那步」与「msvc 那步」——
+#     垫片按 `--target` 分派、门禁按两个名字记，两边只要有一边糊了，这条就红。
+HOME="$FAKEG" FAKE_CARGO_FAIL=msvc-check FAKE_CARGO_LOG="$TMP/g26.log" \
+  python3 "$GATE" "$M" --gate --target-dir "$TMP/t26" >"$TMP/run.log" 2>&1
+rc=$?
+if [ "$rc" -eq 4 ] && grep -qF "gate 红：msvc-check" "$TMP/run.log" \
+   && grep -qF "gate clippy rc=0" "$TMP/run.log"; then
+  PASS=$((PASS + 1))
+  echo "pass [gate 只 msvc-check 红] rc=4 $(grep -m1 -o 'FAIL .*' "$TMP/run.log" | cut -c1-72)"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [gate 只 msvc-check 红] 该 rc=4 且只点名 msvc-check，实际 rc=$rc"
+  sed 's/^/    /' "$TMP/run.log" | head -10
 fi
 
 echo "----"

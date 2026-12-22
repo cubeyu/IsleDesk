@@ -36,16 +36,18 @@ fn usage() {
            verify-rig collect --script <路径文件> --beats-out <拍文件> --windows-out <窗口文件>\n\
                                      {APPROVE} [--period 25]\n\
                                      （③ 的采集器：挪真光标、按周期量宽；只有 Windows 能跑）\n\
-           verify-rig drill --script <路径文件> --hover-log <ISLED_HOVER_LOG 文件>\n\
-                                     --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>\n\
-                                     {APPROVE} [--rect x,y,w,h] [--period 25] [--lead 1500]\n\
-                                     （③ 的一键演练：重定基线 → 采集 → 清场 → 回读 → 合成 → check h）\n\
+           verify-rig drill [--script <路径文件> | --rect <x,y,w,h> [--segs …] [--base 1000] [--park left|right]]
+                                     --hover-log <ISLED_HOVER_LOG 文件>
+                                     （--evidence-dir <目录> | --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>）
+                                     {APPROVE} [--period 25] [--lead 1500] [--tol 50] [--script-out <生成脚本写到哪>]
+                                     （③ 的一键演练：脚本可选现场生成 → 重定基线 → 采集 → 清场 → 回读 → 对账 → 合成 → check h）\n\
            verify-rig script --rect <x,y,w,h> [--segs expand,collapse,sweep,blip] [--base 1000]\n\
                                      [--park left|right] [--out <路径文件>]\n\
                                      （③ 的路径脚本生成器：坐标与 base= 由矩形和段长推出来，生成即自检）\n\
          \n\
          参数：\n\
-           --evidence-dir DIR   证据目录（默认 .\\verify-rig-evidence），写 *.bgra 帧与 verify-rig.log\n\
+           --evidence-dir DIR   证据目录。`check` 写 *.bgra 帧与 verify-rig.log（默认 .\\verify-rig-evidence）；\n\
+                                `drill` 给这一个目录就按固定名字写全这一趟的产物 + index.txt 清单\n\
            --mem-external PCT   D 项对账用：任务管理器同一时刻的内存百分比\n\
            --readout 路径       D 项对账用：顶栏读数行文件（缺省取环境变量 ISLED_READOUT_LOG）\n\
            --media-log 路径     M 项与 T 项对账用：媒体读数行文件（缺省取环境变量 ISLED_MEDIA_LOG）\n\
@@ -575,29 +577,75 @@ fn collect_desktop(
 /// 参数解不开 / 脚本解不开 / `--rect` 解不开 → 2 或 9；缺批准开关 → 3；采集中止 → 2；
 /// 清场发现岛没收回 → 4（这是一条真结论）；其余交 `check h` 那套退出码。
 fn drill_cli(args: &[String]) -> i32 {
-    let (Some(script), Some(hover_log), Some(beats_out), Some(windows_out), Some(timing_out)) = (
-        arg_value(args, "--script"),
-        arg_value(args, "--hover-log"),
-        arg_value(args, "--beats-out"),
-        arg_value(args, "--windows-out"),
-        arg_value(args, "--timing-out"),
-    ) else {
+    let usage = || {
         eprintln!(
-            "用法：verify-rig drill --script <路径文件> --hover-log <ISLED_HOVER_LOG 文件>\n\
-                        --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>\n\
-                        {APPROVE} [--rect x,y,w,h] [--period 25] [--lead 1500]\n\
+            "用法：verify-rig drill [--script <路径文件> | --rect <x,y,w,h> [--segs …] [--base 1000] [--park left|right]]\n\
+                        --hover-log <ISLED_HOVER_LOG 文件>\n\
+                        （--evidence-dir <目录> | --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>）\n\
+                        {APPROVE} [--period 25] [--lead 1500] [--tol 50] [--script-out <生成脚本写到哪>]\n\
              \n\
-             路径文件    与 `collect` 同一个脚本格式；`base=` 不用手算，`--lead` 会把它平移到「现在 + lead」\n\
+             脚本来源    给了 `--script` 就用它；没给就按 `--rect` + `--segs` 现场生成（等价于先跑 `script`）。\n\
+                         两种来源不能同时给：说不清真跑的是哪一份，证据就记到另一份上了\n\
              见证文件    产品落的 `ISLED_HOVER_LOG`（岛看见指针进出那一份）；读不了按「没有见证」走\n\
-             三个出口    拍 / 窗口 / 采样文本三份产物；采样文本就是 `check h` 吃的那份\n\
-             --rect      岛体矩形（屏幕物理像素）。给了才做收尾清场核对：指针挪到岛外、等 800 ms 量静息宽\n\
+             产物出口    两条路选一条：\n\
+               --evidence-dir  一个目录按固定名字装下这一趟全部产物（script / beats / windows / timing / report）\n\
+                               外加一份 index.txt 清单；缺哪件、为什么缺，清单里点名。真机跑完整个目录拷回来\n\
+               三个出口        拍 / 窗口 / 采样文本分别指路径；采样文本就是 `check h` 吃的那份\n\
+             两条路不能混：同一份产物既在目录里又在外面写一份，拷回来就分不清哪份是这一趟的\n\
+             --rect      岛体矩形（屏幕物理像素）。现场生成要靠它推坐标；给了才做收尾清场核对\n\
+             --segs      现场生成的段名，逗号分隔；默认全部四段。只在没给 `--script` 时有效\n\
+             --base      现场生成的名义起点（默认 1000），演练会把整条时间线重定到「现在 + lead」\n\
+             --park      现场生成的停车侧；不给就取左边，左边出屏才换右边\n\
+             --script-out 把现场生成的那份正文写下来：真机出了问题得能拿回当初跑的脚本\n\
              --lead      重定基线留的提前量，默认 1500 ms\n\
+             --tol       分段对账的容差（毫秒，1…1000，默认 50）：只影响几何与见证能不能配成一对，\n\
+                         两边时刻一个都不动。默认值只有 Linux 假探针的数据撑着，真机上按报表里的\n\
+                         「本趟见证最大偏差」调\n\
              \n\
              只有 Windows 能跑：Linux 上会解脚本、校验时间表、打出来，然后退 2。\n\
              退出码：0 判定全过 / 2 采集或环境解不开 / 3 没批准或未核实 / 4 有判据不过 / 9 缺参数"
         );
-        return 9;
+        9
     };
+
+    let Some(hover_log) = arg_value(args, "--hover-log") else {
+        return usage();
+    };
+    let evidence_dir = arg_value(args, "--evidence-dir");
+    let script_path = arg_value(args, "--script");
+    let segs_arg = arg_value(args, "--segs");
+    let base_arg = arg_value(args, "--base");
+    let park_arg = arg_value(args, "--park");
+    let script_out = arg_value(args, "--script-out");
+    let beats_flag = arg_value(args, "--beats-out");
+    let windows_flag = arg_value(args, "--windows-out");
+    let timing_flag = arg_value(args, "--timing-out");
+    // 产物出口二选一。两条都给时同一份产物会有两份，拷回来分不清哪份是这一趟的；一条都不给就没处落。
+    let (beats_out, windows_out, timing_out) = match (
+        &evidence_dir,
+        &beats_flag,
+        &windows_flag,
+        &timing_flag,
+    ) {
+        (Some(dir), None, None, None) => (
+            format!("{dir}/{}", verify_rig::drill::EVID_BEATS),
+            format!("{dir}/{}", verify_rig::drill::EVID_WINDOWS),
+            format!("{dir}/{}", verify_rig::drill::EVID_TIMING),
+        ),
+        (Some(_), _, _, _) => {
+            eprintln!(
+                "给了 `--evidence-dir` 就不能再给 `--beats-out` / `--windows-out` / `--timing-out`：\
+                 证据目录里已经按固定名字放好这一趟的产物，外面再写一份就分不清哪份是这一趟的"
+            );
+            return 9;
+        }
+        (None, Some(b), Some(w), Some(t)) => (b.clone(), w.clone(), t.clone()),
+        _ => return usage(),
+    };
+    if evidence_dir.is_some() && script_out.is_some() {
+        eprintln!("`--script-out` 与 `--evidence-dir` 重复：证据目录里的 script.txt 就是这一趟真跑的那份脚本");
+        return 9;
+    }
     let period = match arg_value(args, "--period") {
         None => verify_rig::collect::DEFAULT_PERIOD_MS,
         Some(v) => match v.parse::<u32>() {
@@ -618,6 +666,26 @@ fn drill_cli(args: &[String]) -> i32 {
             }
         },
     };
+    let tol = match arg_value(args, "--tol") {
+        None => verify_rig::drill::RECON_TOL_MS,
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) if verify_rig::drill::tol_in_range(n) => n,
+            Ok(n) => {
+                eprintln!(
+                    "--tol `{n}` 出了区间 {}…{}：容差 0 等于要求两拍落在同一毫秒（真机上不可能），\
+                     容差放大到段间沉降那个量级（{} ms）配出来的「对齐」也不再说明什么",
+                    verify_rig::drill::RECON_TOL_MIN_MS,
+                    verify_rig::drill::RECON_TOL_MAX_MS,
+                    verify_rig::script::SEG_GAP_MS
+                );
+                return 9;
+            }
+            Err(e) => {
+                eprintln!("--tol `{v}` 不是非负整数：{e}");
+                return 9;
+            }
+        },
+    };
     let island = match arg_value(args, "--rect") {
         None => None,
         Some(v) => match verify_rig::cursor::Rect::parse(&v) {
@@ -628,20 +696,111 @@ fn drill_cli(args: &[String]) -> i32 {
             }
         },
     };
-    let script_raw = match std::fs::read_to_string(&script) {
-        Ok(t) => t,
+    // 两种来源不许混：同时给时无法判断「真跑的那份」是哪个，静默挑一个就是把证据挂错脚本。
+    if script_path.is_some() {
+        for (name, hit) in [
+            ("--segs", segs_arg.is_some()),
+            ("--base", base_arg.is_some()),
+            ("--park", park_arg.is_some()),
+            ("--script-out", script_out.is_some()),
+        ] {
+            if hit {
+                eprintln!(
+                    "给了 `--script` 就不能再给 `{name}`：一份手写脚本 + 一份现场生成的，说不清真跑的是哪一份"
+                );
+                return 9;
+            }
+        }
+    }
+    // 这一趟真跑的那份脚本正文：证据目录里的 `script.txt` 就是它，人手写的与现场生成的都算。
+    let mut script_text = String::new();
+    let resolved = match script_path {
+        Some(path) => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("读不了脚本 `{path}`：{e}");
+                    return 2;
+                }
+            };
+            script_text = text.clone();
+            verify_rig::drill::resolve(verify_rig::drill::Origin::Text(&text))
+        }
+        None => {
+            let Some(rect) = island else {
+                eprintln!(
+                    "既没给 `--script` 也没给 `--rect`：不知道岛在哪，坐标推不出来。\
+                     给 `--rect x,y,w,h` 现场生成，或者 `--script` 指一份现成的脚本"
+                );
+                return 9;
+            };
+            let segs = match segs_arg {
+                None => verify_rig::script::segments().to_vec(),
+                Some(v) => match verify_rig::script::parse_segs(&v) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("--segs 有问题：{e}");
+                        return 2;
+                    }
+                },
+            };
+            let base = match base_arg {
+                None => verify_rig::script::LEAD_MS,
+                Some(v) => match v.parse::<u64>() {
+                    Ok(n) => n,
+                    Err(e) => {
+                        eprintln!("--base `{v}` 不是非负整数：{e}");
+                        return 9;
+                    }
+                },
+            };
+            let park = match park_arg {
+                None => None,
+                Some(v) => match verify_rig::script::Park::parse(&v) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("--park 有问题：{e}");
+                        return 9;
+                    }
+                },
+            };
+            verify_rig::drill::resolve(verify_rig::drill::Origin::Rect {
+                rect,
+                base_ms: base,
+                segs: &segs,
+                park,
+            })
+        }
+    };
+    let resolved = match resolved {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("读不了脚本 `{script}`：{e}");
+            eprintln!("{e}");
             return 2;
         }
     };
-    let paths = match verify_rig::cursor::parse_paths(&script_raw) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("路径文件有问题：{e}");
-            return 2;
+    if let Some(generated) = &resolved.generated {
+        // 现场生成的那份正文就是这一趟真跑的脚本 —— 证据目录里要留的是它，不是 `--rect` 长什么样。
+        script_text = generated.text.clone();
+        if let Some(out) = &script_out {
+            if let Err(e) = std::fs::write(out, &generated.text) {
+                eprintln!("写不了 `{out}`：{e}");
+                return 2;
+            }
+            println!("现场生成的脚本写到 `{out}`（{} B）", generated.text.len());
         }
-    };
+        println!("现场生成脚本：{}", generated.summary());
+        if let Some(rect) = island {
+            for line in generated.expect(rect) {
+                println!("  按几何该看见 {line}");
+            }
+        }
+    } else if script_out.is_some() {
+        // 走不到这里：`--script` 与 `--script-out` 同时给在前面就被拒了。留着是为了别让
+        // 以后有人删掉那段互斥检查时，`--script-out` 变成静默无效的选项。
+        eprintln!("`--script-out` 只对现场生成的脚本有效（这一趟给了 `--script`，没有生成动作）");
+        return 9;
+    }
     // 与 `compose` 用同一个解析器（`hover_log::entries`）：两侧对「哪一行算数」只有一套口径。
     let witness = match std::fs::read_to_string(&hover_log) {
         Ok(text) => isle_core::hover_log::entries(&text),
@@ -651,13 +810,22 @@ fn drill_cli(args: &[String]) -> i32 {
         }
     };
     let inputs = verify_rig::drill::Inputs {
-        paths: &paths,
+        paths: &resolved.paths,
         period_ms: period,
         island,
         witness: &witness,
         lead_ms: lead,
+        tol_ms: tol,
     };
-    drill_desktop(inputs, &beats_out, &windows_out, &timing_out, args)
+    drill_desktop(
+        inputs,
+        &script_text,
+        &beats_out,
+        &windows_out,
+        &timing_out,
+        evidence_dir.as_deref(),
+        args,
+    )
 }
 
 fn script_cli(args: &[String]) -> i32 {
@@ -758,9 +926,11 @@ fn script_cli(args: &[String]) -> i32 {
 #[cfg(windows)]
 fn drill_desktop(
     inputs: verify_rig::drill::Inputs<'_>,
+    script_text: &str,
     beats_out: &str,
     windows_out: &str,
     timing_out: &str,
+    evidence: Option<&str>,
     args: &[String],
 ) -> i32 {
     if !args.iter().any(|a| a == APPROVE) {
@@ -779,21 +949,40 @@ fn drill_desktop(
     let mut probe = verify_rig::collect::DesktopProbe::new(hwnd);
     let drilled = verify_rig::drill::run(inputs, &mut probe);
     print!("{}", drilled.report());
-    for (path, text) in [
-        (beats_out, &drilled.beats),
-        (windows_out, &drilled.windows),
-        (timing_out, &drilled.timing),
-    ] {
-        if text.is_empty() {
-            continue;
+    if let Some(dir) = evidence {
+        // 一个目录装全：真机跑完整个目录拷回来，不必再按命令行的路径去猜哪份是哪份。
+        match verify_rig::drill::write_evidence(std::path::Path::new(dir), script_text, &drilled) {
+            Ok(wrote) => {
+                let bytes: u64 = wrote.iter().map(|(_, b)| *b).sum();
+                let names: Vec<&str> = wrote.iter().map(|(n, _)| n.as_str()).collect();
+                println!(
+                    "证据目录 `{dir}`：{} 件 / 共 {bytes} B（{}）",
+                    wrote.len(),
+                    names.join(" ")
+                );
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
         }
-        if let Err(e) = std::fs::write(path, text) {
-            eprintln!("写不了 `{path}`：{e}");
-            return 2;
+    } else {
+        for (path, text) in [
+            (beats_out, &drilled.beats),
+            (windows_out, &drilled.windows),
+            (timing_out, &drilled.timing),
+        ] {
+            if text.is_empty() {
+                continue;
+            }
+            if let Err(e) = std::fs::write(path, text) {
+                eprintln!("写不了 `{path}`：{e}");
+                return 2;
+            }
         }
-    }
-    if drilled.has_timing() {
-        println!("拍 `{beats_out}` / 窗口 `{windows_out}` / 采样 `{timing_out}`");
+        if drilled.has_timing() {
+            println!("拍 `{beats_out}` / 窗口 `{windows_out}` / 采样 `{timing_out}`");
+        }
     }
     match drilled.first_trouble {
         // 清场判不过是一条真结论（进岛不回位），不是环境问题：照样把 ③ 的判定打出来再退 4。
@@ -817,9 +1006,11 @@ fn drill_desktop(
 #[cfg(not(windows))]
 fn drill_desktop(
     inputs: verify_rig::drill::Inputs<'_>,
+    script_text: &str,
     _beats_out: &str,
     _windows_out: &str,
     _timing_out: &str,
+    evidence: Option<&str>,
     _args: &[String],
 ) -> i32 {
     // 能验的先验掉：重定基线 + 编表都是纯逻辑，脚本写错不该等到切到 Windows 那台才发现。
@@ -828,15 +1019,37 @@ fn drill_desktop(
             Ok(plan) => eprintln!(
                 "这一台不是 Windows：没有 SetCursorPos，演练跑不了。计划已解出并校验过（{}）；\
                  按 `--lead {} ms` 平移后各段落在 {}…{}（Linux 上不读真钟，这两个绝对毫秒只做结构校验，\
-                 真值由 Windows 的 GetTickCount64 定）。要在隔离的 Windows 上跑。",
+                 真值由 Windows 的 GetTickCount64 定）。分段对账会用容差 {} ms。要在隔离的 Windows 上跑。",
                 plan.summary(),
                 inputs.lead_ms,
                 plan.from_ms,
-                plan.to_ms
+                plan.to_ms,
+                inputs.tol_ms
             ),
             Err(e) => eprintln!("编不出时间表：{e}"),
         },
         Err(e) => eprintln!("重定基线失败：{e}"),
+    }
+    // 证据目录这一手是纯文件：真机跑失败时最要紧的就是脚本正文，在这一台先把它落好、顺手验目录可写。
+    // 拍 / 窗口 / 采样 / 报表一份都不产，也就不写清单 —— 清单里写满「缺件」只会骗人。
+    if let Some(dir) = evidence {
+        let root = std::path::Path::new(dir);
+        if let Err(e) = std::fs::create_dir_all(root) {
+            eprintln!("证据目录写不了：建不了 `{dir}`（{e}）");
+            return 2;
+        }
+        let path = root.join(verify_rig::drill::EVID_SCRIPT);
+        match std::fs::write(&path, script_text) {
+            Ok(()) => eprintln!(
+                "脚本正文已写到 `{}`（{} B）；这一台不产拍 / 窗口 / 采样 / 报表，也就没有清单",
+                path.display(),
+                script_text.len()
+            ),
+            Err(e) => {
+                eprintln!("证据目录写不了：`{}`（{e}）", path.display());
+                return 2;
+            }
+        }
     }
     2
 }
