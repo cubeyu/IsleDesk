@@ -21,11 +21,16 @@
      job 抓（第六十七批就是这么逮到两处真缺陷的）。msvc 目标没装时不静默跳过，
      直接判红并说清装哪个。
 
-落树这一支认「删文件」：step 里可带 `dels: [{path, mode, sha}]`（sha 是 base 里被删掉
-的那个 blob，Git Data API 侧靠 tree 条目 sha:null 表达）。四条断言：结构合规、与 files
-不重叠、base 树里真有这份内容、落树后它必须真没了。但这个仓库的推送脚本
-`apply-merges.ps1` 还没写过 dels（那份在 VIBEBOOK 上，vm 摸不到），所以清单带删除时
-默认判红，只验不推要显式加 `--allow-dels`。
+落树这一支认「删文件」：step 里可带 `dels: [{path, mode, sha}]`（sha 是被删掉的那个
+blob，Git Data API 侧靠 tree 条目 sha:null 表达）。四条断言：结构合规、与 files 不重叠、
+底稿树里真有这份内容、落树后它必须真没了。底稿树按步取：第 0 步是 base_main 的树，
+第 i>0 步是第 i-1 步刚 write-tree 出来的那棵 —— 多步清单里后者本机不一定有，
+所以只能边落边核（第一百批补；此前第 1 步起的删除只核形状，删一个上一步树里
+根本不存在的路径会静默判绿）。多步清单还要求 base_tree 串成链：
+第 i 步的 base_tree 必须等于第 i-1 步的 tree，否则删除核的不是它要叠的那棵树。
+
+但这个仓库的推送脚本 `apply-merges.ps1` 还没写过 dels（那份在 VIBEBOOK 上，vm 摸不到），
+所以清单带删除时默认判红，只验不推要显式加 `--allow-dels`。
 
 用法：
     python3 tools/qa/manifest_preview.py <manifest.json>
@@ -192,25 +197,39 @@ def check_dels(step, file_paths):
     return out
 
 
-def check_dels_against_base(repo, base, dels):
-    """要删的东西在 base 树里必须真有，而且就是清单说的那一份。
+def check_dels_against(repo, treeish, dels, where):
+    """要删的东西在底稿树里必须真有，而且就是清单说的那一份。
 
-    对不上有两种现实来源：清单是在另一个 main 头上生成的；或者那个文件在生成清单
-    之后又被改过/删过了。两种情况下推上去的树都不是预演过的那棵。
+    where 当状语整段拼进去：「但 base 树里」（第 0 步）或「但上一步写出的树里」（后续步）。
+
+    对不上有三种现实来源：清单是在另一个 main 头上生成的；那个文件在生成清单之后又被
+    改过/删过了；多步清单里某一步删的是另一棵树上的东西。三种情况下推上去的树都不是
+    预演过的那棵。
     """
     if not dels:
         return
-    have = tree_entries(repo, base)
+    have = tree_entries(repo, treeish)
     for path, mode, sha in dels:
         ent = have.get(path)
         if ent is None:
-            raise Bad(f"清单说删 {path}，但 base 树里没有这个文件"
-                      f"（删一个不存在的东西 = 清单看的是另一棵 base）")
+            raise Bad(f"清单说删 {path}，{where}没有这个文件"
+                      "（删一个不存在的东西 = 清单看的是另一棵树）")
         if ent != (mode, sha):
-            raise Bad(f"清单说删 {path}，但 base 里的不是这个内容\n"
+            raise Bad(f"清单说删 {path}，{where}的不是这个内容\n"
                       f"    清单 {mode} {sha[:8]}\n"
                       f"    实际 {ent[0]} {ent[1][:8]}"
                       "（生成清单之后那个文件又改过？）")
+
+
+def check_chain(prev_tree, step, i):
+    """第 i 步声明自己叠在哪棵树上，必须就是第 i-1 步真写出来的那棵。
+
+    这一条不成立时，后一步的删除核的不是它要叠的树 —— 在预演里可能照样绿（落树复算
+    比的是最终整棵树，而删除没落上去时那棵树恰好还是清单写的那棵）。
+    """
+    if step["base_tree"] != prev_tree:
+        raise Bad(f"step {i} 说自己叠在 {step['base_tree'][:8]} 上，但第 {i - 1} 步写出来的"
+                  f"是 {prev_tree[:8]}（多步清单的 base_tree 必须串成链）")
 
 
 def tree_entries(repo, treeish):
@@ -425,27 +444,36 @@ def main():
                       " 它只按 files 建树，推上去的树会跟这里验过的差一个删除。"
                       "那份脚本在 VIBEBOOK 上，本机改不了；只验不推加 --allow-dels")
 
-        # 3. 逐文件核 sha，删除条目核结构与 base 侧底稿
+        # 3. 逐文件核 sha，删除条目核结构与第 0 步的底稿
         allfiles = []
         for i, step in enumerate(m["steps"]):
             files = check_files(step)
             dels = check_dels(step, {p for p, _m, _b in files})
-            if i == 0:      # 第 0 步的底稿就是 base_main；后续步叠在上一步的树上，
-                check_dels_against_base(repo, base, dels)   # 那份树本机不一定有
+            if i == 0:      # 第 0 步的底稿就是 base_main；后续步的底稿要等落树
+                check_dels_against(repo, base, dels, "但 base 树里")
             allfiles.append((i, step, files, dels))
         print(f"  sha 全部吻合 {nfiles}/{nfiles}（b64 严格解码后复算）"
-              + (f"；删除 {ndels} 条在 base 里核到了底稿" if ndels else ""))
+              + (f"；删除 {ndels} 条在底稿树里核到" if ndels else ""))
 
         # 4. 落树复算
         parent = a.work or tempfile.mkdtemp(prefix="manifest-preview-")
         work = make_worktree(repo, base, parent)
         ok_codes = 0
+        prev_tree = None
         try:
             for i, step, files, dels in allfiles:
+                if i > 0:
+                    # 第 i>0 步的底稿是上一步刚写出来的那棵树。只能在这里核：
+                    # 落树之前那棵树还不存在。少这一道，删一个上一步树里根本没有的
+                    # 路径会静默判绿 —— apply_step 的 unlink 见不到文件就跳过，
+                    # 而「树里还在吗」那一问也答得上（本来就不在）。
+                    check_chain(prev_tree, step, i)
+                    check_dels_against(repo, prev_tree, dels, "但上一步写出的树里")
                 got = apply_step(repo, work, step, files, dels)
                 print(f"  step {i} 落树复算 {got[:8]} == 清单 {step['tree'][:8]}"
                       + (f"（含删 {len(dels)}）" if dels else ""))
                 ok_codes += 1
+                prev_tree = got
             # 5. 门禁
             bad = []
             if a.gate:

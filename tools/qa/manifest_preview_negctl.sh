@@ -26,6 +26,14 @@
 #   24 argv 逐字对（`-- -D warnings` 这类早晚被人改掉的参数有据可查）
 #   25 根本没有 cargo 时必须报「gate(缺 cargo)」，不许报成「清单文件读不到」
 # 前三条是第 13 条盖不住的：13 只证明「红了会返 4」，没证明红的是哪一步、跑了哪几次。
+#
+# 第 27–30 条验的是多步清单里第 1 步起的删除（第一百批补）：
+#   27 正向：第 0 步加一个文件、第 1 步把它删掉，必须绿
+#   28 删一个上一步树里没有的路径（且声明树不变）—— 修前静默判绿
+#   29 删的是上一步那一份、sha 写的不是它 —— 修前也静默判绿
+#   30 base_tree 没串成链（第 1 步说自己叠在根树上）
+# 16–21 覆盖的只是第 0 步：底稿是 base_main，本机一定有。第 1 步的底稿要等落树才存在，
+# 所以那一路的删除原先只核形状 —— 上面前两种改坏法都能拿到 rc=0。
 
 # 用法：bash tools/qa/manifest_preview_negctl.sh <manifest.json>
 # 退出码：0 全部按预期红（或预期的绿）；1 有哪条没红或红了别的错。
@@ -57,10 +65,12 @@ BASE="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["base_mai
 PREV="$(git -C "$ROOT" rev-parse "$BASE~1" 2>/dev/null || true)"
 [ -n "$PREV" ] || { echo "FAIL 本地没有 $BASE~1，--base 那条负控没法造"; exit 1; }
 
-# 拷一份清单，按 $1 的 python 片段改，然后要求报错里出现 $2
+# 拷一份清单，按 $1 的 python 片段改，然后要求报错里出现 $2。
+# 源文件默认是传进来的那份真清单；第 27–30 条要改另一份手工造的两步清单，改 $SRC。
+SRC="$M"
 expect_fail() {
   local name="$1" expect="$2" snippet="$3" extra="${4:-}"
-  cp "$M" "$TMP/m.json"
+  cp "$SRC" "$TMP/m.json"
   if ! python3 - "$TMP/m.json" "$snippet" >"$TMP/tamper.log" 2>&1 <<'PY'
 import json, os, sys
 p, code = sys.argv[1], sys.argv[2]
@@ -338,7 +348,9 @@ s["dels"] = [{"path": "docs/从来没有过.md", "mode": "100644", "sha": "0" * 
 ' "--allow-dels"
 
   # 18. 删的东西 base 里内容不是它：生成清单之后那个文件又改过
-  expect_fail "删的不是那一份" "但 base 里的不是这个内容" '
+  #     （第一百批把两种底稿的措辞统一成「但 base 树里 / 但上一步写出的树里」，
+  #      这条的片段随之从「但 base 里」改成「但 base 树里」，判的还是同一件事）
+  expect_fail "删的不是那一份" "但 base 树里的不是这个内容" '
 s = m["steps"][0]
 s["dels"] = [{"path": os.environ["DEL_PATH"], "mode": os.environ["DEL_MODE"],
               "sha": "f" * 40}]
@@ -500,6 +512,95 @@ else
   FAIL=$((FAIL + 1))
   echo "FAIL [gate 只 msvc-check 红] 该 rc=4 且只点名 msvc-check，实际 rc=$rc"
   sed 's/^/    /' "$TMP/run.log" | head -10
+fi
+
+# ---- 多步清单里第 1 步起的删除（第一百批）----
+# 造一份两步清单：第 0 步加一个文件、第 1 步把它删掉，最终树回到 base。
+# 删的是「只有第 0 步树里才有」的东西 —— 如果谁把第 1 步的底稿接到 base_main 上，
+# 第 27 条立刻红，所以它同时守着「核的是哪棵树」这件事。
+if python3 - "$ROOT" "$BASE" "$TMP/two.json" >"$TMP/mktwo.log" 2>&1 <<'PY'
+import base64, hashlib, json, pathlib, shutil, subprocess, sys, tempfile
+repo, base, out = sys.argv[1:4]
+
+def g(*a, cwd=repo):
+    p = subprocess.run(["git", "-c", "core.quotepath=false", "-C", cwd, *a],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(f"git {' '.join(a[:2])} rc={p.returncode}: {p.stderr.strip()[:200]}")
+    return p.stdout.strip()
+
+base_tree = g("rev-parse", base + "^{tree}")
+rel, raw = "tools/qa/two-step-probe.txt", b"two-step\n"
+wt = tempfile.mkdtemp(prefix="negctl-two-")
+shutil.rmtree(wt)
+g("worktree", "add", "--detach", wt, base)
+p = pathlib.Path(wt) / rel
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_bytes(raw)
+g("add", "-A", cwd=wt)
+tree0 = g("write-tree", cwd=wt)
+p.unlink()
+g("add", "-A", cwd=wt)
+tree1 = g("write-tree", cwd=wt)
+g("worktree", "remove", "--force", wt)
+g("worktree", "prune")
+sha = hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+if tree1 != base_tree:
+    raise SystemExit(f"删回原样后树应当等于 base 树，实际 {tree1[:8]} ≠ {base_tree[:8]}")
+m = {"repo": "cubeyu/IsleDesk", "base_main": base, "steps": [
+    {"parents": [base], "message": "negctl: 两步 / 第 0 步加一个文件",
+     "base_tree": base_tree, "tree": tree0,
+     "files": [{"path": rel, "mode": "100644", "sha": sha,
+                "b64": base64.b64encode(raw).decode()}]},
+    {"parents": [base], "message": "negctl: 两步 / 第 1 步把它删掉",
+     "base_tree": tree0, "tree": tree1, "files": [],
+     "dels": [{"path": rel, "mode": "100644", "sha": sha}]}]}
+pathlib.Path(out).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+print(f"  {rel}：第 0 步加、第 1 步删；tree {tree0[:8]} → {tree1[:8]} / blob {sha[:8]}")
+PY
+then
+  # 27. 正向：两步删自己刚加的文件，必须绿。删的东西只在第 0 步的树里才有 ——
+  #     底稿若错接到 base_main，这一条就会红成「base 树里没有这个文件」。
+  python3 "$GATE" "$TMP/two.json" --allow-dels >"$TMP/tworun.log" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -qF "树 2 步复算一致" "$TMP/tworun.log" \
+     && grep -qF "step 1 落树复算" "$TMP/tworun.log"; then
+    PASS=$((PASS + 1))
+    echo "pass [正向：两步删自己刚加的] rc=0 $(tail -1 "$TMP/tworun.log" | cut -c1-72)"
+  else
+    FAIL=$((FAIL + 1))
+    echo "FAIL [正向：两步删自己刚加的] 该绿没绿（rc=$rc）"
+    sed 's/^/    /' "$TMP/tworun.log" | head -8
+  fi
+
+  SRC="$TMP/two.json"
+
+  # 28. 第 1 步删一个上一步树里没有的路径，同时声明树没变 —— 修前是纯静默：
+  #     unlink 见不到文件就跳过，「树里还在吗」也答得上（本来就不在），
+  #     落树复算比的是最终整棵树，正好等于清单写的那棵，于是 rc=0。
+  expect_fail "两步：删上一步没有的" "上一步写出的树里没有这个文件" '
+s1 = m["steps"][1]
+s1["dels"] = [{"path": "docs/上一步树里没有.md", "mode": "100644", "sha": "0" * 40}]
+s1["tree"] = m["steps"][0]["tree"]
+' "--allow-dels"
+
+  # 29. 删的确实是上一步那一份，但 sha 写的不是它：修前删除照样落上，树也对，rc=0。
+  expect_fail "两步：删的不是那一份" "上一步写出的树里的不是这个内容" '
+m["steps"][1]["dels"][0]["sha"] = "f" * 40
+' "--allow-dels"
+
+  # 30. 第 1 步说自己叠在根树上（没串成链）：删除的底稿就不是它要叠的那棵树。
+  expect_fail "两步：链断了" "必须串成链" '
+s1 = m["steps"][1]
+s1["base_tree"] = m["steps"][0]["base_tree"]
+s1["tree"] = m["steps"][0]["base_tree"]
+' "--allow-dels"
+
+  SRC="$M"
+else
+  FAIL=$((FAIL + 1))
+  echo "FAIL [多步删除] 造两步清单那一步就失败了"
+  sed 's/^/    /' "$TMP/mktwo.log"
 fi
 
 echo "----"
