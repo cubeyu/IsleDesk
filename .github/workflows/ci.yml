@@ -63,6 +63,11 @@ jobs:
           python3 tools/qa/ledger_check.py
           bash tools/qa/ledger_check_negctl.sh
 
+      # 清单生成器自检：现造两步链 → 生成 → 预演 → 三种改坏法各自判红。跑一次十几秒，
+      # 不碰远端，也不跑 gate（预演的那五步另有 --gate 管）。
+      - name: Manifest generator chain self-check
+        run: bash tools/qa/make_manifest_chain.sh
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
