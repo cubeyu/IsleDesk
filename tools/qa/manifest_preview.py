@@ -29,8 +29,10 @@ blob，Git Data API 侧靠 tree 条目 sha:null 表达）。四条断言：结�
 根本不存在的路径会静默判绿）。多步清单还要求 base_tree 串成链：
 第 i 步的 base_tree 必须等于第 i-1 步的 tree，否则删除核的不是它要叠的那棵树。
 
-但这个仓库的推送脚本 `apply-merges.ps1` 还没写过 dels（那份在 VIBEBOOK 上，vm 摸不到），
-所以清单带删除时默认判红，只验不推要显式加 `--allow-dels`。
+删除本身是不可逆的，所以带删除的清单默认判红，要显式加 `--allow-dels` 才放行。
+（推送脚本 `apply-merges.ps1` 自第一百零三批起认 `dels`：`dels` 逐条转成同一棵树里
+`sha: null` 的条目，dry-run 会打「删 N 项」；它只在探测仓 `cubeyu/isled-dels-probe`
+上端到端验过一次，IsleDesk main 上一次都没推过删除 —— 核不到的就别当验过。）
 
 用法：
     python3 tools/qa/manifest_preview.py <manifest.json>
@@ -410,7 +412,7 @@ def main():
                    help="在预演树上跑五步门禁 fmt/clippy/test/msvc clippy/msvc check")
     ap.add_argument("--keep", action="store_true", help="跑完不删预演 worktree")
     ap.add_argument("--allow-dels", action="store_true",
-                    help="清单含删除时放行（apply-merges.ps1 还没写过 dels，默认判红）")
+                    help="清单含删除时放行（默认判红：删除不可逆，必须显式确认）")
     a = ap.parse_args()
 
     repo = os.path.abspath(a.repo)
@@ -440,9 +442,10 @@ def main():
         print(f"清单 {a.manifest}：{len(m['steps'])} step / {nfiles} 文件 / "
               f"{ndels} 删除 / base {base[:8]} / tree {m['steps'][-1]['tree'][:8]}")
         if ndels and not a.allow_dels:
-            raise Bad(f"清单含 {ndels} 条删除，但推送脚本 apply-merges.ps1 还没写过 dels ——"
-                      " 它只按 files 建树，推上去的树会跟这里验过的差一个删除。"
-                      "那份脚本在 VIBEBOOK 上，本机改不了；只验不推加 --allow-dels")
+            raise Bad(f"清单含 {ndels} 条删除，含删除的清单必须显式加 --allow-dels 才放行 ——"
+                      " 删除不可逆，推上去就不再是预演。"
+                      "推送脚本 apply-merges.ps1 自第一百零三批起认 dels，"
+                      "但删除只在探测仓验过，没在 main 上真推过")
 
         # 3. 逐文件核 sha，删除条目核结构与第 0 步的底稿
         allfiles = []

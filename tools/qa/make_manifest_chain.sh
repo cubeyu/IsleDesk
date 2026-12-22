@@ -94,8 +94,8 @@ fi
 OUT="$TMP/prev.log"
 python3 "$ROOT/tools/qa/manifest_preview.py" "$M" >"$OUT" 2>&1
 RC=$?
-if [ "$RC" -eq 1 ] && grep -q 'apply-merges.ps1 还没写过 dels' "$OUT"; then
-  ok "带删除默认不放行（rc=1，点名 apply-merges.ps1）"
+if [ "$RC" -eq 1 ] && grep -q '必须显式加 --allow-dels' "$OUT"; then
+  ok "带删除默认不放行（rc=1，点名 --allow-dels）"
 else
   bad "带删除应当默认判红，实得 rc=$RC"; tail -3 "$OUT"
 fi

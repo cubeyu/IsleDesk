@@ -16,7 +16,7 @@
 #   17 删一个 base 里没有的路径（清单看的是另一棵 base）
 #   18 删的东西 base 里内容不是它（生成清单之后那个文件又改过）
 #   19 同一路径既写又删
-#   20 带删除的清单默认不放行（apply-merges.ps1 还没写过 dels）
+#   20 带删除的清单默认不放行（删除不可逆，要显式 --allow-dels）
 # 第 21 条是正向：真删一条、树也对，必须绿 —— 否则「删除表达」永远红，等于没做。
 # 这几条都要 --allow-dels，所以 16–19 的 extra 都带它，20 特意不带。
 #
@@ -363,9 +363,9 @@ p = s["files"][0]["path"]
 s["dels"] = [{"path": p, "mode": s["files"][0]["mode"], "sha": "a" * 40}]
 ' "--allow-dels"
 
-  # 20. 带删除的清单默认不放行：apply-merges.ps1 只按 files 建树，
-  #     不认 dels 就静默成「什么都没删」—— 这一条特意不带 --allow-dels。
-  expect_fail "带删除默认不放行" "还没写过 dels" '
+  # 20. 带删除的清单默认不放行：删除不可逆，必须显式加 --allow-dels ——
+  #     这一条特意不带 --allow-dels。
+  expect_fail "带删除默认不放行" "必须显式加 --allow-dels" '
 s = m["steps"][0]
 s["dels"] = [{"path": os.environ["DEL_PATH"], "mode": os.environ["DEL_MODE"],
               "sha": os.environ["DEL_SHA"]}]
