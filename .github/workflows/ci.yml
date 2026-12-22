@@ -393,8 +393,11 @@ jobs:
           } > .ci/status.md
           cat .ci/status.md
 
+      # release 是「非 tag 的 push 就 skipped」的按设计行为，不算失败：把它算进判红条件，
+      # 会让每次绿的 push 都抓一次日志，抓到的是空内容（`log-failed unavailable`），
+      # 那份假日志还会被提交进仓库（run 50995052915 实测就是 `log-failed unavailable` 上了 main）。
       - name: Capture failed step logs
-        if: needs.linux-tests.result != 'success' || needs.windows-build.result != 'success' || needs.release.result != 'success'
+        if: needs.linux-tests.result != 'success' || needs.windows-build.result != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.run_id }}
@@ -405,6 +408,20 @@ jobs:
           tail -n 400 .ci/last-error.log > .ci/last-error.tail.log || true
           mv .ci/last-error.tail.log .ci/last-error.log
           wc -l .ci/last-error.log
+
+      # 两个 job 都绿时也要给这个文件一句真话 —— 否则它停在上一次红的那份日志（或那一句
+      # `log-failed unavailable`），读的人分不清「这次没红」和「这次没抓」。内容是固定的，
+      # 第一次写进去之后，后续绿的 push 在写入器那里判「内容一样」直接跳过，不再每次多一笔提交。
+      - name: Write no-failure note
+        if: needs.linux-tests.result == 'success' && needs.windows-build.result == 'success'
+        run: |
+          mkdir -p .ci
+          printf '%s\n' \
+            '# 无失败步骤' \
+            '' \
+            '最近一次回写时，Linux 与 Windows 两个 job 都是 success，没有失败步骤日志可抓。' \
+            '哪一次真红了，这里会被那次的尾部 400 行替换掉。' > .ci/last-error.log
+          cat .ci/last-error.log
 
       # 回写走 API，不再「本地 commit + git pull --rebase + push」。
       # 原做法重跑同一个 run 时，纠正过的内容会被 rebase 当 patch contents already upstream 丢掉，
@@ -419,7 +436,6 @@ jobs:
             "ci: 记录本次结果（linux=${{ needs.linux-tests.result }} windows=${{ needs.windows-build.result }} release=${{ needs.release.result }}）"
 
       - name: Publish failed step logs (sha-guarded API write)
-        if: needs.linux-tests.result != 'success' || needs.windows-build.result != 'success' || needs.release.result != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
