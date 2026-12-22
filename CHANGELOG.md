@@ -51,7 +51,7 @@
 
 `Cargo.toml` 仍是 `0.0.6`，`ci.yml` 的 `VERSION` 与 `tools/package.ps1` 的默认值跟随；这一段没有 tag、没有 Release 资产，也**没有在真机上验收过**。列在这里是为了让"下一版要写什么"有据可查，不代表已发布。
 
-**第一百零一批待推（本地分支 `agent-round101`，未进 main）**：2026-12-22。`make_manifest.py` 只产单步清单，第一百批的链断言只在负控里手造、从没在真清单上走过。本批抽 `step_of(prev, …)`、文件内容改从 `git cat-file blob <branch>:<path>` 取、加 `--chain`（每步 `parents` 写 `base_main`，`base_tree` 取上一步分支的树）、相邻分支非后代直接拒；新增 `tools/qa/make_manifest_chain.sh` 自检 10 条并接进 CI 文档 job。自检 `10 pass / 0 fail`；两步清单（第二步删掉第一步加的文件）过 `--allow-dels --gate` 五步全绿 1m57s。VIBEBOOK 切换连续两次失败（`INIT_TIMEOUT` / `SANDBOX_UNAVAILABLE`），本批未推；`apply-merges.ps1` 认不认 `dels` 仍未核，多步清单仍未在真推上走过。
+**第一百零一批已合入 main**：2026-12-22 提交 `4bf01029`（parents `5b864d20`，tree `bbf41bde`，5 文件），清单 `merge-batch55/one.json` 预演 `--gate` 五步全绿 `real 3m15.291s`，CI run `50985302252`。本批抽 `step_of(prev, …)`、文件内容改从 `git cat-file blob <branch>:<path>` 取、加 `--chain`（每步 `parents` 写 `base_main`，`base_tree` 取上一步分支的树）、相邻分支非后代直接拒；新增 `tools/qa/make_manifest_chain.sh` 自检 10 条并接进 CI 文档 job。自检 `10 pass / 0 fail`；两步清单（第二步删掉第一步加的文件）过 `--allow-dels --gate` 五步全绿 1m57s。CI 首次真跑该自检（Linux job 成功）；同 run 首次尝试 Windows `Selftest (no-tray)` 在 dock 真机窗口判据上偶发红（`present ok 0 条`、`17 passed, 1 failed`），重跑后四 job 全绿。`.ci/status.md` 因此停在首次的 `windows=failure`：重跑时回写 job 的纠正提交被 `git pull --rebase` 当 `patch contents already upstream` 丢掉，机制未定位，列为下一批要修。`apply-merges.ps1` 认不认 `dels` 仍未核，多步清单仍未在真推上走过。
 
 **第一百批已合入 main**：2026-12-22 提交 `0c4e9476`（parents `34bb9ebb`，tree `82aa013b`，4 文件），CI run `50968153028` 四 job 全绿（Linux / Windows 编译 + 实跑门禁 / 结果回写），回写 `640cebe4`；只动 `tools/qa/manifest_preview.py` 与它的负控脚本，没动 Rust，也没有 tag。
 
