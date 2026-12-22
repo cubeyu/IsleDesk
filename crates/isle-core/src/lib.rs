@@ -29,6 +29,7 @@ pub mod paint;
 pub mod paths;
 pub mod pipe_io;
 pub mod pix;
+pub mod present_log;
 pub mod preview;
 pub mod readout;
 pub mod respond;

@@ -670,17 +670,6 @@ fn log_extract_app(line: &str) -> Option<String> {
     }
 }
 
-/// 读日志基线之后追加内容的末尾 200 行（避免历史记录污染本次判定）。
-fn log_tail_after(path: &Path, baseline: u64) -> String {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    let suffix = text.get(baseline as usize..).unwrap_or(&text);
-    let lines: Vec<&str> = suffix.lines().collect();
-    let start = lines.len().saturating_sub(200);
-    lines[start..].join("\n")
-}
-
 /// 从一行日志里提取 `key=` 之后的第一个空白分隔字段（如 `lum=0.000` → `0.000`）。
 fn log_extract_field(line: &str, key: &str) -> Option<String> {
     let pos = line.find(key)? + key.len();
@@ -791,7 +780,13 @@ fn check_same_frame_luminance() -> Check {
 }
 
 /// 真机端到端探针：拉起子进程 → 找本进程的 Dock 窗口 → 校验可见 / 在屏内 / 避让任务栏 →
-/// 核对日志同帧 `app=` 一致 → `--quit` 收掉并等进程消失。
+/// 等日志里的 `present ok` 落地并核对 `app=` 一致 → `--quit` 收掉并等进程消失。
+///
+/// 「等」这一步是第一百零四批补的：窗口在 `UpdateLayeredWindow` 里就已经可见、在屏内，
+/// 而 `present ok` 那行是 `present()` 返回**之后**才写盘 —— 两点不是同一时刻。以前读一次
+/// 就下结论，run `50985302252` 第一次尝试因此红（窗口 rect 全对、日志 `present ok 0 条`），
+/// 同一提交重跑即绿。现在最多等 `WAIT_PRESENT`，判红时把「读了几行、等了多久、读盘报没报错」
+/// 写进 detail，下次再红能自证。
 ///
 /// 无交互桌面（CI runner）上找不到窗口：返回 `Check::fail` 并在 detail 注明"疑似无
 /// 交互桌面"，不 panic、不 hang，所有等待都有上限。
@@ -807,6 +802,7 @@ fn check_dock_live_window() -> Check {
     const WAIT_WINDOW: Duration = Duration::from_secs(4);
     const WAIT_EXIT: Duration = Duration::from_secs(3);
     const WAIT_OLD_EXIT: Duration = Duration::from_secs(2);
+    const WAIT_PRESENT: Duration = Duration::from_millis(isle_core::present_log::DEFAULT_WAIT_MS);
 
     let exe = match std::env::current_exe() {
         Ok(p) => p,
@@ -964,42 +960,58 @@ fn check_dock_live_window() -> Check {
         problems.push("窗口与任务栏区域重叠".to_string());
     }
 
-    // 日志核对：≥1 条 present ok；所有 present ok 行的 app= 凭证一致。
-    let tail = log_tail_after(&log_path, baseline);
-    let mut present_ok = 0usize;
-    let mut present_fail = 0usize;
-    let mut apps: Vec<String> = Vec::new();
-    for line in tail.lines() {
-        if line.contains("present 失败") {
-            present_fail += 1;
-        }
-        if line.contains("present ok") {
-            present_ok += 1;
-            if let Some(app) = log_extract_app(line) {
-                apps.push(app);
+    // 日志核对：等一条 `present ok` 落地（最多 `WAIT_PRESENT`），再核
+    // 所有 `present ok` 行的 `app=` 凭证一致。等待与解析都在 `isle_core::present_log`：
+    // 那个模块是纯逻辑，Linux 上能单测（本 crate 整个是 `#![cfg(windows)]`）。
+    let mut read_err: Option<String> = None;
+    let (tally, waited) = isle_core::present_log::wait_until(
+        || match isle_core::present_log::read_after(&log_path, baseline) {
+            Ok(t) => {
+                read_err = None;
+                t
             }
-        }
+            Err(e) => {
+                read_err = Some(e.to_string());
+                isle_core::present_log::Tally::default()
+            }
+        },
+        |ms| std::thread::sleep(Duration::from_millis(ms)),
+        WAIT_PRESENT.as_millis() as u64,
+        isle_core::present_log::POLL_MS,
+    );
+    if tally.ok == 0 {
+        problems.push(format!(
+            "日志中没有 present ok 记录（等了 {waited} ms，基线之后读到 {} 行）",
+            tally.lines
+        ));
     }
-    let app_consistent = apps.windows(2).all(|w| w[0] == w[1]);
-    if present_ok == 0 {
-        problems.push("日志中没有 present ok 记录".to_string());
+    if tally.fail > 0 {
+        problems.push(format!("日志中有 {} 条 present 失败", tally.fail));
     }
-    if present_fail > 0 {
-        problems.push(format!("日志中有 {present_fail} 条 present 失败"));
-    }
-    match apps.first() {
+    match tally.apps.first() {
         Some(app) => {
-            if !app_consistent {
-                problems.push(format!("present ok 行 app= 不一致：{}", apps.join(", ")));
+            if !tally.apps_agree() {
+                problems.push(format!(
+                    "present ok 行 app= 不一致：{}",
+                    tally.apps.join(", ")
+                ));
             }
-            detail_parts.push(format!("app={app}（{present_ok} 条 ok）"));
+            detail_parts.push(format!("app={app}（{} 条 ok，等 {waited} ms）", tally.ok));
         }
         None => detail_parts.push(format!(
-            "日志行未携带 app= 凭证（旧格式），一致性未核对；present ok {present_ok} 条"
+            "日志行未携带 app= 凭证（旧格式），一致性未核对；present ok {} 条",
+            tally.ok
         )),
     }
-    if present_fail > 0 {
-        detail_parts.push(format!("present 失败 {present_fail} 条"));
+    if let Some(p) = &tally.first_fail {
+        detail_parts.push(format!(
+            "present 失败 {} 条（首条 err={}）",
+            tally.fail,
+            p.err.as_deref().unwrap_or("未知")
+        ));
+    }
+    if let Some(e) = &read_err {
+        problems.push(format!("读日志失败：{e}"));
     }
 
     // 收尾：--quit 收掉子进程，3 秒内等它消失；不强杀。
