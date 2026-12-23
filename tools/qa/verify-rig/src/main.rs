@@ -1117,6 +1117,13 @@ fn drill_desktop(
     evidence: Option<&str>,
     _args: &[String],
 ) -> i32 {
+    // 坐标框架这一句在 Windows 上是报表的一部分（stdout，并落进 `report.txt`）。这一台不出报表，
+    // 但「这套坐标校验到哪一步」是 CLI 在动桌面之前就定下的事实，跟有没有 SetCursorPos 无关；
+    // 不打出来，Linux 侧就永远看不见「显式给屏 / 自动取到 / 自动也取不到」这三种到底选了哪个，
+    // 只能靠读 `main.rs` 反推。通道跟这一支的其他账一致：stderr。
+    if let Some(frame) = inputs.frame {
+        eprintln!("坐标框架：{frame}");
+    }
     // 能验的先验掉：重定基线 + 编表都是纯逻辑，脚本写错不该等到切到 Windows 那台才发现。
     match verify_rig::drill::rebase(inputs.paths, 0, inputs.lead_ms) {
         Ok(shifted) => match verify_rig::collect::plan(&shifted, inputs.period_ms) {

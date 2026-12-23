@@ -118,6 +118,15 @@ jobs:
           bash tools/qa/script_err_smoke.sh
           bash tools/qa/script_err_smoke_negctl.sh
 
+      # 「坐标框架」这一句：单测直接调 frame_line(FrameSrc::…)，四句话各自都钉住了，
+      # 但「这一趟选了哪个 FrameSrc」是 main.rs 的三路 match 决定的 —— 断开一处单测照旧
+      # 全绿，报表却说谎（自动取不到却写「按屏校验过」）。这里钉命令行这一层。
+      - name: Frame line smoke
+        run: |
+          cargo build -q -p verify-rig
+          bash tools/qa/frame_line_smoke.sh
+          bash tools/qa/frame_line_smoke_negctl.sh
+
       # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
       - name: C ABI export surface gate
         run: |
@@ -193,6 +202,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
           pwsh -NoProfile -File tools\qa\script_err_smoke.ps1
           if ($LASTEXITCODE -ne 0) { throw "script error smoke failed: $LASTEXITCODE" }
+
+      # 「坐标框架」的 Windows 侧：这条只能核「不许说谎」——Windows 上这一句属于跑完的
+      # 报表，而 drill 一进桌面分支就查批准，CI 里不许批准（服务会话也没桌面可动）。
+      - name: Frame line smoke
+        shell: pwsh
+        run: |
+          cargo build -p verify-rig
+          if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File tools\qa\frame_line_smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw "frame line smoke failed: $LASTEXITCODE" }
 
       # C ABI 层（isle-abi）门禁：默认产物只许暴露五个正式符号，test-hooks 不许漏进去。
       # workspace 门禁 cargo test/clippy --workspace 已经覆盖它的测试，这里再钉死导出面。
