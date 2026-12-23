@@ -109,6 +109,15 @@ jobs:
           bash tools/qa/screen_smoke.sh
           bash tools/qa/screen_smoke_negctl.sh
 
+      # 越界文案的 CLI 层：第一百一十六批把文案改成点名到边，但只在 Rust 单测里验过，
+      # 单测绕过 main.rs 的「生成失败：{e}」包装与 return 2。包装层丢了前缀或改了码，
+      # 单测照旧全绿。这里钉 rc / 前缀 / 边名 / 像素 / 两条退路，外加 drill 那句前缀。
+      - name: Script error smoke
+        run: |
+          cargo build -q -p verify-rig
+          bash tools/qa/script_err_smoke.sh
+          bash tools/qa/script_err_smoke_negctl.sh
+
       # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
       - name: C ABI export surface gate
         run: |
@@ -174,6 +183,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
           pwsh -NoProfile -File tools\qa\screen_smoke.ps1
           if ($LASTEXITCODE -ne 0) { throw "screen smoke failed: $LASTEXITCODE" }
+
+      # 越界文案的 Windows 侧：这批样本都显式给 --rect / --screen，判断是纯矩形算术，
+      # 不碰 GetSystemMetrics、不动光标，所以这里可以钉死退出码（不必像 screen 那样退让）。
+      - name: Script error smoke
+        shell: pwsh
+        run: |
+          cargo build -p verify-rig
+          if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File tools\qa\script_err_smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw "script error smoke failed: $LASTEXITCODE" }
 
       # C ABI 层（isle-abi）门禁：默认产物只许暴露五个正式符号，test-hooks 不许漏进去。
       # workspace 门禁 cargo test/clippy --workspace 已经覆盖它的测试，这里再钉死导出面。
