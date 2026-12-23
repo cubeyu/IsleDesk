@@ -55,6 +55,24 @@ pub fn period_in_range(period_ms: u32) -> bool {
 /// 迟到上限：两拍。超过它，这次采到的曲线已经与脚本声明的窗口错开，宁可中止。
 pub const LATE_ABORT_MS: u64 = 50;
 
+/// 一张计划最多排多少步。
+///
+/// 一步就是一个动作（挪光标或量宽），整张计划先在内存里排完才开跑，所以规模只跟
+/// 「段长 ÷ 周期」走：脚本里 `t=` 写多长就排多少，没人挡。实测 1000 万毫秒配 5 ms 周期
+/// 是 400 万步、2.4 s，2000 万毫秒是 800 万步、4.8 s（近似线性），照此外推 10 亿毫秒
+/// 就是 4 亿步 —— 先吃光内存，再谈「采不上」。上限放在 200 万步：5 ms 周期折合约 5000 s
+/// 墙钟，比任何一次真跑需要的都大得多，又不至于把内存排爆（200 万步约 64 MB）。
+pub const MAX_STEPS: u64 = 2_000_000;
+
+/// 规模超限时的那句话：点名哪一段、它一个人要多少拍、整张计划加起来多少步。
+fn steps_over_note(seg: &str, n_grid: u64, period_ms: u32, span: u64, planned: u64) -> String {
+    format!(
+        "段 `{seg}` 一个人就要 {n_grid} 拍（{period_ms} ms 一拍、{span} ms 一段），整张计划要排 \
+         {planned} 步，超过上限 {MAX_STEPS} 步：整张计划先在内存里排完才开跑，再多就不是量宽、\
+         而是量内存了；把 `--period` 放疏或缩短段长再试"
+    )
+}
+
 /// 一个动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -186,9 +204,27 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
     }
 
     let mut steps: Vec<Step> = Vec::new();
+    let mut planned: u64 = 0;
     for path in paths {
         let (start, span) = (path.start_ms(), path.span_ms());
         let step = u64::from(period_ms);
+        // 规模先算、再铺网格：采样网格一铺开就是「段长 ÷ 周期」拍，脚本里 `t=` 写多长就排
+        // 多少。等到排进 `steps` 才发现太大，内存已经吃进去了（4 亿步先 OOM）。
+        // 一拍最多带两步（挪光标一次 + 量宽一次），再加上折点，按上限估。
+        let n_grid = (span - start) / step + 1;
+        let need = n_grid
+            .saturating_mul(2)
+            .saturating_add(path.points.len() as u64);
+        planned = planned.saturating_add(need);
+        if planned > MAX_STEPS {
+            return Err(steps_over_note(
+                path.seg.name(),
+                n_grid,
+                period_ms,
+                span - start,
+                planned,
+            ));
+        }
         let mut when: BTreeSet<u64> = path.points.iter().map(|p| p.at_ms).collect();
         // 采样网格从 `start` 起、按周期走。以前的写法是 `start + k * period`，`span` 一旦
         // 接近 64 位上沿就会溢出（debug 下 panic）；这里改成相对 `start` 的增量，加不动就停。
@@ -732,5 +768,43 @@ mod tests {
             "停留 27 ms 划过，宽度一次没越过静息宽：{}",
             composed.text
         );
+    }
+
+    #[test]
+    fn 段长除以周期超过上限就当场拒_不铺网格() {
+        // 一段 10,000,000 ms、周期 5 ms：网格 2,000,001 拍、要排 4,000,002 步。
+        // 这道闸必须排在铺网格之前，否则拒绝之前先把 400 万步排进内存。
+        let long = path(Seg::Expand, 1_000, &[(0, 624, 18), (10_000_000, 864, 18)]);
+        let err = plan(&[long], 5).expect_err("超上限该拒");
+        assert!(err.contains("超过上限"), "要点名上限：{err}");
+        assert!(err.contains("2000000"), "要把上限数写出来：{err}");
+        assert!(err.contains("段 `expand`"), "要点名哪一段：{err}");
+        assert!(err.contains("2000001 拍"), "要说它一个人要多少拍：{err}");
+        assert!(err.contains("`--period` 放疏或缩短段长"), "要给退路：{err}");
+    }
+
+    #[test]
+    fn 规模在限内照常编表() {
+        // 100,000 ms ÷ 5 ms = 20,001 拍、约 40,002 步，离上限还远。
+        let not_so_long = path(Seg::Expand, 1_000, &[(0, 624, 18), (100_000, 864, 18)]);
+        let pl = plan(&[not_so_long], 5).expect("限内该编得出来");
+        assert_eq!(pl.windows.len(), 1);
+        assert!(pl.steps.len() > 40_000, "步数 {}", pl.steps.len());
+        assert!((pl.steps.len() as u64) <= MAX_STEPS);
+    }
+
+    #[test]
+    fn 规模超限文案点名段名拍数与上限() {
+        let note = steps_over_note("sweep", 2_000_001, 5, 10_000_000, 4_000_002);
+        for want in [
+            "段 `sweep`",
+            "2000001 拍",
+            "5 ms 一拍",
+            "10000000 ms 一段",
+            "4000002 步",
+            "2000000 步",
+        ] {
+            assert!(note.contains(want), "缺 {want}：{note}");
+        }
     }
 }

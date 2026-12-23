@@ -518,7 +518,66 @@ if has_flag --segs "$@"; then
 fi
 
 if [ "$sub" = "collect" ]; then
-  echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（2 段 / 100 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
+  # 规模上限：真程序在铺网格之前按「段长 ÷ 周期」算步数，超 2,000,000 当场退 2。
+  # 坏法两种：不拦（照排）、拦了但把上限数写错。
+  if [ "$mode" = "scaleno" ]; then
+    echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（1 段 / 4000001 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
+    exit 2
+  fi
+  if [ "$mode" = "scalebig" ]; then
+    echo "编不出时间表：段 \`expand\` 一个人就要 2000001 拍（5 ms 一拍、10000000 ms 一段），整张计划要排 4000004 步，超过上限 999999999 步：整张计划先在内存里排完才开跑；把 \`--period\` 放疏或缩短段长再试" >&2
+    exit 2
+  fi
+  # 绿分支也得跟真程序一致：AF1 靠的正是这道规模闸，假 exe 不算就等于把那条断言架空了。
+  sp=$(val --script "$@")
+  pp=25
+  has_flag --period "$@" && pp=$(val --period "$@")
+  nsegs=0
+  steps_n=0
+  need=0
+  first=""
+  first_grid=0
+  first_span=0
+  if [ -n "$sp" ] && [ -f "$sp" ] && [ "$pp" -gt 0 ]; then
+    parsed=$(awk -F'[\t ]+' -v period="$pp" '
+      /^#/ || NF == 0 { next }
+      {
+        seg = ""; t = ""
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^seg=/) seg = substr($i, 5)
+          else if ($i ~ /^t=/) t = substr($i, 3)
+        }
+        if (seg == "" || t == "") next
+        cnt[seg]++
+        if (!(seg in mn) || t + 0 < mn[seg]) mn[seg] = t + 0
+        if (!(seg in mx) || t + 0 > mx[seg]) mx[seg] = t + 0
+        if (!(seg in seen)) { seen[seg] = 1; order[++n] = seg }
+      }
+      END {
+        steps = 0
+        need = 0
+        for (i = 1; i <= n; i++) {
+          s = order[i]
+          span = mx[s] - mn[s]
+          grid = int(span / period) + 1
+          steps += 2 * grid - 1
+          need += 2 * grid + cnt[s]
+          if (i == 1) { f = s; fg = grid; fs = span }
+        }
+        printf "%d %d %d %s %d %d\n", n, steps, need, f, fg, fs
+      }' "$sp")
+    nsegs=$(echo "$parsed" | cut -d' ' -f1)
+    steps_n=$(echo "$parsed" | cut -d' ' -f2)
+    need=$(echo "$parsed" | cut -d' ' -f3)
+    first=$(echo "$parsed" | cut -d' ' -f4)
+    first_grid=$(echo "$parsed" | cut -d' ' -f5)
+    first_span=$(echo "$parsed" | cut -d' ' -f6)
+  fi
+  if [ "${need:-0}" -gt 2000000 ]; then
+    echo "编不出时间表：段 \`$first\` 一个人就要 $first_grid 拍（$pp ms 一拍、$first_span ms 一段），整张计划要排 $need 步，超过上限 2000000 步：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；把 \`--period\` 放疏或缩短段长再试" >&2
+    exit 2
+  fi
+  echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（${nsegs:-2} 段 / ${steps_n:-100} 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
   exit 2
 fi
 
@@ -661,6 +720,9 @@ expect_red periodwide 'AD3 上界外面也点名区间'
 expect_red leadnone 'AE1 --lead u64::MAX 退 9 而不是 panic 101'
 expect_red leadpanic 'AE1 不许 panic'
 expect_red leadwide 'AE1 点名区间 125…60000（周期 25 时）'
+# 规模上限：不拦（照排 400 万步）、上限数写错，两种都得红在预期那条。
+expect_red scaleno 'AF1 说了超上限'
+expect_red scalebig 'AF1 把上限数写出来'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

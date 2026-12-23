@@ -517,6 +517,56 @@ Run @('cursor', '--script', $huge, '--rect', '864,0,192,36') | Out-Null
 RcIs 0 'AE8 手写脚本把 base 写到顶沿也能算几何'
 HasOut '几何见证' 'AE8 照样给出几何见证'
 
+# ---- AF：一张计划的规模有上限 ----
+# 第一百二十八批：段长 ÷ 周期 就是步数，脚本里 `t=` 写多长就排多少。改之前
+# `t=10000000` 配 `--period 5` 排出 400 万步（2425 ms），`t=20000000` 是 800 万步
+# （4776 ms）。上限 2,000,000 步，超了退 2 并点名哪一段。
+$long128 = Join-Path $tmp 'long128.txt'
+Set-Content -LiteralPath $long128 -Value @(
+  "seg=expand`tbase=1000`tt=0`tx=624`ty=18",
+  "seg=expand`tt=10000000`tx=864`ty=18"
+) -Encoding utf8
+$long128c = Join-Path $tmp 'long128c.txt'
+Set-Content -LiteralPath $long128c -Value @(
+  "seg=expand`tbase=1000`tt=0`tx=624`ty=18",
+  "seg=expand`tt=25000000`tx=864`ty=18"
+) -Encoding utf8
+$mid128 = Join-Path $tmp 'mid128.txt'
+Set-Content -LiteralPath $mid128 -Value @(
+  "seg=expand`tbase=1000`tt=0`tx=624`ty=18",
+  "seg=expand`tt=100000`tx=864`ty=18"
+) -Encoding utf8
+$sw = [Diagnostics.Stopwatch]::StartNew()
+Run @('collect', '--script', $long128, '--beats-out', (Join-Path $tmp 'af1b.txt'), '--windows-out', (Join-Path $tmp 'af1w.txt'), '--period', '5') | Out-Null
+$sw.Stop()
+RcIs 2 'AF1 段长 1000 万毫秒配 5 ms 周期被拒（退 2）'
+HasErr '超过上限' 'AF1 说了超上限'
+HasErr '2000000' 'AF1 把上限数写出来'
+HasErr '段 `expand`' 'AF1 点名是哪一段'
+HasErr '2000001 拍' 'AF1 说清这一段一个人要多少拍'
+HasErr '`--period` 放疏或缩短段长' 'AF1 给退路'
+HasntErr 'panicked' 'AF1 不许 panic'
+if ($sw.ElapsedMilliseconds -lt 1500) {
+  Ok "AF1 拒在铺网格之前（$($sw.ElapsedMilliseconds) ms）"
+} else {
+  Bad "AF1 拒得太晚（$($sw.ElapsedMilliseconds) ms）：像是先铺了 400 万步再拒"
+}
+
+Run @('collect', '--script', $long128c, '--beats-out', (Join-Path $tmp 'af2b.txt'), '--windows-out', (Join-Path $tmp 'af2w.txt'), '--period', '5') | Out-Null
+RcIs 2 'AF2 更长的段同样被拒'
+HasErr '5000001 拍' 'AF2 拍数按段长 ÷ 周期现算'
+HasErr '10000004 步' 'AF2 把整张计划的步数写出来'
+
+Run @('collect', '--script', $long128, '--beats-out', (Join-Path $tmp 'af3b.txt'), '--windows-out', (Join-Path $tmp 'af3w.txt'), '--period', '25') | Out-Null
+RcIs 2 'AF3 同一份脚本换到 25 ms 周期就在限内（退 2 是平台闸）'
+HasntErr '超过上限' 'AF3 不许把限内的踩成超限'
+HasErr '800001 步' 'AF3 照常解出时间表'
+
+Run @('collect', '--script', $mid128, '--beats-out', (Join-Path $tmp 'af4b.txt'), '--windows-out', (Join-Path $tmp 'af4w.txt'), '--period', '5') | Out-Null
+RcIs 2 'AF4 10 万毫秒配 5 ms 周期也在限内'
+HasntErr '超过上限' 'AF4 小脚本不许被上限误伤'
+HasErr '40001 步' 'AF4 照常解出时间表'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

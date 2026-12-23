@@ -592,6 +592,42 @@ run AE8 cursor --script "$TMP/huge127.txt" --rect 864,0,192,36
 rc_is AE8 0 "AE8 手写脚本把 base 写到顶沿也能算几何"
 has AE8 out '几何见证' "AE8 照样给出几何见证"
 
+# ---- AF：一张计划的规模有上限 ----
+# 第一百二十八批实测（改之前）：一段 `t=0…10000000` 配 `--period 5` 排出 400 万步、用时
+# 2425 ms；段长写到 20000000 → 800 万步、4776 ms（近似线性）。脚本里 `t=` 写多长就排多少，
+# 没有任何上限 —— 10 亿毫秒就是 4 亿步，先吃光内存再谈「采不上」。上限定成 2,000,000 步
+# （5 ms 周期折合约 5000 s 墙钟），超了当场退 2 并点名是哪一段、它一个人要多少拍。
+printf 'seg=expand\tbase=1000\tt=0\tx=624\ty=18\nseg=expand\tt=10000000\tx=864\ty=18\n' >"$TMP/long128.txt"
+printf 'seg=expand\tbase=1000\tt=0\tx=624\ty=18\nseg=expand\tt=25000000\tx=864\ty=18\n' >"$TMP/long128c.txt"
+printf 'seg=expand\tbase=1000\tt=0\tx=624\ty=18\nseg=expand\tt=100000\tx=864\ty=18\n' >"$TMP/mid128.txt"
+t0=$(date +%s%N)
+run AF1 collect --script "$TMP/long128.txt" --beats-out "$TMP/af1b.txt" --windows-out "$TMP/af1w.txt" --period 5
+rc_is AF1 2 "AF1 段长 1000 万毫秒配 5 ms 周期被拒（退 2）"
+has AF1 err '超过上限' "AF1 说了超上限"
+has AF1 err '2000000' "AF1 把上限数写出来"
+has AF1 err '段 `expand`' "AF1 点名是哪一段"
+has AF1 err '2000001 拍' "AF1 说清这一段一个人要多少拍"
+has AF1 err '`--period` 放疏或缩短段长' "AF1 给退路"
+hasnt AF1 err 'panicked' "AF1 不许 panic"
+af1_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+if [ "$af1_ms" -lt 1500 ]; then
+  ok "AF1 拒在铺网格之前（$af1_ms ms；改之前排完 400 万步要 2425 ms）"
+else
+  no "AF1 拒得太晚（$af1_ms ms）：像是先铺了 400 万步再拒"
+fi
+run AF2 collect --script "$TMP/long128c.txt" --beats-out "$TMP/af2b.txt" --windows-out "$TMP/af2w.txt" --period 5
+rc_is AF2 2 "AF2 更长的段同样被拒"
+has AF2 err '5000001 拍' "AF2 拍数按段长 ÷ 周期现算"
+has AF2 err '10000004 步' "AF2 把整张计划的步数写出来"
+run AF3 collect --script "$TMP/long128.txt" --beats-out "$TMP/af3b.txt" --windows-out "$TMP/af3w.txt" --period 25
+rc_is AF3 2 "AF3 同一份脚本换到 25 ms 周期就在限内（退 2 是 Linux 不驱动光标）"
+hasnt AF3 err '超过上限' "AF3 不许把限内的踩成超限"
+has AF3 err '800001 步' "AF3 照常解出时间表"
+run AF4 collect --script "$TMP/mid128.txt" --beats-out "$TMP/af4b.txt" --windows-out "$TMP/af4w.txt" --period 5
+rc_is AF4 2 "AF4 10 万毫秒配 5 ms 周期也在限内"
+hasnt AF4 err '超过上限' "AF4 小脚本不许被上限误伤"
+has AF4 err '40001 步' "AF4 照常解出时间表"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。
