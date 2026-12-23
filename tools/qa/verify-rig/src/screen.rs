@@ -72,6 +72,33 @@ fn rect_text(r: Rect) -> String {
     format!("{},{},{},{}", r.x, r.y, r.w, r.h)
 }
 
+/// `screen` 子命令要打的那几行。
+///
+/// 存在的理由：自动取屏现在是在 `script` / `drill` 里**默不作声**生效的，真机上它到底取到多大、
+/// 是不是把副屏算进来了，只有跑完一整条生成流程才从那两行里间接看到。这一段把它单独拎出来，
+/// 真机第一眼就能核。纯函数（吃一个 `Probed`）—— Linux 上也能拿合成值验格式。
+///
+/// 三行固定结构：第一行取到没取到，第二行「来源」或「原因」，第三行这块屏的口径与边界。
+/// 取到与取不到**不许共用一套措辞**，否则报表读者分不清是「校验过」还是「没校验」。
+pub fn report(p: &Probed) -> Vec<String> {
+    let mut lines = Vec::with_capacity(3);
+    match p.rect {
+        Some(r) => lines.push(format!("屏 {}", rect_text(r))),
+        None => lines.push("没取到屏矩形".to_string()),
+    }
+    match p.rect {
+        Some(_) => lines.push(format!("来源：{}", p.why)),
+        None => lines.push(format!("原因：{}", p.why)),
+    }
+    lines.push(match p.rect {
+        Some(_) => "口径：虚拟桌面外接矩形，不是主屏；显示器排列有空洞时，落在空洞里的停车点会被 \
+                    Windows 夹到最近的屏上，这一层分不出来（未核实）"
+            .to_string(),
+        None => "影响：`script` / `drill` 会退回只按非负校验；要校验就手给 `--screen`".to_string(),
+    });
+    lines
+}
+
 /// 问系统要虚拟桌面的外接矩形。
 ///
 /// Windows 上走 `GetSystemMetrics`；其他平台直接返回「非 Windows 目标」。**不猜**：Linux 上
@@ -167,5 +194,49 @@ mod tests {
         assert_eq!(missing.rect(), None);
         assert!(missing.note().contains("没取到屏矩形"));
         assert!(missing.note().contains("测试取不到"));
+    }
+
+    #[test]
+    fn report_取到时点明来源与空洞边界() {
+        let lines = report(&Probed::new(
+            Some(Rect::new(-1_920, 0, 4_480, 1_440).expect("屏")),
+            "虚拟桌面外接矩形（GetSystemMetrics）",
+        ));
+        assert_eq!(lines.len(), 3, "三行固定结构：{lines:?}");
+        assert!(
+            lines[0].contains("-1920,0,4480,1440"),
+            "第一行要带矩形：{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("来源：") && lines[1].contains("GetSystemMetrics"),
+            "取到了就写来源：{lines:?}"
+        );
+        assert!(
+            lines[2].contains("外接矩形") && lines[2].contains("未核实"),
+            "第三行要点空洞那条边界：{lines:?}"
+        );
+        assert!(
+            !lines[1].starts_with("原因："),
+            "取到了不许写成原因：{lines:?}"
+        );
+    }
+
+    #[test]
+    fn report_取不到时给的是原因和退路() {
+        let lines = report(&Probed::new(None, "非 Windows 目标：取不到屏矩形"));
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "没取到屏矩形");
+        assert!(
+            lines[1].starts_with("原因：") && lines[1].contains("非 Windows"),
+            "取不到要写原因：{lines:?}"
+        );
+        assert!(
+            lines[2].contains("--screen") && lines[2].contains("非负校验"),
+            "第三行要给退路：{lines:?}"
+        );
+        assert!(
+            !lines.join(" ").contains("来源："),
+            "取不到不许写成来源：{lines:?}"
+        );
     }
 }

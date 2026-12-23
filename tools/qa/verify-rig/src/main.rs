@@ -44,6 +44,8 @@ fn usage() {
            verify-rig script --rect <x,y,w,h> [--segs expand,collapse,sweep,blip] [--base 1000]\n\
                                      [--park left|right] [--out <路径文件>]\n\
                                      （③ 的路径脚本生成器：坐标与 base= 由矩形和段长推出来，生成即自检）\n\
+           verify-rig screen                  打印自动取屏取到的那块屏（矩形 / 来源 / 取不到的原因）\n\
+                                     （真机第一眼核对用；不抓屏、不发消息。取不到退 2）\n\
          \n\
          参数：\n\
            --evidence-dir DIR   证据目录。`check` 写 *.bgra 帧与 verify-rig.log（默认 .\\verify-rig-evidence）；\n\
@@ -154,9 +156,12 @@ fn main() {
     if args.first().map(String::as_str) == Some("script") {
         std::process::exit(script_cli(&args));
     }
+    if args.first().map(String::as_str) == Some("screen") {
+        std::process::exit(screen_cli(&args));
+    }
     if args.first().map(String::as_str) != Some("check") {
         eprintln!(
-            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor`、`collect`、`drill` 与 `script`，其余一律拒绝执行。"
+            "只认 `--list`、`check <a|b|c|d|m|t|h|all>`、`compose`、`cursor`、`collect`、`drill`、`script` 与 `screen`，其余一律拒绝执行。"
         );
         usage();
         std::process::exit(9);
@@ -996,6 +1001,30 @@ fn script_cli(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+/// `screen`：只把「自动取屏」这一个动作单独暴露出来。
+///
+/// 为什么需要它：自动取屏现在是在 `script` / `drill` 里默不作声生效的，真机上取到多大只能等
+/// 跑完整条生成流程再从那两行里间接看。这条子命令不抓屏、不投消息、不建窗口，只读全局度量 ——
+/// 非 Windows 上也照样跑，打「非 Windows 目标」并退 2，好让 CI 里能钉住「不许编一个屏」。
+fn screen_cli(args: &[String]) -> i32 {
+    // 不吃任何参数：能在这里改屏就等于多了个没人审的屏来源，宁可退 9。
+    if args.len() > 1 {
+        eprintln!(
+            "screen 不吃参数（它只报系统当前给的那块屏）：{}",
+            args[1..].join(" ")
+        );
+        return 9;
+    }
+    let p = verify_rig::screen::probe();
+    for line in verify_rig::screen::report(&p) {
+        println!("{line}");
+    }
+    match p.rect {
+        Some(_) => 0,
+        None => 2,
+    }
 }
 
 #[cfg(windows)]
