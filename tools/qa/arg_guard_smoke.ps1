@@ -90,6 +90,20 @@ function OutEmpty([string]$why) {
 $rect = @('--rect', '864,0,192,36')
 $screen = @('--screen', '0,0,2560,1440')
 
+# Windows 与 Linux 上「这台机器跑不了」不是同一道闸，退出码也不同：
+#   Linux  —— `collect` / `drill` 走 cfg(not(windows)) 那一支：解脚本、编时间表、打出来，
+#              说「这一台不是 Windows：没有 SetCursorPos」，退 2；
+#   Windows—— 没有 `--i-approve-desktop-takeover` 就退 3（这一条会在桌面上真挪光标）。
+# 2026-12-23 这份脚本第一次在真 Windows runner 上跑（CI 51319878061），14 条把它当 Linux 的
+# 断言全红：8 条钉 rc=2 的其实是「没批准」，另有 4 条 `script` 少了 `--screen`、被自动取屏
+# 拿到的窄屏把停车点推出屏外。两边都按平台的真实行为钉，不把 Windows 的 3 当 2。
+$desktopRc = if ($IsWindows) { 3 } else { 2 }
+$desktopMsg = if ($IsWindows) { '缺 `--i-approve-desktop-takeover`' } else { '这一台不是 Windows' }
+function DesktopGate([string]$why) {
+  RcIs $script:desktopRc $why
+  HasErr $script:desktopMsg "$why（说清是哪一道闸）"
+}
+
 # ---- A：`--segs` 写在末尾，后面没跟值 ----
 Run (@('script') + $rect + @('--segs')) | Out-Null
 RcIs 9 'A 只剩开关没跟值退 9'
@@ -269,7 +283,7 @@ RcIs 9 'Y3 check 的取值开关也拦'
 HasErr '`--readout` 给了两遍' 'Y3 点名是 --readout'
 
 $y5 = Join-Path $tmp 'y5.txt'
-Run (@('script') + $rect + @('--park', 'left', '--out', $y5)) | Out-Null
+Run (@('script') + $rect + $screen + @('--park', 'left', '--out', $y5)) | Out-Null
 RcIs 0 'Y5 各给一遍照旧能用'
 if ((Test-Path -LiteralPath $y5) -and ((Get-Item -LiteralPath $y5).Length -gt 0)) { Ok 'Y5 正常写出脚本' }
 else { Bad 'Y5 退 0 却没写出文件' }
@@ -329,7 +343,7 @@ HasErr '矩形要四个数' 'AA4 骂的是值本身解不开'
 HasntErr '开关不能当值' 'AA4 等号写法不算「值被占」'
 
 $aa5 = Join-Path $tmp 'aa5.txt'
-Run (@('script') + $rect + @('--out', $aa5, '--park', 'left')) | Out-Null
+Run (@('script') + $rect + $screen + @('--out', $aa5, '--park', 'left')) | Out-Null
 RcIs 0 'AA5 各给一遍照旧能用'
 if ((Test-Path -LiteralPath $aa5) -and ((Get-Item -LiteralPath $aa5).Length -gt 0)) { Ok 'AA5 正常写出脚本' }
 else { Bad 'AA5 退 0 却没写出文件' }
@@ -370,7 +384,7 @@ HasntErr '段名列表是空的' 'AB3 不再走到段名解析那一层'
 if (Test-Path -LiteralPath $ab3) { Bad 'AB3 退 9 却还写出了文件' } else { Ok 'AB3 退 9 一个文件都没落' }
 
 $ab4 = Join-Path $tmp 'ab4.txt'
-Run @('script', '--rect=864,0,192,36', '--out', $ab4) | Out-Null
+Run (@('script', '--rect=864,0,192,36', '--out', $ab4) + $screen) | Out-Null
 RcIs 0 'AB4 等号后写了值照旧能用'
 HasntErr '带了等号' 'AB4 不许误报'
 if ((Test-Path -LiteralPath $ab4) -and ((Get-Item -LiteralPath $ab4).Length -gt 0)) { Ok 'AB4 正常写出脚本' }
@@ -381,10 +395,10 @@ RcIs 9 'AB5 两个毛病都在也退 9'
 HasErr '`--rect`（第 3 个参数）带了等号' 'AB5 先报空值那一条'
 HasntErr '不认识的开关' 'AB5 空值闸排在未知开关之前'
 
-# 布尔开关没有值可缺：带等号不许被这道闸冒名。Linux 上 drill 先撞平台闸退 2
-#（批准判定排在平台闸之后），这一条只钉「不误报」，不替批准闸下结论。
+# 布尔开关没有值可缺：带等号不许被这道闸冒名。这一条只钉「不误报」——
+# 它一定退在批准/平台那道闸上（Windows 3 / Linux 2），不替那道闸下结论。
 Run @('drill', '--i-approve-desktop-takeover=', '--rect', '864,0,192,36', '--segs', 'expand', '--screen', '0,0,2560,1440', '--hover-log', (Join-Path $tmp 'ab6.log'), '--evidence-dir', (Join-Path $tmp 'ab6ev'), '--tol', '50') | Out-Null
-RcIs 2 'AB6 平台闸在前，布尔开关带等号照旧退 2'
+DesktopGate 'AB6 没批准就不跑，布尔开关带等号照旧退'
 HasntErr '带了等号' 'AB6 不许把布尔开关算成缺值'
 HasntErr '开关不能当值' 'AB6 也不归值被占那道'
 
@@ -463,11 +477,11 @@ if (Test-Path -LiteralPath $ad4ev) { Bad 'AD4 参数错却先把证据目录建�
 HasntErr '坐标框架' 'AD4 不许先取屏、生成脚本再报参数错'
 
 Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad5b.txt'), '--windows-out', (Join-Path $tmp 'ad5w.txt'), '--period', '5') | Out-Null
-RcIs 2 'AD5 下界 5 ms 本身能收（退 2 是平台闸）'
+DesktopGate 'AD5 下界 5 ms 本身能收（退的是没批准那道闸）'
 HasntErr '出了区间' 'AD5 不许把下界判成出界'
 
 Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad6b.txt'), '--windows-out', (Join-Path $tmp 'ad6w.txt'), '--period', '1000') | Out-Null
-RcIs 2 'AD6 上界 1000 ms 本身能收（退 2 是平台闸）'
+DesktopGate 'AD6 上界 1000 ms 本身能收（退的是没批准那道闸）'
 HasntErr '出了区间' 'AD6 不许把上界判成出界'
 
 # ---- AE：--lead 越界在命令行就拦，顶到 u64 上沿不许 panic ----
@@ -492,18 +506,18 @@ RcIs 9 'AE3 --lead 60001 退 9'
 HasErr '真要卡某个时刻' 'AE3 上限要说清「这不是另一件事」'
 
 Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae4ev'), '--lead', '125') | Out-Null
-RcIs 2 'AE4 下界 125 ms 本身能收（退 2 是平台闸）'
+DesktopGate 'AE4 下界 125 ms 本身能收（退的是没批准那道闸）'
 HasntErr '出了区间' 'AE4 不许把下界判成出界'
 
 Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae5ev'), '--lead', '60000') | Out-Null
-RcIs 2 'AE5 上界 60000 ms 本身能收（退 2 是平台闸）'
+DesktopGate 'AE5 上界 60000 ms 本身能收（退的是没批准那道闸）'
 HasntErr '出了区间' 'AE5 不许把上界判成出界'
 
 Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae6ev'), '--lead', '124') | Out-Null
 RcIs 9 'AE6 差 1 ms 也要拦'
 HasErr '出了区间' 'AE6 下界外面点名出区间'
 
-Run @('script', '--rect', '864,0,192,36', '--segs', 'expand', '--base', '18446744073709551600') | Out-Null
+Run (@('script', '--rect', '864,0,192,36', '--segs', 'expand', '--base', '18446744073709551600') + $screen) | Out-Null
 RcIs 2 'AE7 --base 顶沿退 2'
 HasErr '超出 64 位刻度' 'AE7 说清是刻度加不动'
 HasntErr 'panicked' 'AE7 不许 panic'
@@ -558,14 +572,16 @@ HasErr '5000001 拍' 'AF2 拍数按段长 ÷ 周期现算'
 HasErr '10000004 步' 'AF2 把整张计划的步数写出来'
 
 Run @('collect', '--script', $long128, '--beats-out', (Join-Path $tmp 'af3b.txt'), '--windows-out', (Join-Path $tmp 'af3w.txt'), '--period', '25') | Out-Null
-RcIs 2 'AF3 同一份脚本换到 25 ms 周期就在限内（退 2 是平台闸）'
+DesktopGate 'AF3 同一份脚本换到 25 ms 周期就在限内'
 HasntErr '超过上限' 'AF3 不许把限内的踩成超限'
-HasErr '800001 步' 'AF3 照常解出时间表'
+if ($IsWindows) { HasOut '计划：' 'AF3 照常解出时间表（Windows 上计划走 stdout）' }
+else { HasErr '800001 步' 'AF3 照常解出时间表' }
 
 Run @('collect', '--script', $mid128, '--beats-out', (Join-Path $tmp 'af4b.txt'), '--windows-out', (Join-Path $tmp 'af4w.txt'), '--period', '5') | Out-Null
-RcIs 2 'AF4 10 万毫秒配 5 ms 周期也在限内'
+DesktopGate 'AF4 10 万毫秒配 5 ms 周期也在限内'
 HasntErr '超过上限' 'AF4 小脚本不许被上限误伤'
-HasErr '40001 步' 'AF4 照常解出时间表'
+if ($IsWindows) { HasOut '计划：' 'AF4 照常解出时间表（Windows 上计划走 stdout）' }
+else { HasErr '40001 步' 'AF4 照常解出时间表' }
 
 # 累计超限：第一段自己没超（1,899,998 步），第二段把合计推过线（2,100,002 步）。
 $cumA = Join-Path $tmp 'cum129a.txt'
