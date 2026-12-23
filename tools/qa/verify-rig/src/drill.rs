@@ -161,6 +161,9 @@ pub struct Drill {
     pub timing: String,
     /// 分段对账：差在哪一段。采集与回读都过了才有行。
     pub recon: Recon,
+    /// 坐标框架这一趟是怎么定的：现场生成给没给屏幕、停车点校验到哪一步。人手写脚本时也有
+    /// 一行（「视作自带坐标」），否则报表里看不出「这条结论是在哪个坐标框架下得出的」。
+    pub frame: Option<String>,
 }
 
 impl Drill {
@@ -190,6 +193,9 @@ impl Drill {
             text.push_str(&note.render());
             text.push('\n');
         }
+        if let Some(frame) = &self.frame {
+            text.push_str(&format!("坐标框架：{frame}\n"));
+        }
         text.push_str(&self.recon.report());
         match (self.first_trouble, self.first_skip) {
             (Some(stage), _) => {
@@ -215,12 +221,16 @@ impl Drill {
 pub enum Origin<'a> {
     /// 人手写的脚本正文（`--script`）。
     Text(&'a str),
-    /// 岛矩形 + 段名，现场生成（`--rect` + `--segs`）。
+    /// 岛矩形 + 段名，现场生成（`--rect` + `--segs` + 可选 `--screen`）。
     Rect {
         rect: Rect,
         base_ms: u64,
         segs: &'a [timing::Seg],
         park: Option<script::Park>,
+        /// 屏幕矩形。给了才校验停车点落在屏内；`None` 时只按非负校验，贴屏右缘的岛右停车点
+        /// 可能整块出屏 —— 那时 Windows 把光标夹回最后一列、而那一列还压在岛上，「划出去」
+        /// 在真机上根本没发生。
+        screen: Option<Rect>,
     },
 }
 
@@ -249,8 +259,9 @@ pub fn resolve(origin: Origin<'_>) -> Result<Resolved, String> {
             base_ms,
             segs,
             park,
+            screen,
         } => {
-            let generated = script::generate(rect, base_ms, segs, park)
+            let generated = script::generate_within(rect, base_ms, segs, park, screen)
                 .map_err(|e| format!("现场生成脚本失败：{e}"))?;
             Ok(Resolved {
                 paths: generated.paths.clone(),
@@ -276,6 +287,9 @@ pub struct Inputs<'a> {
     /// 分段对账的容差（毫秒）。默认 [`RECON_TOL_MS`]；`--tol` 能改，因为默认值只有 Linux
     /// 假探针的数据撑着，真机上该多宽没人知道。
     pub tol_ms: u64,
+    /// 坐标框架这一句（写进报表）。现场生成时由 CLI 按「给没给屏幕」造，人手写脚本时是
+    /// 「视作自带坐标」—— 报表因此永远能回答「这套坐标校验到什么程度」。
+    pub frame: Option<&'a str>,
 }
 
 /// 把整条时间线平移到「`at_ms` + `lead_ms`」。
@@ -538,7 +552,10 @@ pub fn reconcile(
 /// 任何一步不过就停在那一步（清场除外：采集失败也必须清场，桌面不能留在指针停在岛里的状态）。
 /// 判定不在这里做 —— 合成出的采样文本交给 `check h`，口径只有一份。
 pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
-    let mut drill = Drill::default();
+    let mut drill = Drill {
+        frame: inputs.frame.map(str::to_string),
+        ..Drill::default()
+    };
     let now = probe.now_ms();
     let min_base = inputs.paths.iter().map(|p| p.base_ms).min().unwrap_or(0);
 
@@ -1039,6 +1056,7 @@ mod tests {
             witness,
             lead_ms: DEFAULT_LEAD_MS,
             tol_ms: RECON_TOL_MS,
+            frame: None,
         }
     }
 
@@ -1240,6 +1258,7 @@ mod tests {
             base_ms: script::LEAD_MS,
             segs: &segs,
             park: None,
+            screen: None,
         })
         .expect("现场生成");
         assert_eq!(got.paths.len(), 2, "段序与段数原样保留");
@@ -1266,6 +1285,7 @@ mod tests {
             base_ms: 5_000,
             segs: &segs,
             park: Some(script::Park::Right),
+            screen: None,
         })
         .expect("现场生成");
         assert_eq!(
@@ -1283,6 +1303,7 @@ mod tests {
             base_ms: script::LEAD_MS,
             segs: &[],
             park: None,
+            screen: None,
         })
         .expect_err("该拒");
         assert!(err.contains("现场生成脚本失败"), "{err}");
@@ -1296,9 +1317,138 @@ mod tests {
             base_ms: 0,
             segs: &segs,
             park: None,
+            screen: None,
         })
         .expect_err("该拒");
         assert!(err.contains("base"), "{err}");
+    }
+
+    #[test]
+    fn 现场生成贴右缘时右停车点出屏被拒() {
+        // 2560 宽的屏、岛 x=2368：右停车点 2800 整块在屏外。不给屏时这条过得去，给了屏就得拦。
+        let segs = [Seg::Expand];
+        let edge = Rect::new(2_368, 0, 192, 36).expect("矩形");
+        let err = resolve(Origin::Rect {
+            rect: edge,
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: Some(script::Park::Right),
+            screen: Some(Rect::new(0, 0, 2_560, 1_440).expect("屏")),
+        })
+        .expect_err("该拒");
+        assert!(err.contains("现场生成脚本失败"), "{err}");
+        assert!(err.contains("右边停车点 x=2800"), "{err}");
+        assert!(err.contains("屏幕外"), "{err}");
+    }
+
+    #[test]
+    fn 不给屏时贴右缘照样放行但摘要写明没校验() {
+        let segs = [Seg::Expand];
+        let edge = Rect::new(2_368, 0, 192, 36).expect("矩形");
+        let got = resolve(Origin::Rect {
+            rect: edge,
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: Some(script::Park::Right),
+            screen: None,
+        })
+        .expect("老口径放行");
+        let generated = got.generated.expect("正文");
+        assert_eq!(generated.screen, None, "没给屏就不留屏");
+        assert!(generated.text.contains("x=2800"), "{}", generated.text);
+        assert!(
+            generated.summary().contains("未给屏幕，停车点只按非负校验"),
+            "{}",
+            generated.summary()
+        );
+    }
+
+    #[test]
+    fn 给了屏就自动换到屏内那一侧并留下屏幕范围() {
+        // 岛贴左缘（x=10）：左边 -230 出屏，换右边 442，仍在 600 宽的屏内。
+        let segs = [Seg::Expand];
+        let edge = Rect::new(10, 0, 192, 36).expect("矩形");
+        let screen = Rect::new(0, 0, 600, 200).expect("屏");
+        let got = resolve(Origin::Rect {
+            rect: edge,
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: None,
+            screen: Some(screen),
+        })
+        .expect("该成");
+        let generated = got.generated.expect("正文");
+        assert_eq!(generated.geo.park, script::Park::Right);
+        assert_eq!(generated.geo.out_x, 442);
+        assert_eq!(generated.screen, Some(screen));
+        assert!(
+            generated.summary().contains("已在屏 0,0,600,200 内校验"),
+            "{}",
+            generated.summary()
+        );
+        assert!(
+            generated.text.contains("# 屏幕 0,0,600,200"),
+            "{}",
+            generated.text
+        );
+    }
+
+    #[test]
+    fn 屏太窄时两侧都出屏要把两端都点出来() {
+        let segs = [Seg::Expand];
+        let edge = Rect::new(10, 0, 192, 36).expect("矩形");
+        let err = resolve(Origin::Rect {
+            rect: edge,
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: None,
+            screen: Some(Rect::new(0, 0, 400, 200).expect("屏")),
+        })
+        .expect_err("该拒");
+        assert!(err.contains("两侧停车点都出屏"), "{err}");
+        assert!(err.contains("right=442"), "{err}");
+    }
+
+    #[test]
+    fn 岛矩形自己出屏就报坐标不对() {
+        // 岛 864+192 超出 800 宽的屏：这不是停车点的问题，是坐标本身给错了，得先说这一句。
+        let segs = [Seg::Expand];
+        let err = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: None,
+            screen: Some(Rect::new(0, 0, 800, 600).expect("屏")),
+        })
+        .expect_err("该拒");
+        assert!(err.contains("不在屏幕"), "{err}");
+        assert!(err.contains("坐标本身就不对"), "{err}");
+    }
+
+    #[test]
+    fn 报表写明坐标框架校验到哪一步() {
+        let segs = [Seg::Expand];
+        let got = resolve(Origin::Rect {
+            rect: rect(),
+            base_ms: script::LEAD_MS,
+            segs: &segs,
+            park: None,
+            screen: Some(Rect::new(0, 0, 2_560, 1_440).expect("屏")),
+        })
+        .expect("现场生成");
+        let mut probe = Fake::new(0);
+        let mut i = inputs(&got.paths, &[], Some(rect()));
+        i.frame = Some("现场生成，已给屏幕 0,0,2560,1440：停车点按屏校验过");
+        let drill = run(i, &mut probe);
+        let report = drill.report();
+        assert!(
+            report.contains("坐标框架：现场生成，已给屏幕 0,0,2560,1440：停车点按屏校验过"),
+            "{report}"
+        );
+        assert!(
+            !Drill::default().report().contains("坐标框架"),
+            "没给框架就不写这一行（别凭空断言校验过）"
+        );
     }
 
     #[test]
@@ -1316,6 +1466,7 @@ mod tests {
             base_ms: script::LEAD_MS,
             segs: &segs,
             park: None,
+            screen: None,
         })
         .expect("现场生成");
         let mut probe = Fake::new(0);

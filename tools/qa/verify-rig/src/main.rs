@@ -579,7 +579,7 @@ fn collect_desktop(
 fn drill_cli(args: &[String]) -> i32 {
     let usage = || {
         eprintln!(
-            "用法：verify-rig drill [--script <路径文件> | --rect <x,y,w,h> [--segs …] [--base 1000] [--park left|right]]\n\
+            "用法：verify-rig drill [--script <路径文件> | --rect <x,y,w,h> [--segs …] [--base 1000] [--park left|right] [--screen <x,y,w,h>]]\n\
                         --hover-log <ISLED_HOVER_LOG 文件>\n\
                         （--evidence-dir <目录> | --beats-out <拍文件> --windows-out <窗口文件> --timing-out <采样文件>）\n\
                         {APPROVE} [--period 25] [--lead 1500] [--tol 50] [--script-out <生成脚本写到哪>]\n\
@@ -595,7 +595,11 @@ fn drill_cli(args: &[String]) -> i32 {
              --rect      岛体矩形（屏幕物理像素）。现场生成要靠它推坐标；给了才做收尾清场核对\n\
              --segs      现场生成的段名，逗号分隔；默认全部四段。只在没给 `--script` 时有效\n\
              --base      现场生成的名义起点（默认 1000），演练会把整条时间线重定到「现在 + lead」\n\
-             --park      现场生成的停车侧；不给就取左边，左边出屏才换右边\n\
+             --park      现场生成的停车侧；不给就取左边，左边出屏才换右边。明确要 left 而左边出屏\n\
+                         直接报错，不悄悄改边\n\
+             --screen    屏幕矩形（物理像素，右开下开）。给了才校验停车点落在屏内：贴屏右缘的岛\n\
+                         右停车点会整块出屏，Windows 把光标夹回最后一列、那一列还压在岛上，\n\
+                         「划出去」在真机上根本没发生。不给就只按非负校验，报表里会写明这一点\n\
              --script-out 把现场生成的那份正文写下来：真机出了问题得能拿回当初跑的脚本\n\
              --lead      重定基线留的提前量，默认 1500 ms\n\
              --tol       分段对账的容差（毫秒，1…1000，默认 50）：只影响几何与见证能不能配成一对，\n\
@@ -616,6 +620,7 @@ fn drill_cli(args: &[String]) -> i32 {
     let segs_arg = arg_value(args, "--segs");
     let base_arg = arg_value(args, "--base");
     let park_arg = arg_value(args, "--park");
+    let screen_arg = arg_value(args, "--screen");
     let script_out = arg_value(args, "--script-out");
     let beats_flag = arg_value(args, "--beats-out");
     let windows_flag = arg_value(args, "--windows-out");
@@ -696,12 +701,24 @@ fn drill_cli(args: &[String]) -> i32 {
             }
         },
     };
+    // 屏幕矩形只影响现场生成那一路的停车点校验；人手写脚本自带坐标，给了也管不着它。
+    let screen = match screen_arg.as_deref() {
+        None => None,
+        Some(v) => match verify_rig::cursor::Rect::parse(v) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("--screen `{v}` 解不开：{e}");
+                return 2;
+            }
+        },
+    };
     // 两种来源不许混：同时给时无法判断「真跑的那份」是哪个，静默挑一个就是把证据挂错脚本。
     if script_path.is_some() {
         for (name, hit) in [
             ("--segs", segs_arg.is_some()),
             ("--base", base_arg.is_some()),
             ("--park", park_arg.is_some()),
+            ("--screen", screen_arg.is_some()),
             ("--script-out", script_out.is_some()),
         ] {
             if hit {
@@ -769,6 +786,7 @@ fn drill_cli(args: &[String]) -> i32 {
                 base_ms: base,
                 segs: &segs,
                 park,
+                screen,
             })
         }
     };
@@ -809,6 +827,19 @@ fn drill_cli(args: &[String]) -> i32 {
             Vec::new()
         }
     };
+    // 坐标框架这一句进报表：报表因此永远能回答「这套坐标校验到什么程度」，不必回头翻命令行。
+    let frame = match (&resolved.generated, screen) {
+        (Some(_), Some(s)) => format!(
+            "现场生成，已给屏幕 {},{},{},{}：停车点按屏校验过（在屏外就报错，不夹取坐标）",
+            s.x, s.y, s.w, s.h
+        ),
+        (Some(_), None) => {
+            "现场生成，未给屏幕：停车点只按非负校验（贴屏右缘的岛，右停车点可能整块出屏，\
+                            那时「划出去」在真机上不会发生；给 `--screen` 才能拦住）"
+                .to_string()
+        }
+        (None, _) => "人手写脚本：视作自带坐标，未做屏内校验".to_string(),
+    };
     let inputs = verify_rig::drill::Inputs {
         paths: &resolved.paths,
         period_ms: period,
@@ -816,6 +847,7 @@ fn drill_cli(args: &[String]) -> i32 {
         witness: &witness,
         lead_ms: lead,
         tol_ms: tol,
+        frame: Some(&frame),
     };
     drill_desktop(
         inputs,
