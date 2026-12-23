@@ -168,6 +168,43 @@ if [ "$mode" != "unkignored" ]; then
   done
 fi
 
+# ---- 重复取值开关闸 ----
+# 取值开关只读第一份，第二份起被静默丢掉。闸要跟真程序一样点名两处位置与两份值。
+VALUE_LIST="--base --beats --beats-out --evidence-dir --hover-log --lead --media-log --media-system --mem-external --out --park --period --product-hover --readout --readout-system --rect --screen --script --script-out --segs --timing --timing-out --tol --transport-log --windows --windows-out"
+dup_val() {
+  local a="${argv[$1]}"
+  case "$a" in
+    *=*) printf '%s' "${a#*=}" ;;
+    *) printf '%s' "${argv[$(( $1 + 1 ))]:-（后面没跟值）}" ;;
+  esac
+}
+if [ "$mode" != "dupignored" ]; then
+  seen=" "
+  idx=1
+  while [ "$idx" -lt "${#argv[@]}" ]; do
+    name="${argv[$idx]%%=*}"
+    case " $VALUE_LIST " in
+      *" $name "*)
+        case "$seen" in
+          *" $name:"*)
+            first="${seen##* $name:}"
+            first="${first%% *}"
+            if [ "$mode" = "dupnoeq" ]; then
+              echo "\`$sub\` 的 \`$name\` 给了两遍。" >&2
+            else
+              echo "\`$sub\` 的 \`$name\` 给了两遍（第 $((first + 1)) 个、第 $((idx + 1)) 个参数）。" >&2
+              echo "只有第一份会被读（$(dup_val "$first")），第二份（$(dup_val "$idx")）会被静默丢掉。只留一份再跑。" >&2
+            fi
+            exit 9
+            ;;
+        esac
+        seen="$seen$name:$idx "
+        ;;
+    esac
+    idx=$((idx + 1))
+  done
+fi
+
 if [ "$sub" = "screen" ]; then
   echo "没取到屏矩形" >&2
   exit 2
@@ -348,6 +385,8 @@ expect_red segsloud 'J 正文里不许留大写'
 expect_red tolhigh 'R --tol 1001 退 9'
 expect_red baseok 'O --base 不是数退 9'
 expect_red stdoutnoise 'F 不许吐脚本正文'
+expect_red dupignored 'Y1 同一个开关给两遍退 9'
+expect_red dupnoeq 'Y1 说清被用的是哪份'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

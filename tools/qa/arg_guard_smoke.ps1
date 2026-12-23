@@ -250,6 +250,30 @@ RcIs 0 'W6 等号写法照旧能用'
 if ((Test-Path -LiteralPath $eq) -and ((Get-Item -LiteralPath $eq).Length -gt 0)) { Ok 'W6 等号写法真把脚本写出去了' }
 else { Bad 'W6 等号写法退 0 却没写出文件' }
 
+# ---- Y：同一个开关给两遍，只有第一份会被读 ----
+$y1 = Join-Path $tmp 'y1.txt'
+Run (@('script') + $rect + @('--rect', '1000,0,192,36', '--out', $y1)) | Out-Null
+RcIs 9 'Y1 同一个开关给两遍退 9'
+HasErr '`--rect` 给了两遍（第 2 个、第 4 个参数）' 'Y1 点名开关与两处位置'
+HasErr '只有第一份会被读（864,0,192,36）' 'Y1 说清被用的是哪份'
+HasErr '第二份（1000,0,192,36）会被静默丢掉' 'Y1 说清被丢的是哪份'
+if (Test-Path -LiteralPath $y1) { Bad 'Y1 退 9 却仍写出了一份脚本' } else { Ok 'Y1 一份脚本都没生成' }
+
+$y2 = Join-Path $tmp 'y2.txt'
+Run @('script', '--rect=864,0,192,36', '--out', $y2, '--rect', '1000,0,192,36') | Out-Null
+RcIs 9 'Y2 等号与空格混写也算两遍'
+HasErr '（第 2 个、第 5 个参数）' 'Y2 位置按真下标数，不按开关序号'
+
+Run @('check', 'd', '--readout', 'r1', '--readout', 'r2') | Out-Null
+RcIs 9 'Y3 check 的取值开关也拦'
+HasErr '`--readout` 给了两遍' 'Y3 点名是 --readout'
+
+$y5 = Join-Path $tmp 'y5.txt'
+Run (@('script') + $rect + @('--park', 'left', '--out', $y5)) | Out-Null
+RcIs 0 'Y5 各给一遍照旧能用'
+if ((Test-Path -LiteralPath $y5) -and ((Get-Item -LiteralPath $y5).Length -gt 0)) { Ok 'Y5 正常写出脚本' }
+else { Bad 'Y5 退 0 却没写出文件' }
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

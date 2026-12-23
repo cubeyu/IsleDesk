@@ -289,6 +289,46 @@ else
   no "W6 等号写法退 0 却没写出文件"
 fi
 
+# ---- Y：同一个开关给两遍，只有第一份会被读 ----
+# `arg_value` 读第一个匹配就返回，第二份往后的值全被丢掉，退出码还是 0。于是
+# `--rect 864,… --rect 1000,…` 会按 864 生成，写命令的人却以为改成了 1000。
+run Y1 script --rect 864,0,192,36 --rect 1000,0,192,36 --out "$TMP/y1.txt"
+rc_is Y1 9 "Y1 同一个开关给两遍退 9"
+has Y1 err '`--rect` 给了两遍（第 2 个、第 4 个参数）' "Y1 点名开关与两处位置"
+has Y1 err '只有第一份会被读（864,0,192,36）' "Y1 说清被用的是哪份"
+has Y1 err '第二份（1000,0,192,36）会被静默丢掉' "Y1 说清被丢的是哪份"
+if [ -e "$TMP/y1.txt" ]; then
+  no "Y1 退 9 却仍写出了一份脚本"
+else
+  ok "Y1 一份脚本都没生成"
+fi
+stdout_empty Y1 "Y1 不许往管道里吐正文"
+
+run Y2 script --rect=864,0,192,36 --out "$TMP/y2.txt" --rect 1000,0,192,36
+rc_is Y2 9 "Y2 等号与空格混写也算两遍"
+has Y2 err '（第 2 个、第 5 个参数）' "Y2 位置按真下标数，不按开关序号"
+
+run Y3 check d --readout "$TMP/r1" --readout "$TMP/r2"
+rc_is Y3 9 "Y3 check 的取值开关也拦"
+has Y3 err '`--readout` 给了两遍' "Y3 点名是 --readout"
+
+run Y4 cursor --script "$TMP/no-such.txt" --rect 1,2,3,4 --tol 50 --tol 80
+rc_is Y4 9 "Y4 数值参数给两遍也拦"
+has Y4 err '`--tol` 给了两遍' "Y4 点名是 --tol"
+
+run Y5 script --rect 864,0,192,36 --park left --out "$TMP/y5.txt"
+rc_is Y5 0 "Y5 各给一遍照旧能用"
+if [ -s "$TMP/y5.txt" ]; then
+  ok "Y5 正常写出脚本（$(wc -c <"$TMP/y5.txt" | tr -d ' ') B）"
+else
+  no "Y5 退 0 却没写出文件"
+fi
+
+run Y6 drill --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/ev6" --tol 50
+# Linux 上平台闸排在批准闸前面，所以这里退 2；Windows 上同一条命令才退 3。
+rc_is Y6 2 "Y6 满参数、Linux 先撞平台闸退 2"
+hasnt Y6 err '给了两遍' "Y6 不许把互不相同的开关当成重复"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

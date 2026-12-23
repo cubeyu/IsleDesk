@@ -61,10 +61,11 @@ fn usage() {
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL /\n\
-         9 用法错（缺参数 / 认不出的开关 / 数值参数不认识或超范围 / 互斥选项同给）\n\
+         9 用法错（缺参数 / 认不出的开关 / 同一个开关给了两遍 / 数值参数不认识或超范围 / 互斥选项同给）\n\
          \n\
          认不出的开关不退让：任何子命令收到不在自己名单里的 `--x` 都当场退 9、点名是哪个，\n\
          不会静默当成「这个开关没给」。`--x <值>` 与 `--x=<值>` 两种写法都认。\n\
+         同一个开关给两遍也退 9：取值开关只读第一份，第二份起会被静默丢掉，不说清就等于改错了也不知道。\n\
          \n\
          cursor（③ 的指针那一半）：把脚本化的指针路径（`seg=… base=… t=… x=… y=…`）按岛体矩形\n\
          逐毫秒算一遍 —— 这一段按几何该看见哪几个 enter / leave。给了 `--product-hover` 就与产品\n\
@@ -161,6 +162,22 @@ fn main() {
             eprintln!("{}", unknown_flag_note(sub, &bad, &args, at));
             std::process::exit(9);
         }
+    }
+    // 同一个取值开关给两遍：`arg_value` 只读第一份，第二份往后全被静默丢掉。
+    // 上一道只管「认不认得出」，这一道管「给了几次」。
+    if let Some((name, first, second)) = duplicate_value_flag(&args) {
+        let sub = args.first().map(String::as_str).unwrap_or("verify-rig");
+        eprintln!(
+            "`{sub}` 的 `{name}` 给了两遍（第 {} 个、第 {} 个参数）。",
+            first + 1,
+            second + 1
+        );
+        eprintln!(
+            "只有第一份会被读（{}），第二份（{}）会被静默丢掉。只留一份再跑。",
+            flag_value_at(&args, first),
+            flag_value_at(&args, second)
+        );
+        std::process::exit(9);
     }
     if args.first().map(String::as_str) == Some("compose") {
         std::process::exit(compose_cli(&args));
@@ -1248,6 +1265,37 @@ fn arg_value(args: &[String], key: &str) -> Option<String> {
     None
 }
 
+/// 同一个取值开关给了两遍：`(开关名, 第一次下标, 第二次下标)`。
+///
+/// `arg_value` 读第一个匹配就返回，第二份往后的值全被丢掉，报表上一个字不提。
+/// 于是 `script --rect 864,0,192,36 --rect 1000,0,192,36` 会按 864 生成、退 0，
+/// 而写命令的人以为改成了 1000。这一道把它拦在分派之前。
+fn duplicate_value_flag(args: &[String]) -> Option<(String, usize, usize)> {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        let name = a.split('=').next().unwrap_or(a.as_str());
+        if !VALUE_FLAGS.contains(&name) {
+            continue;
+        }
+        if let Some((_, first)) = seen.iter().find(|(n, _)| *n == name) {
+            return Some((name.to_string(), *first, i));
+        }
+        seen.push((name, i));
+    }
+    None
+}
+
+/// 某个开关那一份的值，只用于把「哪份被用了」说清楚。解不出来就照实写。
+fn flag_value_at(args: &[String], at: usize) -> String {
+    let a = &args[at];
+    if let Some((_, v)) = a.split_once('=') {
+        return v.to_string();
+    }
+    args.get(at + 1)
+        .cloned()
+        .unwrap_or_else(|| "（后面没跟值）".to_string())
+}
+
 /// 每个子命令自己认哪些开关。表里没有的 `--x` 一律当场拒，不许静默忽略。
 ///
 /// 为什么非得逐个子命令登记：`arg_value` 对任何拼错的开关都只会返回 `None`，与
@@ -1535,6 +1583,40 @@ mod tests {
             VALUE_FLAGS.len() + 1,
             "去重后应恰好是 26 个取值开关 + 批准开关"
         );
+    }
+
+    #[test]
+    fn 同一个开关给两遍当场拦下并说清哪份被用() {
+        let a = argv("script --rect 864,0,192,36 --rect 1000,0,192,36 --out /tmp/x.txt");
+        let (name, first, second) = duplicate_value_flag(&a).expect("`--rect` 给了两遍");
+        assert_eq!((name.as_str(), first, second), ("--rect", 1, 3));
+        assert_eq!(flag_value_at(&a, first), "864,0,192,36");
+        assert_eq!(flag_value_at(&a, second), "1000,0,192,36");
+    }
+
+    #[test]
+    fn 等号写法与空格写法混着来也算两遍() {
+        let a = argv("script --rect=864,0,192,36 --out /tmp/x.txt --rect 1000,0,192,36");
+        let (_, first, second) = duplicate_value_flag(&a).expect("两种写法是同一个开关");
+        assert_eq!((first, second), (1, 4));
+    }
+
+    #[test]
+    fn 开关各给一遍不误伤() {
+        let a = argv(
+            "drill --rect 1,2,3,4 --segs expand --screen 0,0,2560,1440 --tol 50 --park left \
+             --base 1000 --lead 1500 --period 25 --hover-log /tmp/h",
+        );
+        assert!(duplicate_value_flag(&a).is_none());
+        let b = argv("check d --mem-external 61.5 --readout /tmp/r --timing /tmp/t");
+        assert!(duplicate_value_flag(&b).is_none());
+    }
+
+    #[test]
+    fn 批准开关不是取值开关重复也不算() {
+        assert!(!VALUE_FLAGS.contains(&APPROVE));
+        let a = argv(&format!("drill {APPROVE} {APPROVE} --hover-log /tmp/h"));
+        assert!(duplicate_value_flag(&a).is_none());
     }
 
     #[test]
