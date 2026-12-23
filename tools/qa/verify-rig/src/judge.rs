@@ -139,6 +139,15 @@ impl Verdict {
     pub fn unverified(why: impl Into<String>) -> Self {
         Self::Unverified { why: why.into() }
     }
+
+    /// 一行话把结论说全（CLI 层 `eprintln!` 用；报表层另有自己的格式）。
+    pub fn why(&self) -> String {
+        match self {
+            Self::Pass => "PASS".to_string(),
+            Self::Fail { expected, actual } => format!("FAIL：应为 {expected}，实际 {actual}"),
+            Self::Unverified { why } => format!("UNVERIFIED：{why}"),
+        }
+    }
 }
 
 /// 两帧之间：变化像素数与单通道最大差。长度不一致（尺寸变了）返回 `None`。
@@ -194,6 +203,26 @@ pub fn enum_guard(what: &str, complete: bool, found: usize) -> Option<Verdict> {
     }
     Some(Verdict::unverified(format!(
         "枚举 {what} 时 `EnumWindows` 返回 0：枚举本身没走完，已收到 {found} 个 —— 这不等于「这个表面不在」，先把会话 / 桌面状态对一遍"
+    )))
+}
+
+/// 「等窗口等满了还没等到」能不能读成「这个窗口不存在」—— 盲等的那几轮不算数。
+///
+/// [`crate::evidence::wait_for_window`] 每 80 ms 扫一轮；每轮都可能失败在枚举本身
+/// （会话切换 / 桌面正在拆），那时桌面上有什么根本没看清。每轮都瞎的 3 秒与看清了
+/// 确实没有的 3 秒，交回的都是 `hwnd: None`，报出来却都是「3 s 内没等到 X：isled 没起来」。
+/// 这条闸把「瞎等」拎出来：有一轮没看清，就不能下「窗口不存在」的结论。
+pub fn wait_guard(what: &str, rounds: u32, blind: u32) -> Option<Verdict> {
+    if blind == 0 || rounds == 0 {
+        return None;
+    }
+    if blind == rounds {
+        return Some(Verdict::unverified(format!(
+            "等 {what} 的 {rounds} 轮里，`EnumWindows` 每一轮都没走完：这 {rounds} 轮根本没看清桌面上有什么 —— 这不等于它没出现，先把会话 / 桌面状态对一遍再重跑"
+        )));
+    }
+    Some(Verdict::unverified(format!(
+        "等 {what} 的 {rounds} 轮里有 {blind} 轮 `EnumWindows` 没走完：那几轮看不到的不能当「没有」，先把会话状态对一遍再重跑"
     )))
 }
 
@@ -1587,5 +1616,63 @@ mod tests {
             assert!(!matches!(v, Verdict::Fail { .. }), "落成 Fail 了：{v:?}");
             assert_eq!(v.label(), "UNVERIFIED");
         }
+    }
+
+    #[test]
+    fn 每轮都看清了才许说没等到() {
+        // 一轮都没瞎等：这时 `None` 是真的「3 s 内没出现」，交给原来的话说。
+        assert!(wait_guard("IsleDeskBarSurface", 37, 0).is_none());
+        // 一轮都没扫（超时 0 之类）：什么都还没测过，也不能下结论。
+        assert!(wait_guard("IsleDeskBarSurface", 0, 0).is_none());
+    }
+
+    #[test]
+    fn 每轮都瞎等不说成窗口不存在() {
+        let v = wait_guard("IsleDeskBarSurface", 37, 37).expect("全盲要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("每一轮都没走完"), "{why}");
+                assert!(why.contains("IsleDeskBarSurface"), "{why}");
+                assert!(why.contains("37"), "要报出等了几轮：{why}");
+                assert!(!why.contains("没起来"), "不许说成产品没起来：{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 部分轮瞎等要报出几轮() {
+        let v = wait_guard("IsleDeskIslandSurface", 37, 4).expect("部分盲也要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("4 轮"), "{why}");
+                assert!(why.contains("37 轮"), "{why}");
+                assert!(why.contains("IsleDeskIslandSurface"), "{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 瞎等也不许判死() {
+        for (rounds, blind) in [(37u32, 37u32), (37, 1), (1, 1)] {
+            let v = wait_guard("IsleDeskDockSurface", rounds, blind).expect("有盲等要拦");
+            assert!(!matches!(v, Verdict::Fail { .. }), "落成 Fail 了：{v:?}");
+            assert_eq!(v.label(), "UNVERIFIED");
+        }
+    }
+
+    #[test]
+    fn 一行话要把三种结论说全() {
+        assert_eq!(Verdict::Pass.why(), "PASS");
+        let f = Verdict::Fail {
+            expected: "480".to_string(),
+            actual: "192".to_string(),
+        };
+        assert!(f.why().contains("应为 480"), "{}", f.why());
+        assert!(f.why().contains("实际 192"), "{}", f.why());
+        let u = Verdict::unverified("读不到");
+        assert!(u.why().starts_with("UNVERIFIED："), "{}", u.why());
+        assert!(u.why().contains("读不到"), "{}", u.why());
     }
 }

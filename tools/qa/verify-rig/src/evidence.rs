@@ -274,18 +274,49 @@ pub unsafe fn sample_widths(hwnd: HWND, samples: u32, interval_ms: u64) -> Width
     WidthRun::new(out, samples, stop)
 }
 
+/// 一次「等窗口出现」的结果：等到了没有，等了几轮，其中几轮**根本没看清**。
+///
+/// `blind` 数的是 `EnumWindows` 没走完的轮数。那些轮里桌面上有什么是不知道的，
+/// 不能当成「这一轮没有这个窗口」—— 每轮都瞎的 3 秒，与每轮都看清了确实没有的 3 秒，
+/// 交回 `hwnd: None` 是一样的，只有这个数能把两者分开。
+pub struct WaitWindow {
+    /// 等到了就是这个句柄，等满超时也没有就是 `None`。
+    pub hwnd: Option<HWND>,
+    /// 一共枚举了几轮（每轮之间隔 80 ms）。
+    pub rounds: u32,
+    /// 其中枚举本身没走完的轮数。
+    pub blind: u32,
+}
+
 /// 等某个窗口类出现，最多 `timeout_ms` 毫秒。
 ///
 /// 第一次真跑最可能坏在这：`isled` 建窗口是异步的，rig 一起手就 `EnumWindows` 必然扑空。
-pub fn wait_for_window(class: &str, timeout_ms: u64) -> Option<HWND> {
+/// 但「扑空」有两种：看清了确实还没有（正常，继续等），和枚举自己失败（没看清）。
+/// 后者不能当成产品没起来 —— 所以这里把 `blind` 一并交出去，由判定层分开说。
+pub fn wait_for_window(class: &str, timeout_ms: u64) -> WaitWindow {
     let start = std::time::Instant::now();
+    let mut rounds = 0u32;
+    let mut blind = 0u32;
     while start.elapsed().as_millis() < timeout_ms as u128 {
-        if let Some(hwnd) = windows_of_class(class).found.into_iter().next() {
-            return Some(hwnd);
+        rounds += 1;
+        let scan = windows_of_class(class);
+        if let Some(hwnd) = scan.found.into_iter().next() {
+            return WaitWindow {
+                hwnd: Some(hwnd),
+                rounds,
+                blind,
+            };
+        }
+        if !scan.complete {
+            blind += 1;
         }
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
-    None
+    WaitWindow {
+        hwnd: None,
+        rounds,
+        blind,
+    }
 }
 
 /// 在建窗口 / 拿 DC 之前调一次（模块文档第 2 条）。

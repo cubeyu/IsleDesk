@@ -127,14 +127,24 @@ fn check_a(args: &Args) -> Report {
 
 fn check_b(args: &Args) -> Report {
     let mut evidence = Vec::new();
-    let hwnd = match evidence::wait_for_window("IsleDeskBarSurface", 3_000) {
+    let wait = evidence::wait_for_window("IsleDeskBarSurface", 3_000);
+    evidence.push(format!(
+        "等 IsleDeskBarSurface：{} 轮，其中 {} 轮枚举没走完",
+        wait.rounds, wait.blind
+    ));
+    let hwnd = match wait.hwnd {
         Some(h) => h,
         None => {
+            // 等满 3 s 没等到有两种：看清了确实没有，和那几轮根本没看清。
+            let verdict = judge::wait_guard("IsleDeskBarSurface", wait.rounds, wait.blind)
+                .unwrap_or_else(|| {
+                    Verdict::unverified("3 s 内没等到 IsleDeskBarSurface，没帧可抓")
+                });
             return Report {
                 name: "B 活性".to_string(),
-                verdict: Verdict::unverified("3 s 内没等到 IsleDeskBarSurface，没帧可抓"),
+                verdict,
                 evidence,
-            }
+            };
         }
     };
     let (first, tries1) = unsafe { evidence::capture_stable(hwnd, 5) };
@@ -173,14 +183,22 @@ fn check_b(args: &Args) -> Report {
 
 fn check_c(_args: &Args) -> Report {
     let mut evidence = Vec::new();
-    let hwnd = match evidence::wait_for_window("IsleDeskIslandSurface", 3_000) {
+    let wait = evidence::wait_for_window("IsleDeskIslandSurface", 3_000);
+    evidence.push(format!(
+        "等 IsleDeskIslandSurface：{} 轮，其中 {} 轮枚举没走完",
+        wait.rounds, wait.blind
+    ));
+    let hwnd = match wait.hwnd {
         Some(h) => h,
         None => {
+            // 与 `check_b` 同一条：等满 3 s 不等于「窗口不存在」，盲等的那几轮不算数。
+            let verdict = judge::wait_guard("IsleDeskIslandSurface", wait.rounds, wait.blind)
+                .unwrap_or_else(|| Verdict::unverified("3 s 内没等到 IsleDeskIslandSurface"));
             return Report {
                 name: "C 时序".to_string(),
-                verdict: Verdict::unverified("3 s 内没等到 IsleDeskIslandSurface"),
+                verdict,
                 evidence,
-            }
+            };
         }
     };
     // 岛的命中区在中心：坐标要打进 72 px 高的窗口内部，别贴边。

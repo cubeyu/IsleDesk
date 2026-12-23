@@ -693,7 +693,15 @@ fn collect_desktop(
     // 坐标是屏幕物理像素：不先声明 DPI 感知，SetCursorPos 拿到的是被缩放过的虚拟坐标，
     // 移到「岛中心」实际落在别处 —— 几何对账会把它记成「岛体矩形或坐标不对」。
     verify_rig::evidence::dpi_aware();
-    let Some(hwnd) = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000) else {
+    let waited = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000);
+    // 等满 3 s 有两种：看清了确实没有，和那几轮枚举本身没走完（没看清）。
+    if let Some(v) =
+        verify_rig::judge::wait_guard("IsleDeskIslandSurface", waited.rounds, waited.blind)
+    {
+        eprintln!("{}", v.why());
+        return 3;
+    }
+    let Some(hwnd) = waited.hwnd else {
         eprintln!("3 秒内没找到 `IsleDeskIslandSurface`：isled 没起来，或者岛不在这个桌面上");
         return 2;
     };
@@ -1220,7 +1228,15 @@ fn drill_desktop(
     }
     // 与 `collect` 同一条坑：不先声明 DPI 感知，坐标是缩放过的，挪过去的点不是岛中心。
     verify_rig::evidence::dpi_aware();
-    let Some(hwnd) = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000) else {
+    let waited = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000);
+    // 等满 3 s 有两种：看清了确实没有，和那几轮枚举本身没走完（没看清）。
+    if let Some(v) =
+        verify_rig::judge::wait_guard("IsleDeskIslandSurface", waited.rounds, waited.blind)
+    {
+        eprintln!("{}", v.why());
+        return 3;
+    }
+    let Some(hwnd) = waited.hwnd else {
         eprintln!("3 秒内没找到 `IsleDeskIslandSurface`：isled 没起来，或者岛不在这个桌面上");
         return 2;
     };
