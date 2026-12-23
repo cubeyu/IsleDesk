@@ -245,24 +245,37 @@ function New-Bmp32 {
 # 这里改成一次性 `LockBits` 取字节缓冲，比较落在编译好的 C# 里（纯托管、无 GDI，
 # 所以 Linux 上拿两个字节数组就能测）。
 #
-# 口径与旧代码逐字节对齐：|ΔB|+|ΔG|+|ΔR| > Threshold（严格大于，默认 18），
+# 口径与旧代码逐字节对齐：Sum 模式看 |ΔB|+|ΔG|+|ΔR| > Threshold（严格大于，默认 18），
+# Channel 模式看三通道里任意一个 |Δ| > Threshold（`probe-hover.ps1` 的老口径就是逐通道 >6，
+# 两种模式不能混用：一个 R 通道差 18 的像素在和式下刚好多出阈值、在逐通道下远超）。
 # 不看 alpha（屏幕截图没有 alpha 通道），矩形按显示器像素算，行列直方图记「该行/列有几个差异像素」。
-if (-not ('PixDiff' -as [type])) {
+#
+# 类型名带 2：第一百零八批给 Scan 加了比较模式，签名一变，长会话里已经 Add-Type 过的旧
+# `PixDiff` 就装不下新调用。守门判据换成新名字，旧类型留着也不碍事，不会拿到少一个参数的版本。
+if (-not ('PixDiff2' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 
-public sealed class PixDiffResult {
+public sealed class PixDiff2Result {
     public int Diff;
     public int Total;
     public int[] Rows;
     public int[] Cols;
 }
 
-public static class PixDiff {
+public sealed class PixLumaResult {
+    public double Sum;
+    public int Count;
+}
+
+public static class PixDiff2 {
+    public const int ModeSum = 0;
+    public const int ModeChannel = 1;
+
     // 矩形按左闭右开裁到 [0,width] × [0,height]；空矩形返回空结果，不抛。
-    public static PixDiffResult Scan(byte[] a, byte[] b, int width, int height, int stride,
-                                     int left, int top, int right, int bottom, int step, int threshold) {
-        var res = new PixDiffResult();
+    public static PixDiff2Result Scan(byte[] a, byte[] b, int width, int height, int stride,
+                                      int left, int top, int right, int bottom, int step, int threshold, int mode) {
+        var res = new PixDiff2Result();
         if (left < 0) left = 0;
         if (top < 0) top = 0;
         if (right > width) right = width;
@@ -283,9 +296,14 @@ public static class PixDiff {
             int ri = y - top;
             for (int x = left; x < right; x += step) {
                 int o = ro + x * 4;
-                int d = Math.Abs(a[o] - b[o]) + Math.Abs(a[o + 1] - b[o + 1]) + Math.Abs(a[o + 2] - b[o + 2]);
+                int db = Math.Abs(a[o] - b[o]);
+                int dg = Math.Abs(a[o + 1] - b[o + 1]);
+                int dr = Math.Abs(a[o + 2] - b[o + 2]);
                 total++;
-                if (d > threshold) {
+                bool hit = (mode == ModeChannel)
+                    ? (db > threshold || dg > threshold || dr > threshold)
+                    : (db + dg + dr > threshold);
+                if (hit) {
                     diff++;
                     res.Rows[ri]++;
                     res.Cols[x - left]++;
@@ -296,6 +314,25 @@ public static class PixDiff {
         res.Total = total;
         return res;
     }
+
+    // 亮度：BT.709 权重 0.2126 R + 0.7152 G + 0.0722 B，按 step 隔点累加。
+    // 与 `probe-hover.ps1` 老 Luma() 同一公式、同一采样栅格（从 0 起、两轴都隔 step）。
+    public static PixLumaResult Luma(byte[] a, int width, int height, int stride, int step) {
+        var res = new PixLumaResult();
+        double sum = 0.0;
+        int n = 0;
+        for (int y = 0; y < height; y += step) {
+            int ro = y * stride;
+            for (int x = 0; x < width; x += step) {
+                int o = ro + x * 4;
+                sum += 0.2126 * a[o + 2] + 0.7152 * a[o + 1] + 0.0722 * a[o];
+                n++;
+            }
+        }
+        res.Sum = sum;
+        res.Count = n;
+        return res;
+    }
 }
 '@
 }
@@ -303,6 +340,8 @@ public static class PixDiff {
 # 比较两张同尺寸 BGRA 缓冲在矩形里的差异。返回 Diff/Total/Ratio 与行列直方图
 # （RowDiff/ColDiff 是「相对矩形左上角的下标 → 差异像素数」的哈希表，只留非零，
 # 形状与 Test-IndicatorRow 吃的那个一致）。
+# -Mode 默认 Sum（通道和式，与 `dock-probe.ps1` 一直在用的口径一致）；
+# Channel 是逐通道比较，给 `probe-hover.ps1` 那条悬停判据用。
 function Compare-Bgra {
     param(
         [byte[]]$Base,
@@ -315,7 +354,9 @@ function Compare-Bgra {
         [int]$Right = -1,
         [int]$Bottom = -1,
         [int]$Step = 1,
-        [int]$Threshold = 18
+        [int]$Threshold = 18,
+        [ValidateSet('Sum', 'Channel')]
+        [string]$Mode = 'Sum'
     )
     if ($null -eq $Base -or $null -eq $Shot) { throw '必须给两张 BGRA 缓冲' }
     if ($Width -le 0 -or $Height -le 0) { throw "尺寸非法：${Width}x${Height}" }
@@ -331,7 +372,10 @@ function Compare-Bgra {
     $r = if ($Right -lt 0) { $Width } else { $Right }
     $bt = if ($Bottom -lt 0) { $Height } else { $Bottom }
 
-    $res = [PixDiff]::Scan($Base, $Shot, $Width, $Height, $Stride, $Left, $Top, $r, $bt, $Step, $Threshold)
+    # 注意别写成 $mode：PowerShell 变量名不分大小写，会和 -Mode 参数撞成同一个变量，
+    # 赋值 0 立刻被 ValidateSet 拦下来。
+    $modeCode = if ($Mode -eq 'Channel') { [PixDiff2]::ModeChannel } else { [PixDiff2]::ModeSum }
+    $res = [PixDiff2]::Scan($Base, $Shot, $Width, $Height, $Stride, $Left, $Top, $r, $bt, $Step, $Threshold, $modeCode)
     $rowDiff = @{}
     for ($i = 0; $i -lt $res.Rows.Length; $i++) {
         if ($res.Rows[$i] -gt 0) { $rowDiff[$i] = $res.Rows[$i] }
@@ -348,6 +392,39 @@ function Compare-Bgra {
         Ratio   = $ratio
         RowDiff = $rowDiff
         ColDiff = $colDiff
+    }
+}
+
+# 一张 BGRA 缓冲的平均亮度：BT.709 权重（0.2126 R + 0.7152 G + 0.0722 B）。
+# 与 `probe-hover.ps1` 老 `Luma()` 完全同口径：从 0 起、两轴都隔 Step（默认 2），Mean 取 2 位小数
+# （老代码打印的就是这个值）。Step 必须在 PS 侧先校验，否则 C# 里的 `y += step` 会原地打转。
+function Measure-BgraLuma {
+    param(
+        [byte[]]$Bytes,
+        [int]$Width,
+        [int]$Height,
+        [int]$Stride = 0,
+        [int]$Step = 2
+    )
+    if ($null -eq $Bytes) { throw '必须给 BGRA 缓冲' }
+    if ($Width -le 0 -or $Height -le 0) { throw "尺寸非法：${Width}x${Height}" }
+    if ($Stride -le 0) { $Stride = $Width * 4 }
+    if ($Stride -lt $Width * 4) { throw "行跨度 $Stride 装不下 $Width 像素（至少 $($Width * 4) B）" }
+    $need = $Stride * ($Height - 1) + $Width * 4
+    if ($Bytes.Length -lt $need) { throw "缓冲区太短：需要 $need B，实际 $($Bytes.Length) B" }
+    if ($Step -lt 1) { throw "采样步长必须 ≥1，收到 $Step" }
+
+    $res = [PixDiff2]::Luma($Bytes, $Width, $Height, $Stride, $Step)
+    $mean = 0.0
+    if ($res.Count -gt 0) { $mean = [Math]::Round($res.Sum / $res.Count, 2) }
+    return [pscustomobject]@{
+        Width   = $Width
+        Height  = $Height
+        Stride  = $Stride
+        Step    = $Step
+        Samples = $res.Count
+        Sum     = $res.Sum
+        Mean    = $mean
     }
 }
 
@@ -376,4 +453,4 @@ function Test-IndicatorRow {
     return $false
 }
 
-Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Test-PanelBand, Test-IconColumns, Test-IndicatorRow
+Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Measure-BgraLuma, Test-PanelBand, Test-IconColumns, Test-IndicatorRow

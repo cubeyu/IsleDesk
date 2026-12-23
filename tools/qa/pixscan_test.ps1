@@ -276,14 +276,108 @@ try {
     Assert-True (-not (Test-IndicatorRow -RowDiff $rowsTop -Height 100)) '50% 高度的差异不算底部指示点行'
     Assert-True (Test-IndicatorRow -RowDiff @{ 95 = 3 } -Height 100) '窗口右端 95% 仍算在内'
 
-    # --- 7. fixture 构造器自洽 -------------------------------------------------
+    # --- 7. 逐通道比较模式 与 亮度 -------------------------------------------
+    # `probe-hover.ps1` 的老口径是「任一通道 |Δ| > 6」，和和式 18 不是同一个判据：
+    # 一个只在 R 上差 18 的像素，和式刚好多出阈值、逐通道下远超阈值。
+    $onlyR18 = New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y)
+        if ($x -eq 0 -and $y -eq 0) { return @(0, 0, 18, 255) }
+        return $null
+    }
+    $sumR18 = Compare-Bgra -Base $zero -Shot $onlyR18 -Width 10 -Height 10
+    $chR18 = Compare-Bgra -Base $zero -Shot $onlyR18 -Width 10 -Height 10 -Mode Channel -Threshold 6
+    Assert-True ($sumR18.Diff -eq 0 -and $chR18.Diff -eq 1) `
+        '同一个像素：和式 18 不过阈值，逐通道 >6 算差异' ("sum={0} channel={1}" -f $sumR18.Diff, $chR18.Diff)
+    Assert-True ((Compare-Bgra -Base $zero -Shot $onlyR18 -Width 10 -Height 10 -Mode Sum).Diff -eq $sumR18.Diff) `
+        '-Mode 默认就是 Sum（显式传 Sum 与不传同结论）'
+    Assert-True ((Compare-Bgra -Base $zero -Shot $onlyR18 -Width 10 -Height 10 -Mode Channel -Threshold 18).Diff -eq 0) `
+        '逐通道也严格大于：R 差 18 在阈值 18 下不算'
+
+    $onlyR6 = New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(0, 0, 6, 255) } return $null }
+    $onlyR7 = New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(0, 0, 7, 255) } return $null }
+    $z4b = New-BgraBuf -W 4 -H 4
+    Assert-True ((Compare-Bgra -Base $z4b -Shot $onlyR6 -Width 4 -Height 4 -Mode Channel -Threshold 6).Diff -eq 0) `
+        '逐通道阈值 6：R 差 6 不算'
+    Assert-True ((Compare-Bgra -Base $z4b -Shot $onlyR7 -Width 4 -Height 4 -Mode Channel -Threshold 6).Diff -eq 1) `
+        '逐通道阈值 6：R 差 7 才算'
+
+    $chStep2 = Compare-Bgra -Base $zero -Shot ([byte[]]$zero.Clone()) -Width 10 -Height 10 -Step 2 -Mode Channel -Threshold 6
+    Assert-True ($chStep2.Total -eq 25) '逐通道模式隔点取样同样是 25 个采样点' ("total={0}" -f $chStep2.Total)
+
+    $chAlpha = Compare-Bgra -Base $zero -Shot $dotAlpha -Width 10 -Height 10 -Mode Channel -Threshold 6
+    Assert-True ($chAlpha.Diff -eq 0) '逐通道模式也不看 alpha' ("diff={0}" -f $chAlpha.Diff)
+
+    $paddedCh = New-BgraBuf -W 4 -H 2 -Stride 24 -Paint { param($x, $y) if ($x -eq 3 -and $y -eq 1) { return @(0, 0, 7, 255) } return $null }
+    $cpCh = Compare-Bgra -Base (New-BgraBuf -W 4 -H 2 -Stride 24) -Shot $paddedCh -Width 4 -Height 2 -Stride 24 -Mode Channel -Threshold 6
+    Assert-True ($cpCh.Diff -eq 1 -and $cpCh.RowDiff[1] -eq 1 -and $cpCh.ColDiff[3] -eq 1) `
+        '逐通道模式按 Stride 走，直方图落点对' ("diff={0}" -f $cpCh.Diff)
+
+    # 与老写法等价：随机缓冲上，C# 逐通道扫描必须与「纯 PS 双层循环逐通道 >6」得出
+    # 同一个差异像素数与同一份行列直方图（`probe-hover.ps1` 换引擎，口径不许跟着变）。
+    $seed = [Random]::new(11)
+    $rw = 40; $rh = 30
+    $ra = [byte[]]::new($rw * $rh * 4); $rb = [byte[]]::new($rw * $rh * 4)
+    $seed.NextBytes($ra); $seed.NextBytes($rb)
+    # 让一半像素两帧相同、一半各通道都差 7：直方图才不会退化成「每行每列全命中」
+    $coin = [Random]::new(12)
+    for ($i = 0; $i -lt $rw * $rh; $i++) {
+        $o = $i * 4
+        if ($coin.Next(2) -eq 0) {
+            $rb[$o] = $ra[$o]; $rb[$o + 1] = $ra[$o + 1]; $rb[$o + 2] = $ra[$o + 2]; $rb[$o + 3] = $ra[$o + 3]
+        } else {
+            $rb[$o] = [byte](($ra[$o] + 7) % 256)
+            $rb[$o + 1] = [byte](($ra[$o + 1] + 7) % 256)
+            $rb[$o + 2] = [byte](($ra[$o + 2] + 7) % 256)
+        }
+    }
+    $refDiff = 0
+    $refRows = @{}; $refCols = @{}
+    for ($y = 0; $y -lt $rh; $y++) {
+        for ($x = 0; $x -lt $rw; $x++) {
+            $o = ($y * $rw + $x) * 4
+            if ([Math]::Abs($ra[$o] - $rb[$o]) -gt 6 -or [Math]::Abs($ra[$o + 1] - $rb[$o + 1]) -gt 6 -or [Math]::Abs($ra[$o + 2] - $rb[$o + 2]) -gt 6) {
+                $refDiff++
+                $refRows[$y] = 1 + [int]$refRows[$y]
+                $refCols[$x] = 1 + [int]$refCols[$x]
+            }
+        }
+    }
+    $ceq = Compare-Bgra -Base $ra -Shot $rb -Width $rw -Height $rh -Mode Channel -Threshold 6
+    $rowSame = ($ceq.RowDiff.Count -eq $refRows.Count) -and (@($refRows.Keys | Where-Object { $ceq.RowDiff[$_] -ne $refRows[$_] }).Count -eq 0)
+    $colSame = ($ceq.ColDiff.Count -eq $refCols.Count) -and (@($refCols.Keys | Where-Object { $ceq.ColDiff[$_] -ne $refCols[$_] }).Count -eq 0)
+    Assert-True ($ceq.Diff -eq $refDiff -and $rowSame -and $colSame) `
+        '逐通道扫描与老 PS 双层循环逐像素等价（随机 40×30 缓冲）' ("diff={0} vs {1}" -f $ceq.Diff, $refDiff)
+
+    Assert-Throws { Compare-Bgra -Base $zero -Shot $zero -Width 10 -Height 10 -Mode Max } '比较模式只认 Sum/Channel' 'Mode'
+
+    # 亮度：BT.709 权重，Mean 取 2 位小数（老 Luma() 打印的就是这个值）
+    $white = New-BgraBuf -W 10 -H 10 -Paint { param($x, $y) return @(255, 255, 255, 255) }
+    $lw = Measure-BgraLuma -Bytes $white -Width 10 -Height 10
+    Assert-True ($lw.Mean -eq 255 -and $lw.Samples -eq 25) '纯白 10×10 隔点取样 25 个点，亮度 255' ("mean={0} n={1}" -f $lw.Mean, $lw.Samples)
+    Assert-True ((Measure-BgraLuma -Bytes $zero -Width 10 -Height 10).Mean -eq 0) '纯黑亮度 0'
+    $red = New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) return @(0, 0, 255, 255) }
+    Assert-True ((Measure-BgraLuma -Bytes $red -Width 4 -Height 4 -Step 1).Mean -eq 54.21) `
+        '纯红亮度 = 0.2126×255 = 54.21（BT.709 权重）' ("mean={0}" -f (Measure-BgraLuma -Bytes $red -Width 4 -Height 4 -Step 1).Mean)
+    $lpad = Measure-BgraLuma -Bytes (New-BgraBuf -W 4 -H 2 -Stride 24) -Width 4 -Height 2 -Stride 24 -Step 1
+    Assert-True ($lpad.Samples -eq 8 -and $lpad.Stride -eq 24) '亮度取样也按 Stride 走填充行' ("n={0} stride={1}" -f $lpad.Samples, $lpad.Stride)
+    Assert-True ((Measure-BgraLuma -Bytes $zero -Width 10 -Height 10 -Step 1).Samples -eq 100) 'Step 1 时 10×10 取满 100 个点'
+    $needLuma = @('Width', 'Height', 'Stride', 'Step', 'Samples', 'Sum', 'Mean')
+    $missLuma = @($needLuma | Where-Object { -not $lw.PSObject.Properties.Name.Contains($_) })
+    Assert-True ($missLuma.Count -eq 0) 'Measure-BgraLuma 的字段契约齐全' ("缺：$($missLuma -join ',')")
+
+    Assert-Throws { Measure-BgraLuma -Bytes $zero -Width 10 -Height 10 -Step 0 } '亮度采样步长 0 直接抛' '步长'
+    Assert-Throws { Measure-BgraLuma -Bytes $zero -Width 10 -Height 10 -Stride 39 } '亮度取样行跨度太窄直接抛' '行跨度'
+    Assert-Throws { Measure-BgraLuma -Bytes ([byte[]]::new(100)) -Width 10 -Height 10 } '亮度取样缓冲太短直接抛' '缓冲区太短'
+    Assert-Throws { Measure-BgraLuma -Bytes $zero -Width 0 -Height 10 } '亮度取样宽度 0 直接抛' '尺寸'
+
+    # --- 8. fixture 构造器自洽 -------------------------------------------------
     $f = New-Bmp32 -Width 8 -Height 4
     $fh = Read-BmpHeader -Bytes $f
     Assert-True ($f.Length -eq 54 + 8 * 4 * 4 -and $fh.Width -eq 8 -and $fh.Height -eq 4) 'New-Bmp32 的字节数与头字段自洽' ("len={0}" -f $f.Length)
     Assert-True (((Get-LogicalPixel -Bmp $f -W 8 -H 4 -X 0 -Y 0) -join ',') -eq '0,0,0,0') '默认全透明（判据自检要的就是「什么都没画」）'
     Assert-Throws { New-Bmp32 -Width 0 -Height 4 } '尺寸 0 直接抛' '尺寸'
 
-    # --- 8. 两个消费者的字段契约 ---------------------------------------------
+    # --- 9. 两个消费者的字段契约 ---------------------------------------------
     # dock-probe.ps1 只读 .Summary；dock-smoke.ps1 的 Measure-IconColumns /
     # Measure-SurfaceStats 把下面这些字段原样翻给调用点（打印格式依赖它们）。
     $needAlpha = @('Width', 'Height', 'Opaque', 'Colors', 'MinX', 'MinY', 'MaxX', 'MaxY', 'Summary')

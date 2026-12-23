@@ -12,6 +12,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing.Common
+# 差分与亮度都走 pixscan.psm1（第一百零八批收口）：这里只负责抓屏、挪指针、写证据。
+# 老写法用 Bitmap.GetPixel() 逐点取两次再比，rect 是 1020×136 时一帧要几十万次托管调用；
+# 现在一次 LockBits 拷成 BGRA 缓冲，比较与亮度都落在编译过的 C# 里。
+Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
 
 if (-not ('HoverNative' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -43,24 +47,33 @@ public static class HoverNative {
 }
 [void][HoverNative]::SetProcessDpiAwarenessContext([IntPtr](-4))   # PER_MONITOR_AWARE_V2
 
+function Get-BgraBuffer {
+    param([System.Drawing.Bitmap]$Bitmap)
+    $bits = [System.Drawing.Image]::GetPixelFormatSize($Bitmap.PixelFormat)
+    if ($bits -ne 32) { throw "抓到的位图不是 32bpp（$($Bitmap.PixelFormat)），逐像素比会错位" }
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $Bitmap.Width, $Bitmap.Height)
+    $data = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, $Bitmap.PixelFormat)
+    try {
+        $len = $data.Stride * $Bitmap.Height
+        $buf = [byte[]]::new($len)
+        [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $buf, 0, $len)
+        return [pscustomobject]@{ Bytes = $buf; Stride = $data.Stride; Width = $Bitmap.Width; Height = $Bitmap.Height }
+    } finally {
+        $Bitmap.UnlockBits($data)
+    }
+}
+
+# 抓一帧存 PNG（留证），同时把像素拷成 BGRA 缓冲交给判据。
 function Shot([string]$path, $rect) {
     $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
     $bmp = New-Object System.Drawing.Bitmap $w, $h
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size $w, $h))
-    $g.Dispose(); $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-}
-
-function Luma($path) {
-    $b = New-Object System.Drawing.Bitmap $path
-    $sum = 0.0; $n = 0
-    for ($y = 0; $y -lt $b.Height; $y += 2) {
-        for ($x = 0; $x -lt $b.Width; $x += 2) {
-            $c = $b.GetPixel($x, $y)
-            $sum += 0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B; $n++
-        }
-    }
-    $b.Dispose(); return [Math]::Round($sum / $n, 2)
+    $g.Dispose()
+    $buf = Get-BgraBuffer -Bitmap $bmp
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    return $buf
 }
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -97,7 +110,7 @@ $cx = $rc.Left + $shadow + $pad + ($Index * $slot) + ($icon / 2)
 # 窗口右侧可能还有 overflow 余量，命中区以面板为准
 
 $before = Join-Path $Out 'hover-before.png'
-Shot $before $rc
+$beforeBuf = Shot $before $rc
 
 Write-Host "SetCursorPos($cx,$cy)"
 [void][HoverNative]::SetCursorPos($cx, $cy)
@@ -107,22 +120,20 @@ $pt = New-Object HoverNative+POINT
 Write-Host ("GetCursorPos 复核 = ({0},{1})  期望 ({2},{3})" -f $pt.X, $pt.Y, $cx, $cy)
 Start-Sleep -Milliseconds $WaitMs
 $after = Join-Path $Out 'hover-after.png'
-Shot $after $rc
+$afterBuf = Shot $after $rc
 
-# 逐像素差异（只看图标带，避开阴影与提示点）
-$a = New-Object System.Drawing.Bitmap $before
-$b = New-Object System.Drawing.Bitmap $after
-$diff = 0; $total = 0
-for ($y = 0; $y -lt [Math]::Min($a.Height, $b.Height); $y++) {
-    for ($x = 0; $x -lt [Math]::Min($a.Width, $b.Width); $x++) {
-        $ca = $a.GetPixel($x, $y); $cb = $b.GetPixel($x, $y)
-        $total++
-        if ([Math]::Abs($ca.R - $cb.R) -gt 6 -or [Math]::Abs($ca.G - $cb.G) -gt 6 -or [Math]::Abs($ca.B - $cb.B) -gt 6) { $diff++ }
-    }
+# 逐像素差异（逐通道 >6，与老口径一致；-Mode Channel 才是这一条，和式 18 是 dock-probe 的）
+if ($beforeBuf.Width -ne $afterBuf.Width -or $beforeBuf.Height -ne $afterBuf.Height -or $beforeBuf.Stride -ne $afterBuf.Stride) {
+    Write-Host ("两帧几何不一致：{0}x{1}/{2} vs {3}x{4}/{5}" -f $beforeBuf.Width, $beforeBuf.Height, $beforeBuf.Stride, $afterBuf.Width, $afterBuf.Height, $afterBuf.Stride)
+    exit 1
 }
-$ratio = [Math]::Round(100.0 * $diff / $total, 2)
-$a.Dispose(); $b.Dispose()
-Write-Host ("差异像素 {0}/{1} = {2}%  亮度 前 {3} / 后 {4}" -f $diff, $total, $ratio, (Luma $before), (Luma $after))
+$diff = Compare-Bgra -Base $beforeBuf.Bytes -Shot $afterBuf.Bytes -Width $beforeBuf.Width -Height $beforeBuf.Height `
+    -Stride $beforeBuf.Stride -Mode Channel -Threshold 6
+$ratio = 0.0
+if ($diff.Total -gt 0) { $ratio = [Math]::Round(100.0 * $diff.Diff / $diff.Total, 2) }
+$lumaBefore = (Measure-BgraLuma -Bytes $beforeBuf.Bytes -Width $beforeBuf.Width -Height $beforeBuf.Height -Stride $beforeBuf.Stride -Step 2).Mean
+$lumaAfter = (Measure-BgraLuma -Bytes $afterBuf.Bytes -Width $afterBuf.Width -Height $afterBuf.Height -Stride $afterBuf.Stride -Step 2).Mean
+Write-Host ("差异像素 {0}/{1} = {2}%  亮度 前 {3} / 后 {4}" -f $diff.Diff, $diff.Total, $ratio, $lumaBefore, $lumaAfter)
 
 $log = Join-Path $env:APPDATA 'IsleDesk\isled.log'
 $tail = Get-Content $log -Tail 40 | Select-String -Pattern '指针|开始放大|放大到位' | ForEach-Object { $_.Line }
