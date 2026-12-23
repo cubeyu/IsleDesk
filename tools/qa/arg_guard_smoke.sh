@@ -551,6 +551,47 @@ run AD6 collect --script "$TMP/path126.txt" --beats-out "$TMP/ad6b.txt" --window
 rc_is AD6 2 "AD6 上界 1000 ms 本身能收（退 2 是 Linux 不驱动光标）"
 hasnt AD6 err '出了区间' "AD6 不许把上界判成出界"
 
+# ---- AE：--lead 越界在命令行就拦，顶到 u64 上沿不许 panic ----
+# 第一百二十七批实测（改之前）：`drill --lead 18446744073709551615` 直接
+# `attempt to add with overflow`，rc=101；`--lead 99999999999` 照跑，段标到十万亿毫秒之后；
+# `--lead 0` 也不拦，第一段立刻到期。区间定成「一个采样周期 + 100 ms … 60000 ms」。
+run AE1 drill --rect 864,0,192,36 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/evAE1" --lead 18446744073709551615
+rc_is AE1 9 "AE1 --lead u64::MAX 退 9 而不是 panic 101"
+has AE1 err '出了区间' "AE1 说了出区间"
+has AE1 err '125…60000' "AE1 点名区间 125…60000（周期 25 时）"
+hasnt AE1 err 'panicked' "AE1 不许 panic"
+if [ -e "$TMP/evAE1" ]; then
+  no "AE1 参数错却先把证据目录建起来了"
+else
+  ok "AE1 参数错时证据目录一项没建"
+fi
+run AE2 drill --rect 864,0,192,36 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/evAE2" --lead 0
+rc_is AE2 9 "AE2 --lead 0 退 9"
+has AE2 err '迟到超过两拍' "AE2 说清下限的症状不是「值不认识」"
+has AE2 err '一个采样周期（25 ms）' "AE2 下限要带上当前周期"
+run AE3 drill --rect 864,0,192,36 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/evAE3" --lead 60001
+rc_is AE3 9 "AE3 --lead 60001 退 9"
+has AE3 err '真要卡某个时刻' "AE3 上限要说清「这不是另一件事」"
+run AE4 drill --rect 864,0,192,36 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/evAE4" --lead 125
+rc_is AE4 2 "AE4 下界 125 ms 本身能收（退 2 是 Linux 不驱动光标）"
+hasnt AE4 err '出了区间' "AE4 不许把下界判成出界"
+run AE5 drill --rect 864,0,192,36 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/evAE5" --lead 60000
+rc_is AE5 2 "AE5 上界 60000 ms 本身能收"
+hasnt AE5 err '出了区间' "AE5 不许把上界判成出界"
+run AE6 drill --rect 864,0,192,36 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/evAE6" --lead 124
+rc_is AE6 9 "AE6 差 1 ms 也要拦"
+has AE6 err '出了区间' "AE6 下界外面点名出区间"
+# 同一族：`--base` 也能把时间线顶到上沿。改之前 `script --base 18446744073709551600`
+# 在段长 + 沉降那一句上 panic（rc 101），现在退 2 并说清「加不动」。
+run AE7 script --rect 864,0,192,36 --segs expand --base 18446744073709551600
+rc_is AE7 2 "AE7 --base 顶沿退 2"
+has AE7 err '超出 64 位刻度' "AE7 说清是刻度加不动"
+hasnt AE7 err 'panicked' "AE7 不许 panic"
+printf 'seg=expand\tbase=18446744073709551615\tt=0\tx=960\ty=10\nseg=expand\tt=520\tx=960\ty=18\n' >"$TMP/huge127.txt"
+run AE8 cursor --script "$TMP/huge127.txt" --rect 864,0,192,36
+rc_is AE8 0 "AE8 手写脚本把 base 写到顶沿也能算几何"
+has AE8 out '几何见证' "AE8 照样给出几何见证"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

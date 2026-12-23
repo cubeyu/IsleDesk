@@ -559,6 +559,28 @@ fn period_range_note(period_ms: u32) -> Option<String> {
     ))
 }
 
+/// `--lead` 越界的说法。区间下限随采样周期走，所以这里要把周期带进来一起说清。
+fn lead_range_note(lead_ms: u64, period_ms: u32) -> Option<String> {
+    if verify_rig::drill::lead_in_range(lead_ms, period_ms) {
+        return None;
+    }
+    let min = verify_rig::drill::min_lead_ms(period_ms);
+    let max = verify_rig::drill::MAX_LEAD_MS;
+    if lead_ms < min {
+        return Some(format!(
+            "--lead `{lead_ms}` 出了区间 {min}…{max}：提前量要比一个采样周期（{period_ms} ms）\
+             再多 {fix} ms，否则驱动还没把光标摆好、第一拍就已经到期，真机上只会报「迟到超过两拍」，\
+             看不出是提前量给小了",
+            fix = verify_rig::drill::MIN_LEAD_MS
+        ));
+    }
+    Some(format!(
+        "--lead `{lead_ms}` 出了区间 {min}…{max}：提前量只管「开跑前还要等多一会儿」，\
+         一分钟以后才开始采，「刚打开的那一下」早过去了；真要卡某个时刻再跑是另一件事，\
+         别拿提前量凑"
+    ))
+}
+
 /// `collect`：③ 的采集器 —— 把脚本编成时间表，再在真桌面上挪光标、按周期量宽。
 ///
 /// 参数解不开 / 脚本解不开 / 编不出时间表 → 2；缺批准开关 → 3；缺参数或数值超范围 → 9；采完 → 0。
@@ -720,7 +742,9 @@ fn drill_cli(args: &[String]) -> i32 {
                          （外接矩形不等于光标能到的每个点：显示器排列有空洞时落在空洞里的停车点\n\
                          会被夹到最近的屏上，这一层本工具分不出来）\n\
              --script-out 把现场生成的那份正文写下来：真机出了问题得能拿回当初跑的脚本\n\
-             --lead      重定基线留的提前量，默认 1500 ms\n\
+             --lead      重定基线留的提前量（毫秒，默认 1500）：下界是「一个采样周期 + 100 ms」，\n\
+                         比它还小，驱动还没摆好光标第一拍就到期了，真机上只会报「迟到超过两拍」；\n\
+                         上界 60000 ms，再长就是「等到某个时刻再跑」的另件事，别拿提前量凑\n\
              --tol       分段对账的容差（毫秒，1…1000，默认 50）：只影响几何与见证能不能配成一对，\n\
                          两边时刻一个都不动。默认值只有 Linux 假探针的数据撑着，真机上按报表里的\n\
                          「本趟见证最大偏差」调\n\
@@ -795,6 +819,10 @@ fn drill_cli(args: &[String]) -> i32 {
             }
         },
     };
+    if let Some(note) = lead_range_note(lead, period) {
+        eprintln!("{note}");
+        return 9;
+    }
     let tol = match arg_value(args, "--tol") {
         None => verify_rig::drill::RECON_TOL_MS,
         Some(v) => match v.parse::<u64>() {
@@ -2034,5 +2062,56 @@ mod tests {
         assert!(verify_rig::collect::plan(&[], 3)
             .unwrap_err()
             .contains("5…1000"));
+    }
+
+    #[test]
+    fn 提前量越界在命令行就拦下并说清两头() {
+        // 下界随周期走：25 ms 采样 → 125。
+        for bad in [0u64, 1, 124, 60_001, u64::MAX] {
+            let note = lead_range_note(bad, 25).unwrap_or_else(|| format!("{bad} 越界却没拦"));
+            assert!(note.contains(&format!("`{bad}`")), "要点名给的值：{note}");
+            assert!(note.contains("125…60000"), "要点名区间：{note}");
+        }
+        let low = lead_range_note(0, 25).expect("0 该拦");
+        assert!(low.contains("迟到超过两拍"), "下限要说清症状：{low}");
+        assert!(
+            low.contains("一个采样周期（25 ms）"),
+            "下限要带上周期：{low}"
+        );
+        let high = lead_range_note(60_001, 25).expect("60001 该拦");
+        assert!(
+            high.contains("真要卡某个时刻"),
+            "上限要说清不是这件事：{high}"
+        );
+        for good in [125u64, 1_500, 60_000] {
+            assert!(lead_range_note(good, 25).is_none(), "{good} 在区间里不该拦");
+        }
+        // 周期变了，下界跟着走。
+        assert!(
+            lead_range_note(1_099, 1_000).is_some(),
+            "周期 1000 时下限是 1100"
+        );
+        assert!(lead_range_note(1_100, 1_000).is_none());
+    }
+
+    #[test]
+    fn 提前量区间与库层那份是同一份() {
+        assert_eq!(verify_rig::drill::DEFAULT_LEAD_MS, 1_500);
+        assert_eq!(verify_rig::drill::MIN_LEAD_MS, 100);
+        assert_eq!(verify_rig::drill::MAX_LEAD_MS, 60_000);
+        for period in [5u32, 25, 1_000] {
+            let min = verify_rig::drill::min_lead_ms(period);
+            assert!(
+                verify_rig::drill::lead_in_range(min, period),
+                "{min} 该在下界上"
+            );
+            assert!(
+                !verify_rig::drill::lead_in_range(min - 1, period),
+                "{} 不该在区间里",
+                min - 1
+            );
+            assert!(verify_rig::drill::lead_in_range(1_500, period));
+            assert!(!verify_rig::drill::lead_in_range(60_001, period));
+        }
     }
 }

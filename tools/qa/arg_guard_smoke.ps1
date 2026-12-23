@@ -470,6 +470,53 @@ Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad6b.txt'
 RcIs 2 'AD6 上界 1000 ms 本身能收（退 2 是平台闸）'
 HasntErr '出了区间' 'AD6 不许把上界判成出界'
 
+# ---- AE：--lead 越界在命令行就拦，顶到 u64 上沿不许 panic ----
+# 第一百二十七批：改之前 `drill --lead 18446744073709551615` 是 rc=101
+# （`attempt to add with overflow`），`--lead 0` 与 `--lead 99999999999` 都不拦。
+# 区间 = 一个采样周期 + 100 … 60000 ms。
+$ae1ev = Join-Path $tmp 'ae1ev'
+Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', $ae1ev, '--lead', '18446744073709551615') | Out-Null
+RcIs 9 'AE1 --lead u64::MAX 退 9 而不是 panic 101'
+HasErr '出了区间' 'AE1 说了出区间'
+HasErr '125…60000' 'AE1 点名区间 125…60000（周期 25 时）'
+HasntErr 'panicked' 'AE1 不许 panic'
+if (Test-Path -LiteralPath $ae1ev) { Bad 'AE1 参数错却先把证据目录建起来了' } else { Ok 'AE1 参数错时证据目录一项没建' }
+
+Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae2ev'), '--lead', '0') | Out-Null
+RcIs 9 'AE2 --lead 0 退 9'
+HasErr '迟到超过两拍' 'AE2 说清下限的症状不是「值不认识」'
+HasErr '一个采样周期（25 ms）' 'AE2 下限要带上当前周期'
+
+Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae3ev'), '--lead', '60001') | Out-Null
+RcIs 9 'AE3 --lead 60001 退 9'
+HasErr '真要卡某个时刻' 'AE3 上限要说清「这不是另一件事」'
+
+Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae4ev'), '--lead', '125') | Out-Null
+RcIs 2 'AE4 下界 125 ms 本身能收（退 2 是平台闸）'
+HasntErr '出了区间' 'AE4 不许把下界判成出界'
+
+Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae5ev'), '--lead', '60000') | Out-Null
+RcIs 2 'AE5 上界 60000 ms 本身能收（退 2 是平台闸）'
+HasntErr '出了区间' 'AE5 不许把上界判成出界'
+
+Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae6ev'), '--lead', '124') | Out-Null
+RcIs 9 'AE6 差 1 ms 也要拦'
+HasErr '出了区间' 'AE6 下界外面点名出区间'
+
+Run @('script', '--rect', '864,0,192,36', '--segs', 'expand', '--base', '18446744073709551600') | Out-Null
+RcIs 2 'AE7 --base 顶沿退 2'
+HasErr '超出 64 位刻度' 'AE7 说清是刻度加不动'
+HasntErr 'panicked' 'AE7 不许 panic'
+
+$huge = Join-Path $tmp 'huge127.txt'
+Set-Content -LiteralPath $huge -Value @(
+  "seg=expand`tbase=18446744073709551615`tt=0`tx=960`ty=10",
+  "seg=expand`tt=520`tx=960`ty=18"
+) -Encoding utf8
+Run @('cursor', '--script', $huge, '--rect', '864,0,192,36') | Out-Null
+RcIs 0 'AE8 手写脚本把 base 写到顶沿也能算几何'
+HasOut '几何见证' 'AE8 照样给出几何见证'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

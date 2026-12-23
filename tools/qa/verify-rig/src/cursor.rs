@@ -217,11 +217,16 @@ pub fn parse_paths(text: &str) -> Result<Vec<Path>, String> {
     //
     // 比的是绝对刻度不是 `t`：每段各有自己的 `base`，两段都从 `t=0` 起是正常写法（第八十八批
     // 的采集器就这么用），按 `t` 比会把这种脚本判成重叠，而真正会撞车的是绝对时刻相同。
-    out.sort_by_key(|p| p.base_ms + p.points[0].at_ms);
+    // 绝对刻度的加法一律不许裸加：手写脚本的 `base=` 顶到 64 位上沿时会 panic（rc 101）。
+    // 这里是排序与重叠检测，饱和即够 —— 两段都顶到上沿意味着它们本来就排不出先后。
+    out.sort_by_key(|p| p.base_ms.saturating_add(p.points[0].at_ms));
     for pair in out.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
-        let (a_from, a_to) = (a.base_ms + a.start_ms(), a.base_ms + a.span_ms());
-        let b_from = b.base_ms + b.start_ms();
+        let (a_from, a_to) = (
+            a.base_ms.saturating_add(a.start_ms()),
+            a.base_ms.saturating_add(a.span_ms()),
+        );
+        let b_from = b.base_ms.saturating_add(b.start_ms());
         if b_from < a_to {
             return Err(format!(
                 "段 `{}`（{}…{}）与 `{}`（从 {} 起）在绝对刻度上重叠：一个光标不可能同时在两个地方",
@@ -624,6 +629,16 @@ mod tests {
         let e = parse_paths(bad).expect_err("绝对刻度重叠要报错");
         assert!(e.contains("重叠"), "{e}");
         assert!(e.contains("5050"), "要点名撞在哪个绝对时刻：{e}");
+    }
+
+    #[test]
+    fn 基线顶到上沿时解析不崩也不乱判重叠() {
+        // 两段都写在 64 位上沿附近：以前 `base + t` 裸加会 panic（rc 101）。
+        // 走饱和之后两段都贴在上沿，谁先谁后本就分不出来 —— 不许因此凭空判成重叠。
+        let text = "seg=sweep\tbase=18446744073709551615\tt=0\tx=1\ty=1\n\
+                    seg=sweep\tt=50\tx=1\ty=1\n";
+        let got = parse_paths(text).expect("贴在上沿也该解得开");
+        assert_eq!(got.len(), 1);
     }
 
     #[test]

@@ -447,6 +447,40 @@ if [ "$mode" != "periodnone" ] && has_flag --period "$@"; then
   fi
 fi
 
+# ---- 提前量 ----
+# 真程序：区间 = 一个采样周期 + 100 … 60000；顶到 u64 上沿不许 panic（历史上 rc=101）。
+# 坏法照这三种造：不拦（退回 drill 分支）、自己先崩（101）、区间写宽。
+if [ "$mode" != "leadnone" ] && has_flag --lead "$@"; then
+  l=$(val --lead "$@")
+  case "$l" in
+    ''|*[!0-9]*) echo "--lead \`$l\` 不是非负整数：invalid digit found in string" >&2; exit 9 ;;
+  esac
+  if [ "$mode" = "leadpanic" ]; then
+    echo "thread 'main' panicked at tools/qa/verify-rig/src/collect.rs:159:20：" >&2
+    echo "attempt to add with overflow" >&2
+    exit 101
+  fi
+  pp=25
+  has_flag --period "$@" && pp=$(val --period "$@")
+  lo=$((pp + 100))
+  hi=60000
+  if [ "$mode" = "leadwide" ]; then lo=1; hi=1000000; fi
+  # 20 位的 u64 上沿塞不进 bash 的算术：按位数先判「太长」，再谈区间。
+  if [ ${#l} -gt 5 ]; then
+    echo "--lead \`$l\` 出了区间 $lo…$hi：提前量只管「开跑前还要等多一会儿」，一分钟以后才开始采，「刚打开的那一下」早过去了；真要卡某个时刻再跑是另一件事，别拿提前量凑" >&2
+    exit 9
+  fi
+  lv=$((10#$l))
+  if [ "$lv" -lt "$lo" ]; then
+    echo "--lead \`$l\` 出了区间 $lo…$hi：提前量要比一个采样周期（$pp ms）再多 100 ms，否则驱动还没把光标摆好、第一拍就已经到期，真机上只会报「迟到超过两拍」，看不出是提前量给小了" >&2
+    exit 9
+  fi
+  if [ "$lv" -gt "$hi" ]; then
+    echo "--lead \`$l\` 出了区间 $lo…$hi：提前量只管「开跑前还要等多一会儿」，一分钟以后才开始采，「刚打开的那一下」早过去了；真要卡某个时刻再跑是另一件事，别拿提前量凑" >&2
+    exit 9
+  fi
+fi
+
 # ---- 段名 ----
 tokens() {
   printf '%s' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true
@@ -495,6 +529,21 @@ if [ "$sub" = "drill" ]; then
   fi
   echo "这一台不是 Windows：没有 SetCursorPos，演练跑不了。" >&2
   exit 2
+fi
+
+if [ "$sub" = "cursor" ]; then
+  echo "段 expand（base 18446744073709551615，0 → 520 ms）：几何见证 1 条（enter@0）"
+  echo "OK 只算了几何见证；要对账请给 --product-hover（产品 ISLED_HOVER_LOG）" >&2
+  exit 0
+fi
+
+if [ "$sub" = "script" ] && has_flag --base "$@"; then
+  bb=$(val --base "$@")
+  # 真程序在这一句上是 checked_add：段长 + 沉降加不动就退 2；上一版在这里 panic（rc 101）。
+  if [ ${#bb} -ge 19 ]; then
+    echo "生成失败：\`base=\` 太大：段 \`expand\` 走完再留 1500 ms 沉降就超出 64 位刻度，后面接不下去" >&2
+    exit 2
+  fi
 fi
 
 # ---- script 成功 ----
@@ -608,6 +657,10 @@ expect_red periodlate 'AD1 参数错不许被文件错遮住'
 expect_red periodlate 'AD4 参数错却先把证据目录建起来了'
 expect_red periodwide 'AD1 点名区间 5…1000'
 expect_red periodwide 'AD3 上界外面也点名区间'
+# 提前量：不拦、自己先崩、区间写宽，三种都得红在预期那条。
+expect_red leadnone 'AE1 --lead u64::MAX 退 9 而不是 panic 101'
+expect_red leadpanic 'AE1 不许 panic'
+expect_red leadwide 'AE1 点名区间 125…60000（周期 25 时）'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

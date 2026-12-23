@@ -122,6 +122,14 @@ impl Plan {
     }
 }
 
+/// 段内相对毫秒换算成绝对刻度。手写脚本的 `base=` 可以写得很大，加法不许裸加：真跑逮到过
+/// `--lead 18446744073709551615` 把整条时间线顶到 64 位上沿，`base + start` 直接 panic（rc 101）。
+fn abs_ms(seg: &str, base: u64, rel: u64) -> Result<u64, String> {
+    base.checked_add(rel).ok_or_else(|| {
+        format!("段 `{seg}` 的 `base=` 加 {rel} ms 超出 64 位刻度：绝对时刻装不下，这一段的时间线不成立")
+    })
+}
+
 /// 把脚本路径编成时间表。
 ///
 /// 拒绝的四种写法都有具体的坑：周期越界（排不开 / 没分辨率）、缺 `base=`（落不到真钟上）、
@@ -155,8 +163,8 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
         }
         windows.push(Window {
             seg: path.seg,
-            from_ms: path.base_ms + start,
-            to_ms: path.base_ms + span,
+            from_ms: abs_ms(path.seg.name(), path.base_ms, start)?,
+            to_ms: abs_ms(path.seg.name(), path.base_ms, span)?,
         });
     }
 
@@ -180,11 +188,17 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
     let mut steps: Vec<Step> = Vec::new();
     for path in paths {
         let (start, span) = (path.start_ms(), path.span_ms());
+        let step = u64::from(period_ms);
         let mut when: BTreeSet<u64> = path.points.iter().map(|p| p.at_ms).collect();
-        let mut k = 0u64;
-        while start + k * u64::from(period_ms) <= span {
-            when.insert(start + k * u64::from(period_ms));
-            k += 1;
+        // 采样网格从 `start` 起、按周期走。以前的写法是 `start + k * period`，`span` 一旦
+        // 接近 64 位上沿就会溢出（debug 下 panic）；这里改成相对 `start` 的增量，加不动就停。
+        let mut off = 0u64;
+        while let Some(at) = start.checked_add(off).filter(|t| *t <= span) {
+            when.insert(at);
+            match off.checked_add(step) {
+                Some(next) => off = next,
+                None => break,
+            }
         }
         for at in when {
             let Some(point) = cursor::point_at(path, at) else {
@@ -195,7 +209,7 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
                 ));
             };
             steps.push(Step {
-                at_ms: path.base_ms + at,
+                at_ms: abs_ms(path.seg.name(), path.base_ms, at)?,
                 seg: path.seg,
                 act: Act::Move {
                     x: point.x,
@@ -203,14 +217,17 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
                 },
             });
         }
-        let mut k = 0u64;
-        while start + k * u64::from(period_ms) < span {
+        let mut off = 0u64;
+        while let Some(at) = start.checked_add(off).filter(|t| *t < span) {
             steps.push(Step {
-                at_ms: path.base_ms + start + k * u64::from(period_ms),
+                at_ms: abs_ms(path.seg.name(), path.base_ms, at)?,
                 seg: path.seg,
                 act: Act::Sample,
             });
-            k += 1;
+            match off.checked_add(step) {
+                Some(next) => off = next,
+                None => break,
+            }
         }
     }
     steps.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then(a.rank().cmp(&b.rank())));
@@ -499,6 +516,20 @@ mod tests {
             let err = plan(std::slice::from_ref(&p), bad).expect_err("该拒");
             assert!(err.contains("周期"), "{err}");
         }
+    }
+
+    #[test]
+    fn 基线顶到上沿时编表报错而不崩() {
+        // 手写脚本能把 `base=` 写到 64 位上沿；`--lead` 平移也可能把整条时间线推到那里。
+        // 以前是裸加，debug 下直接 `attempt to add with overflow`（rc 101）。
+        let p = path(
+            Seg::Expand,
+            u64::MAX - 100,
+            &[(0, 1900, 10), (520, 960, 10)],
+        );
+        let err = plan(&[p], 25).expect_err("该拒");
+        assert!(err.contains("超出 64 位刻度"), "{err}");
+        assert!(err.contains("expand"), "要点名哪一段：{err}");
     }
 
     #[test]

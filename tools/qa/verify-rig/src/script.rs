@@ -354,7 +354,18 @@ pub fn paths_within(
     let mut at = base_ms;
     for seg in segs {
         let path = path_of(*seg, at, &geo);
-        at = path.base_ms + path.span_ms() + SEG_GAP_MS;
+        // `--base` 是用户给的数：顶到 64 位上沿时「段长 + 沉降」加不动了，要报错不许 panic。
+        at = path
+            .base_ms
+            .checked_add(path.span_ms())
+            .and_then(|v| v.checked_add(SEG_GAP_MS))
+            .ok_or_else(|| {
+                format!(
+                    "`base=` 太大：段 `{}` 走完再留 {} ms 沉降就超出 64 位刻度，后面接不下去",
+                    seg.name(),
+                    SEG_GAP_MS
+                )
+            })?;
         out.push(path);
     }
     Ok(out)
@@ -377,7 +388,7 @@ impl Script {
         let to = self
             .paths
             .iter()
-            .map(|p| p.base_ms + p.span_ms())
+            .map(|p| p.base_ms.saturating_add(p.span_ms()))
             .max()
             .unwrap_or(0);
         let screen = match self.screen {
@@ -518,6 +529,16 @@ mod tests {
 
     fn gen_default() -> Script {
         generate(rect(), LEAD_MS, &all(), None).expect("生成")
+    }
+
+    #[test]
+    fn 基线太大时生成报错而不崩() {
+        // `--base` 是用户给的数：顶到 64 位上沿，段长 + 沉降就加不动了。
+        // 以前这一句裸加会 panic（rc 101），现在要在生成这一步说清「加不动」。
+        let err =
+            paths_within(rect(), u64::MAX - 100, &[Seg::Expand], None, None).expect_err("该拒");
+        assert!(err.contains("超出 64 位刻度"), "{err}");
+        assert!(err.contains("expand"), "要点名哪一段：{err}");
     }
 
     #[test]

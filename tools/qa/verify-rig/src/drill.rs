@@ -37,6 +37,23 @@ use isle_core::hover_log;
 /// 重定基线留的提前量：编表、起探针、等窗口都要时间，太短会一开跑就迟到。
 pub const DEFAULT_LEAD_MS: u64 = 1_500;
 
+/// `--lead` 的下界里的固定余量：驱动摆光标、库里排第一拍，除了一个采样周期之外还得有这点空。
+pub const MIN_LEAD_MS: u64 = 100;
+
+/// `--lead` 的上界。提前量只管「开跑前还要等多一会儿」；真要卡某个时刻再跑是另一件事，
+/// 塞进提前量只会把整条时间线推到真钟远处（`GetTickCount64` 上几万天），采不到又看不出是参数错。
+pub const MAX_LEAD_MS: u64 = 60_000;
+
+/// `--lead` 的下界随采样周期走：比一个周期还短，第一拍在驱动摆好光标之前就到期了。
+pub fn min_lead_ms(period_ms: u32) -> u64 {
+    u64::from(period_ms) + MIN_LEAD_MS
+}
+
+/// `--lead` 落在允许区间里（含两端）。
+pub fn lead_in_range(lead_ms: u64, period_ms: u32) -> bool {
+    (min_lead_ms(period_ms)..=MAX_LEAD_MS).contains(&lead_ms)
+}
+
 /// 清场等待：离开门槛 120 ms + 收回 425 ms（真机实测）再留余量。
 pub const SETTLE_MS: u64 = 800;
 
@@ -349,7 +366,9 @@ pub fn rebase(paths: &[Path], at_ms: u64, lead_ms: u64) -> Result<Vec<Path>, Str
             bad.seg.name()
         ));
     }
-    let target = at_ms.saturating_add(lead_ms);
+    let target = at_ms.checked_add(lead_ms).ok_or_else(|| {
+        format!("重定基线时 `--lead {lead_ms}` 加在当前刻度 {at_ms} 上溢出了 64 位：这个提前量排不进真钟")
+    })?;
     // 用 i128 算偏移：脚本的基线可能在未来（offset 为负），直接 u64 相减会回绕出一个天文数字。
     let offset = i128::from(target) - i128::from(min_base);
     let mut out = Vec::with_capacity(paths.len());
@@ -361,9 +380,17 @@ pub fn rebase(paths: &[Path], at_ms: u64, lead_ms: u64) -> Result<Vec<Path>, Str
                 path.seg.name()
             ));
         }
+        // `i128 as u64` 越界是静默截断：平移后的绝对时刻装不下就必须报，不许绕回一个看着
+        // 像模像样的刻度（`--lead` 顶到 64 位上沿时正是从这里漏过去的）。
+        let base_ms = u64::try_from(shifted).map_err(|_| {
+            format!(
+                "段 `{}` 重定后基线超出 64 位刻度：提前量太大，时间线装不下",
+                path.seg.name()
+            )
+        })?;
         out.push(Path {
             seg: path.seg,
-            base_ms: shifted as u64,
+            base_ms,
             points: path.points.clone(),
         });
     }
@@ -559,7 +586,7 @@ pub fn reconcile(
     for (path, window) in paths.iter().zip(plan.windows.iter()) {
         let expected: Vec<hover_log::Line> = cursor::crossings_from(path, rect, inside)
             .into_iter()
-            .map(|l| hover_log::Line::new(path.base_ms + l.at_ms, l.what))
+            .map(|l| hover_log::Line::new(path.base_ms.saturating_add(l.at_ms), l.what))
             .collect();
         let seen: Vec<hover_log::Line> = witness
             .iter()
@@ -1144,6 +1171,31 @@ mod tests {
     fn 空脚本重定要报错() {
         let err = rebase(&[], 7_000, 1_500).expect_err("该拒");
         assert!(err.contains("一段都没有"), "{err}");
+    }
+
+    #[test]
+    fn 提前量顶到上沿时重定报错不许绕回() {
+        // 以前是 `saturating_add` 顶到 u64::MAX，再把 i128 强转 u64（越界静默截断），
+        // 绕回一个看着正常的刻度，最后在编表时 panic（rc 101）。
+        let a = path(Seg::Expand, 1_000, &[(0, 1900, 10), (520, 960, 18)]);
+        // 平移自己就溢出的那一路（当前刻度 + 提前量装不下）：在重定这里报，不许绕回。
+        let err = rebase(std::slice::from_ref(&a), u64::MAX - 10, 1_500).expect_err("该拒");
+        assert!(err.contains("溢出了 64 位"), "{err}");
+        // 平移装得下、但编表时 `base + span` 装不下：重定照过，编表报错，仍然不许 panic。
+        let shifted = rebase(&[a], 0, u64::MAX).expect("平移本身装得下");
+        assert_eq!(shifted[0].base_ms, u64::MAX);
+        let err = collect::plan(&shifted, 25).expect_err("该拒");
+        assert!(err.contains("超出 64 位刻度"), "{err}");
+    }
+
+    #[test]
+    fn 提前量区间随周期走() {
+        assert_eq!(min_lead_ms(25), 125);
+        assert_eq!(min_lead_ms(1_000), 1_100);
+        assert!(lead_in_range(DEFAULT_LEAD_MS, 25), "默认 1500 得在区间里");
+        assert!(lead_in_range(125, 25) && !lead_in_range(124, 25));
+        assert!(lead_in_range(MAX_LEAD_MS, 25) && !lead_in_range(MAX_LEAD_MS + 1, 25));
+        assert!(!lead_in_range(0, 25));
     }
 
     #[test]
