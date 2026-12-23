@@ -170,6 +170,54 @@ pub fn read_log(path: Option<&Path>, what: &str, env: &str, evidence: &mut Vec<S
     read_log_tracked(path, what, env, evidence).0
 }
 
+/// 读系统侧快照文件；拿不到时把原因说成一句能照着做的话。
+///
+/// 以前两种「拿不到」都落到同一句「没有系统侧读数 —— 传 `--media-system <路径>`」，
+/// 于是「路径写错了」被说成「你没传这个参数」：人照着提示再传一遍，还是同一句话。
+/// 现在「没给」与「给了读不到」分开说，后者点名路径与写这份文件的命令。
+fn snapshot_text(
+    what: &str,
+    path: Option<&Path>,
+    flag: &str,
+    dump: &str,
+    evidence: &mut Vec<String>,
+) -> Result<String, String> {
+    let hint = format!("`{flag} <路径>`；真机上 `isled.exe {dump} <路径>` 写的就这一行");
+    let Some(p) = path else {
+        evidence.push(format!("{what}没给（{hint}）"));
+        return Err(format!(
+            "没有系统侧读数 —— {what}没给，传 {hint}，或整项留在真机上跑"
+        ));
+    };
+    match std::fs::read_to_string(p) {
+        Ok(t) => {
+            evidence.push(format!("{what} {}", p.display()));
+            Ok(t)
+        }
+        Err(e) => {
+            evidence.push(read_note(what, p, &e));
+            Err(format!(
+                "{what} {} 读不到：这与「没传 {flag}」不是一件事 —— 先把路径对一遍，\
+                 再看 `isled.exe {dump} <路径>` 有没有真写出来",
+                p.display()
+            ))
+        }
+    }
+}
+
+/// 快照文件读到了、却取不出一条完整行：分清「空文件」与「半截行」，别混成「没传参数」。
+fn snapshot_line_why(what: &str, text: &str, dump: &str, evidence: &mut Vec<String>) -> String {
+    if text.is_empty() {
+        return format!("{what}是空的 —— `isled.exe {dump} <路径>` 还没往里写过，整项留在真机上跑");
+    }
+    evidence.push(format!(
+        "{what}里没有一条完整行（被别的进程写过 / 只写了一半）"
+    ));
+    format!(
+        "{what}在，但一条完整行都没有 —— 重跑 `isled.exe {dump} <路径>` 写一次，或整项留在真机上跑"
+    )
+}
+
 /// A–D ②：岛上三枚按钮按下去，播放器动没动。
 ///
 /// 这一项**不抓帧、不投消息**：两份证据都是产品自己落的盘（`ISLED_TRANSPORT_LOG` 记请求、
@@ -247,24 +295,21 @@ pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>)
 /// 两条路共用一份实现 —— 判定只写一遍，才不会出现「离线下绿、真机上红」这种两套口径。
 pub fn check_media(media_path: Option<&Path>, system_path: Option<&Path>) -> Report {
     let mut evidence = Vec::new();
-    let text = match system_path {
-        None => {
-            evidence.push(
-                "系统侧快照文件没给（`--media-system <路径>`；真机上 `isled.exe --dump-media <路径>` 写的就这一行）"
-                    .to_string(),
-            );
-            String::new()
+    let text = match snapshot_text(
+        "系统侧快照文件",
+        system_path,
+        "--media-system",
+        "--dump-media",
+        &mut evidence,
+    ) {
+        Ok(t) => t,
+        Err(why) => {
+            return Report {
+                name: "M 媒体".to_string(),
+                verdict: Verdict::unverified(why),
+                evidence,
+            };
         }
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(t) => {
-                evidence.push(format!("系统侧快照文件 {}", p.display()));
-                t
-            }
-            Err(e) => {
-                evidence.push(read_note("系统侧快照文件", p, &e));
-                String::new()
-            }
-        },
     };
     let snap = match system_media::last(&text) {
         Some(s) => {
@@ -281,15 +326,10 @@ pub fn check_media(media_path: Option<&Path>, system_path: Option<&Path>) -> Rep
             s
         }
         None => {
-            if !text.is_empty() {
-                evidence
-                    .push("快照文件里没有一条完整行（被别的进程写过 / 只写了一半）".to_string());
-            }
+            let why = snapshot_line_why("系统侧快照文件", &text, "--dump-media", &mut evidence);
             return Report {
                 name: "M 媒体".to_string(),
-                verdict: Verdict::unverified(
-                    "没有系统侧读数 —— 传 `--media-system <路径>`（真机上 `isled.exe --dump-media <路径>` 写的就这一行），或整项留在真机上跑",
-                ),
+                verdict: Verdict::unverified(why),
                 evidence,
             };
         }
@@ -356,24 +396,21 @@ pub fn check_readout(
     mem_external: Option<f64>,
 ) -> Report {
     let mut evidence = Vec::new();
-    let text = match system_path {
-        None => {
-            evidence.push(
-                "系统侧快照文件没给（`--readout-system <路径>`；真机上 `isled.exe --dump-readout <路径>` 写的就这一行）"
-                    .to_string(),
-            );
-            String::new()
+    let text = match snapshot_text(
+        "系统侧快照文件",
+        system_path,
+        "--readout-system",
+        "--dump-readout",
+        &mut evidence,
+    ) {
+        Ok(t) => t,
+        Err(why) => {
+            return Report {
+                name: "D 读数".to_string(),
+                verdict: Verdict::unverified(why),
+                evidence,
+            };
         }
-        Some(p) => match std::fs::read_to_string(p) {
-            Ok(t) => {
-                evidence.push(format!("系统侧快照文件 {}", p.display()));
-                t
-            }
-            Err(e) => {
-                evidence.push(read_note("系统侧快照文件", p, &e));
-                String::new()
-            }
-        },
     };
     let snap = match system_readout::last(&text) {
         Some(s) => {
@@ -394,15 +431,10 @@ pub fn check_readout(
             s
         }
         None => {
-            if !text.is_empty() {
-                evidence
-                    .push("快照文件里没有一条完整行（被别的进程写过 / 只写了一半）".to_string());
-            }
+            let why = snapshot_line_why("系统侧快照文件", &text, "--dump-readout", &mut evidence);
             return Report {
                 name: "D 读数".to_string(),
-                verdict: Verdict::unverified(
-                    "没有系统侧读数 —— 传 `--readout-system <路径>`（真机上 `isled.exe --dump-readout <路径>` 写的就这一行），或整项留在真机上跑",
-                ),
+                verdict: Verdict::unverified(why),
                 evidence,
             };
         }
@@ -688,6 +720,76 @@ mod tests {
             other => panic!("应当未核实：{}", detail(other)),
         };
         assert!(why.contains("读不到"), "没给也要走同一句：{why}");
+    }
+
+    /// `m` 的快照路径写错时，别说成「你没传 `--media-system`」—— 人照着再传一遍还是同一句话。
+    #[test]
+    fn 媒体快照路径写错时不说成没传参数() {
+        let dir = temp_dir("m-gone");
+        let missing = dir.join("nope.tsv");
+        let r = check_media(None, Some(&missing));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("读不到"), "{why}");
+        assert!(!why.contains("没给"), "参数已经给了，别再说没给：{why}");
+        assert!(
+            r.evidence.iter().any(|l| l.contains("不存在")),
+            "证据里要点明文件不存在：{:?}",
+            r.evidence
+        );
+    }
+
+    /// `d` 同款：① 与 ④ 是两条函数，改口径别只改一条。
+    #[test]
+    fn 读数快照路径写错时不说成没传参数() {
+        let dir = temp_dir("d-gone");
+        let missing = dir.join("nope.tsv");
+        let r = check_readout(None, Some(&missing), None);
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("读不到"), "{why}");
+        assert!(!why.contains("没给"), "参数已经给了，别再说没给：{why}");
+        assert!(why.contains("--readout-system"), "要点名是哪个开关：{why}");
+    }
+
+    /// 文件在、写的是半截行：既不是「没传参数」，也不是「从没写过」。
+    #[test]
+    fn 快照半截行不说成没传参数() {
+        let dir = temp_dir("m-half");
+        let p = dir.join("half.tsv");
+        std::fs::write(&p, "t=1\tstate=playing").expect("写半截行");
+        let r = check_media(None, Some(&p));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("一条完整行都没有"), "{why}");
+        assert!(!why.contains("没给"), "{why}");
+        assert!(
+            r.evidence.iter().any(|l| l.contains("被别的进程写过")),
+            "{:?}",
+            r.evidence
+        );
+    }
+
+    /// 空文件与半截行也分开：空文件是「还没写过」，不是「写坏了」。
+    #[test]
+    fn 快照空文件说成还没写过() {
+        let dir = temp_dir("d-empty");
+        let p = dir.join("empty.tsv");
+        std::fs::write(&p, "").expect("写空文件");
+        let r = check_readout(None, Some(&p), None);
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("是空的"), "{why}");
+        assert!(!why.contains("一条完整行都没有"), "{why}");
+        assert!(!why.contains("没给"), "{why}");
     }
 
     /// 三种读不到要分开说：不存在 / 没权限 / 别的错。措辞不考，考的是别混成一句。
