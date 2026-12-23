@@ -87,20 +87,35 @@ fn check_a(args: &Args) -> Report {
     let pids = evidence::pids_named("isled.exe");
     evidence.push(format!("isled.exe 进程：{:?}", pids));
     let mut missing = Vec::new();
+    // 枚举本身没走完的那一类：这时 `found` 是空的或半截，判「这个表面不在」就是冤枉它。
+    let mut broke: Option<(String, Verdict)> = None;
     for class in SURFACES {
-        let wins = evidence::windows_of_class(class);
-        evidence.push(format!("{class}: {} 个窗口", wins.len()));
-        if wins.is_empty() {
-            missing.push(class);
+        let scan = evidence::windows_of_class(class);
+        match judge::enum_guard(class, scan.complete, scan.found.len()) {
+            Some(v) => {
+                evidence.push(format!(
+                    "{class}: {} 个窗口（枚举没走完，这一项不作数）",
+                    scan.found.len()
+                ));
+                if broke.is_none() {
+                    broke = Some((class.to_string(), v));
+                }
+            }
+            None => {
+                evidence.push(format!("{class}: {} 个窗口", scan.found.len()));
+                if scan.found.is_empty() {
+                    missing.push(class);
+                }
+            }
         }
     }
-    let verdict = if missing.is_empty() {
-        Verdict::Pass
-    } else {
-        Verdict::Fail {
+    let verdict = match broke {
+        Some((_, v)) => v,
+        None if missing.is_empty() => Verdict::Pass,
+        None => Verdict::Fail {
             expected: format!("四表面窗口都在（{}）", SURFACES.join(" / ")),
             actual: format!("缺 {}", missing.join(" / ")),
-        }
+        },
     };
     let _ = args;
     Report {

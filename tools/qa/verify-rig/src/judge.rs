@@ -182,6 +182,21 @@ pub fn activity_verdict(changed_px: Option<u64>, max_delta: Option<u8>) -> Verdi
     }
 }
 
+/// 一次按类名的窗口枚举能不能当证据 —— 枚举没走完就 `Some(未核实)`。
+///
+/// `EnumWindows` 返回 0 只有一种可能：枚举本身失败（回调一进一返都是 1，调用方从不主动喊停）。
+/// 这时拿到的窗口列表是空或半截，而 `check_a` 的判据把「空」直接读成「这个表面不在」，
+/// 于是「桌面/会话正在拆，没枚举成」被报成「产品少了一个窗口」。这条闸把两件事分开：
+/// 枚举失败不下「缺哪个」的结论，先让人把会话状态对一遍。
+pub fn enum_guard(what: &str, complete: bool, found: usize) -> Option<Verdict> {
+    if complete {
+        return None;
+    }
+    Some(Verdict::unverified(format!(
+        "枚举 {what} 时 `EnumWindows` 返回 0：枚举本身没走完，已收到 {found} 个 —— 这不等于「这个表面不在」，先把会话 / 桌面状态对一遍"
+    )))
+}
+
 /// 两帧能不能比 —— **四种情形分开说**，返回 `Some(未核实)` 就是不能比。
 ///
 /// 原来两种情况共用一句「抓帧失败或两帧尺寸不一致」（[`activity_verdict`] 的兜底）：一次没
@@ -1533,5 +1548,44 @@ mod tests {
     #[test]
     fn 两帧同尺寸就放行去比() {
         assert!(pair_guard(Some((2524, 54)), Some((2524, 54)), (1, 1)).is_none());
+    }
+
+    #[test]
+    fn 枚举走完且没找到就交给缺哪个去说() {
+        // `complete == true` 时这一关必须放行，否则「四表面真不在」永远判不出来。
+        assert!(enum_guard("IsleDeskDockSurface", true, 0).is_none());
+        assert!(enum_guard("IsleDeskDockSurface", true, 2).is_none());
+    }
+
+    #[test]
+    fn 枚举没走完不说成表面不在() {
+        let v = enum_guard("IsleDeskDockSurface", false, 0).expect("枚举失败要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("EnumWindows"), "{why}");
+                assert!(why.contains("IsleDeskDockSurface"), "{why}");
+                assert!(!why.contains("缺 "), "不许说成缺哪个：{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 枚举没走完时报出已收到几个() {
+        let v = enum_guard("IsleDeskBarSurface", false, 3).expect("枚举失败要拦");
+        match v {
+            Verdict::Unverified { why } => assert!(why.contains("已收到 3 个"), "{why}"),
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 枚举失败不许判死() {
+        // 这一条钉的是口径：枚举失败只能是未核实，绝不落 Fail —— 我们没测到，不是东西坏了。
+        for (complete, found) in [(false, 0usize), (false, 1), (false, 4)] {
+            let v = enum_guard("IsleDeskStageSurface", complete, found).expect("枚举失败要拦");
+            assert!(!matches!(v, Verdict::Fail { .. }), "落成 Fail 了：{v:?}");
+            assert_eq!(v.label(), "UNVERIFIED");
+        }
     }
 }

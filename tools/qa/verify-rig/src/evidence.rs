@@ -103,17 +103,28 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
     1
 }
 
+/// 一次按类名扫描的结果：找到哪些窗口，以及**枚举本身有没有走完**。
+///
+/// `complete == false` 时 `found` 不完整：`EnumWindows` 返回 0。回调一进一返都是 1，
+/// 我们从不主动喊停，所以返回 0 只可能是枚举自己失败（会话切换 / 桌面正在拆）。
+/// 这种时候空 `found` 与「一个窗口都没有」同形，必须靠这个位分开。
+pub struct ClassScan {
+    pub found: Vec<HWND>,
+    pub complete: bool,
+}
+
 /// 按窗口类名找窗口（`IsleDeskBarSurface` 之类）。走 `EnumWindows`，理由见模块文档第 1 条。
-pub fn windows_of_class(class: &str) -> Vec<HWND> {
+pub fn windows_of_class(class: &str) -> ClassScan {
     let mut ctx = EnumCtx {
         class: class.to_string(),
         only_visible: true,
         out: Vec::new(),
     };
-    unsafe {
-        EnumWindows(Some(enum_cb), &mut ctx as *mut EnumCtx as LPARAM);
+    let ok = unsafe { EnumWindows(Some(enum_cb), &mut ctx as *mut EnumCtx as LPARAM) };
+    ClassScan {
+        found: ctx.out,
+        complete: ok != 0,
     }
-    ctx.out
 }
 
 /// 窗口所属进程 PID。
@@ -269,7 +280,7 @@ pub unsafe fn sample_widths(hwnd: HWND, samples: u32, interval_ms: u64) -> Width
 pub fn wait_for_window(class: &str, timeout_ms: u64) -> Option<HWND> {
     let start = std::time::Instant::now();
     while start.elapsed().as_millis() < timeout_ms as u128 {
-        if let Some(hwnd) = windows_of_class(class).into_iter().next() {
+        if let Some(hwnd) = windows_of_class(class).found.into_iter().next() {
             return Some(hwnd);
         }
         std::thread::sleep(std::time::Duration::from_millis(80));
