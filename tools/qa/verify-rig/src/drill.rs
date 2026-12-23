@@ -214,6 +214,43 @@ impl Drill {
     }
 }
 
+/// 报表里那句「坐标框架」怎么写 —— 这一趟的坐标校验到了哪一步。
+///
+/// 四种情况必须分得开，因为「这条结论是在什么前提下得出的」只由这一行交代：人手写的坐标没人
+/// 校验过；显式给了屏的是人自己担的责任；自动取到屏的是「缺省也校验了」，但得说清按哪个矩形；
+/// 自动也取不到的，就是**没有**这道校验 —— 不能与「校验过且通过」共用一个说法。
+pub enum FrameSrc<'a> {
+    /// 人手写的脚本（`--script`）：坐标是人给的，不校验。
+    Handwritten,
+    /// 现场生成，命令行显式给了 `--screen`。
+    Given { screen: Rect },
+    /// 现场生成，没给 `--screen`，自动取到了屏；`source` 写清按哪个矩形。
+    Auto { screen: Rect, source: &'a str },
+    /// 现场生成，没给 `--screen`，自动也取不到；`why` 写清为什么。
+    Missing { why: &'a str },
+}
+
+/// 把 [`FrameSrc`] 写成报表里那一行（不含「坐标框架：」前缀）。
+pub fn frame_line(src: FrameSrc<'_>) -> String {
+    match src {
+        FrameSrc::Handwritten => "人手写脚本：视作自带坐标，未做屏内校验".to_string(),
+        FrameSrc::Given { screen } => format!(
+            "现场生成，已给屏幕 {},{},{},{}：停车点按屏校验过（在屏外就报错，不夹取坐标）",
+            screen.x, screen.y, screen.w, screen.h
+        ),
+        FrameSrc::Auto { screen, source } => format!(
+            "现场生成，没给 `--screen`，自动取屏 {},{},{},{}（{}）：停车点按屏校验过\
+             （在屏外就报错，不夹取坐标）",
+            screen.x, screen.y, screen.w, screen.h, source
+        ),
+        FrameSrc::Missing { why } => format!(
+            "现场生成，没给 `--screen`，自动取屏也取不到（{why}）：停车点只按非负校验\
+             （贴屏右缘的岛，右停车点可能整块出屏，那时「划出去」在真机上不会发生；\
+             给 `--screen` 才能拦住）"
+        ),
+    }
+}
+
 /// 演练要的脚本从哪来。
 ///
 /// 两条路只许走一条：要么给一份人手写的脚本，要么给岛矩形与段名现场生成。都给了就说不清
@@ -1747,5 +1784,56 @@ mod tests {
         assert!(err.starts_with("证据目录写不了："), "{err}");
         assert!(err.contains("evidence"), "{err}");
         let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[test]
+    fn 坐标框架四种来源各写各的() {
+        let s = Rect::new(0, 0, 2_560, 1_440).expect("屏");
+        let hand = frame_line(FrameSrc::Handwritten);
+        assert!(hand.contains("视作自带坐标"), "{hand}");
+        assert!(!hand.contains("校验过"), "人手写的坐标没校验过：{hand}");
+
+        let given = frame_line(FrameSrc::Given { screen: s });
+        assert!(given.contains("已给屏幕 0,0,2560,1440"), "{given}");
+        assert!(given.contains("按屏校验过"), "{given}");
+        assert!(given.contains("不夹取坐标"), "{given}");
+
+        let auto = frame_line(FrameSrc::Auto {
+            screen: s,
+            source: "虚拟桌面外接矩形（GetSystemMetrics）",
+        });
+        assert!(auto.contains("自动取屏 0,0,2560,1440"), "{auto}");
+        assert!(
+            auto.contains("虚拟桌面外接矩形"),
+            "自动的得说清按哪个矩形：{auto}"
+        );
+        assert!(auto.contains("按屏校验过"), "{auto}");
+
+        let missing = frame_line(FrameSrc::Missing {
+            why: "非 Windows 目标：取不到屏矩形",
+        });
+        assert!(missing.contains("只按非负校验"), "{missing}");
+        assert!(
+            missing.contains("非 Windows 目标"),
+            "取不到要带原因：{missing}"
+        );
+        assert!(missing.contains("给 `--screen` 才能拦住"), "{missing}");
+        assert!(
+            !missing.contains("按屏校验过"),
+            "取不到屏不许写成校验过：{missing}"
+        );
+    }
+
+    #[test]
+    fn 自动取到的屏进报表时与显式给的读得出区别() {
+        // 同一块屏：显式给的与自动取到的必须不是同一句话，否则出事时追不到「这道校验哪来的」。
+        let s = Rect::new(0, 0, 1_920, 1_080).expect("屏");
+        let given = frame_line(FrameSrc::Given { screen: s });
+        let auto = frame_line(FrameSrc::Auto {
+            screen: s,
+            source: "测试来源",
+        });
+        assert_ne!(given, auto);
+        assert!(auto.contains("测试来源"));
     }
 }

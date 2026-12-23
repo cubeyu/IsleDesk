@@ -597,9 +597,12 @@ fn drill_cli(args: &[String]) -> i32 {
              --base      现场生成的名义起点（默认 1000），演练会把整条时间线重定到「现在 + lead」\n\
              --park      现场生成的停车侧；不给就取左边，左边出屏才换右边。明确要 left 而左边出屏\n\
                          直接报错，不悄悄改边\n\
-             --screen    屏幕矩形（物理像素，右开下开）。给了才校验停车点落在屏内：贴屏右缘的岛\n\
+             --screen    屏幕矩形（物理像素，右开下开）。给了就校验停车点落在屏内：贴屏右缘的岛\n\
                          右停车点会整块出屏，Windows 把光标夹回最后一列、那一列还压在岛上，\n\
-                         「划出去」在真机上根本没发生。不给就只按非负校验，报表里会写明这一点\n\
+                         「划出去」在真机上根本没发生。不给就自己问系统（Windows 取虚拟桌面外接\n\
+                         矩形）；取不到时只按非负校验 —— 报表的「坐标框架」行会写明是哪一种\n\
+                         （外接矩形不等于光标能到的每个点：显示器排列有空洞时落在空洞里的停车点\n\
+                         会被夹到最近的屏上，这一层本工具分不出来）\n\
              --script-out 把现场生成的那份正文写下来：真机出了问题得能拿回当初跑的脚本\n\
              --lead      重定基线留的提前量，默认 1500 ms\n\
              --tol       分段对账的容差（毫秒，1…1000，默认 50）：只影响几何与见证能不能配成一对，\n\
@@ -702,16 +705,19 @@ fn drill_cli(args: &[String]) -> i32 {
         },
     };
     // 屏幕矩形只影响现场生成那一路的停车点校验；人手写脚本自带坐标，给了也管不着它。
-    let screen = match screen_arg.as_deref() {
-        None => None,
+    // 没给就问系统：忘了写 `--screen` 就退回「只按非负校验」，贴右缘的假进出会悄悄回来，
+    // 而报表上看不出少了一道校验。取不到时把原因带进「坐标框架」行，不假装校验过。
+    let pick = match screen_arg.as_deref() {
         Some(v) => match verify_rig::cursor::Rect::parse(v) {
-            Ok(r) => Some(r),
+            Ok(r) => verify_rig::screen::Pick::Given(r),
             Err(e) => {
                 eprintln!("--screen `{v}` 解不开：{e}");
                 return 2;
             }
         },
+        None => verify_rig::screen::Pick::Auto(verify_rig::screen::probe()),
     };
+    let screen = pick.rect();
     // 两种来源不许混：同时给时无法判断「真跑的那份」是哪个，静默挑一个就是把证据挂错脚本。
     if script_path.is_some() {
         for (name, hit) in [
@@ -751,6 +757,16 @@ fn drill_cli(args: &[String]) -> i32 {
                 );
                 return 9;
             };
+            if matches!(&pick, verify_rig::screen::Pick::Auto(_)) {
+                match pick.rect() {
+                    // 取到了：告诉人这是自动来的，不想用它校验就给一个显式的。
+                    Some(_) => {
+                        println!("自动取屏：{}；不想用它校验就显式给 `--screen`", pick.note())
+                    }
+                    // 取不到：note 里已经写了「要校验就手给 `--screen`」，别再说第二遍。
+                    None => println!("自动取屏：{}", pick.note()),
+                }
+            }
             let segs = match segs_arg {
                 None => verify_rig::script::segments().to_vec(),
                 Some(v) => match verify_rig::script::parse_segs(&v) {
@@ -828,17 +844,24 @@ fn drill_cli(args: &[String]) -> i32 {
         }
     };
     // 坐标框架这一句进报表：报表因此永远能回答「这套坐标校验到什么程度」，不必回头翻命令行。
-    let frame = match (&resolved.generated, screen) {
-        (Some(_), Some(s)) => format!(
-            "现场生成，已给屏幕 {},{},{},{}：停车点按屏校验过（在屏外就报错，不夹取坐标）",
-            s.x, s.y, s.w, s.h
-        ),
-        (Some(_), None) => {
-            "现场生成，未给屏幕：停车点只按非负校验（贴屏右缘的岛，右停车点可能整块出屏，\
-                            那时「划出去」在真机上不会发生；给 `--screen` 才能拦住）"
-                .to_string()
+    // 三种来源（显式给 / 自动取到 / 自动也取不到）各是一句话，见 `drill::frame_line`。
+    let frame = if resolved.generated.is_none() {
+        verify_rig::drill::frame_line(verify_rig::drill::FrameSrc::Handwritten)
+    } else {
+        match &pick {
+            verify_rig::screen::Pick::Given(r) => {
+                verify_rig::drill::frame_line(verify_rig::drill::FrameSrc::Given { screen: *r })
+            }
+            verify_rig::screen::Pick::Auto(p) => match p.rect {
+                Some(r) => verify_rig::drill::frame_line(verify_rig::drill::FrameSrc::Auto {
+                    screen: r,
+                    source: p.why,
+                }),
+                None => verify_rig::drill::frame_line(verify_rig::drill::FrameSrc::Missing {
+                    why: p.why,
+                }),
+            },
         }
-        (None, _) => "人手写脚本：视作自带坐标，未做屏内校验".to_string(),
     };
     let inputs = verify_rig::drill::Inputs {
         paths: &resolved.paths,
@@ -872,7 +895,8 @@ fn script_cli(args: &[String]) -> i32 {
                       直接跑 `collect` 才要自己填成当前 GetTickCount64 的未来值\n\
              --park   停车侧；不给就取左边，左边出屏才换右边。明确要 left 而左边出屏直接报错，不悄悄改边\n\
              --screen 屏幕矩形（物理像素，右开下开）。给了就校验停车点落在屏内：贴右缘的岛右停车点会\n\
-                      整块落到屏外、真光标被夹回屏内最后一列而「划出去」根本没发生。不给只按非负校验\n\
+                      整块落到屏外、真光标被夹回屏内最后一列而「划出去」根本没发生。不给就问系统\n\
+                      （Windows 取虚拟桌面外接矩形），取不到才只按非负校验；屏从哪来打在摘要前一行\n\
              --out    写到文件；不给就打到 stdout（人看的账走 stderr，不污染管道）\n\
              \n\
              坐标与段内相对毫秒都由矩形与段长算，不用手写绝对毫秒。生成即自检：正文解不回原段数、\n\
@@ -918,16 +942,19 @@ fn script_cli(args: &[String]) -> i32 {
             }
         },
     };
-    let screen = match arg_value(args, "--screen") {
-        None => None,
+    // 没给就问系统（与 `drill` 共用同一份探测）：忘了写就会退回只按非负校验，摘要里只留
+    // 「未给屏幕」四个字，看不出少了一道校验。屏从哪来单独打一行，取不到也打一行。
+    let pick = match arg_value(args, "--screen") {
         Some(v) => match verify_rig::cursor::Rect::parse(&v) {
-            Ok(r) => Some(r),
+            Ok(r) => verify_rig::screen::Pick::Given(r),
             Err(e) => {
                 eprintln!("--screen `{v}` 解不开：{e}");
                 return 2;
             }
         },
+        None => verify_rig::screen::Pick::Auto(verify_rig::screen::probe()),
     };
+    let screen = pick.rect();
     let script = match verify_rig::script::generate_within(rect, base, &segs, park, screen) {
         Ok(s) => s,
         Err(e) => {
@@ -935,7 +962,11 @@ fn script_cli(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let mut notes = vec![script.summary()];
+    let mut notes = Vec::new();
+    if matches!(&pick, verify_rig::screen::Pick::Auto(_)) {
+        notes.push(format!("屏从哪来：{}", pick.note()));
+    }
+    notes.push(script.summary());
     match verify_rig::collect::plan(&script.paths, verify_rig::collect::DEFAULT_PERIOD_MS) {
         Ok(p) => notes.push(p.summary()),
         Err(e) => notes.push(format!("时间表编不出来（{e}）")),

@@ -39,6 +39,7 @@ pub mod drill;
 pub mod judge;
 pub mod media;
 pub mod report;
+pub mod screen;
 pub mod script;
 pub mod timing;
 pub mod transport;
