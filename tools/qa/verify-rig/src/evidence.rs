@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::judge::{self, SystemBattery, WifiLink};
+use crate::timing::{Stop, WidthRun};
 
 // windows-sys 0.101 把 PrintWindow 放在 Storage::Xps 下，这里自己声明（见模块文档第 4 条）。
 // 返回值是 BOOL：非 0 表示这一次抓帧被目标窗口接受了（不代表帧内容非空）。
@@ -234,20 +235,32 @@ pub unsafe fn capture_stable(hwnd: HWND, tries: u32) -> (Option<Frame>, u32) {
 
 /// 按 `interval_ms` 一拍采窗口宽，采 `samples` 次（给时序判定用）。
 ///
+/// 交的是 [`WidthRun`]：**采到几拍、为什么停**都带回去，判定那一步（`timing::run_guard`）
+/// 才分得清「岛没展开」和「窗口在采样中途没了」。原来这里直接 `break` 掉、只交 `Vec`，
+/// 断流的短序列看起来跟「岛一直没动」一模一样。
+///
 /// # Safety
-/// 同 [`window_pid`]。采集中窗口被销毁时 `GetWindowRect` 会失败，这里直接断流返回已采到的部分。
-pub unsafe fn sample_widths(hwnd: HWND, samples: u32, interval_ms: u64) -> Vec<(u32, u32)> {
+/// 同 [`window_pid`]。采集中窗口被销毁时 `GetWindowRect` 会失败，这里记 `Stop::WindowGone` 收手。
+pub unsafe fn sample_widths(hwnd: HWND, samples: u32, interval_ms: u64) -> WidthRun {
     let mut out = Vec::with_capacity(samples as usize);
+    let mut stop = None;
     let start = std::time::Instant::now();
     for _ in 0..samples {
         let ms = start.elapsed().as_millis() as u32;
         match unsafe { window_width(hwnd) } {
             Some(w) if w > 0 => out.push((ms, w as u32)),
-            _ => break,
+            Some(_) => {
+                stop = Some(Stop::NotSized);
+                break;
+            }
+            None => {
+                stop = Some(Stop::WindowGone);
+                break;
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(interval_ms));
     }
-    out
+    WidthRun::new(out, samples, stop)
 }
 
 /// 等某个窗口类出现，最多 `timeout_ms` 毫秒。

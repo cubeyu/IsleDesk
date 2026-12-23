@@ -182,6 +182,36 @@ pub fn activity_verdict(changed_px: Option<u64>, max_delta: Option<u8>) -> Verdi
     }
 }
 
+/// 两帧能不能比 —— **四种情形分开说**，返回 `Some(未核实)` 就是不能比。
+///
+/// 原来两种情况共用一句「抓帧失败或两帧尺寸不一致」（[`activity_verdict`] 的兜底）：一次没
+/// 抓到、只抓到一帧、两帧尺寸不同，报出来长得一样，人分不清是补抓帧还是去看窗口。
+/// `tries` 是两次 `capture_stable` 各自的尝试次数，直接写进证据。
+pub fn pair_guard(
+    first: Option<(u32, u32)>,
+    second: Option<(u32, u32)>,
+    tries: (u32, u32),
+) -> Option<Verdict> {
+    let (t1, t2) = tries;
+    match (first, second) {
+        (None, None) => Some(Verdict::unverified(format!(
+            "两次各试了 {t1} / {t2} 次都没抓到帧（`PrintWindow` 或 `GetDIBits` 返回 0）—— 这与「画面上没活性」不是一件事"
+        ))),
+        (Some((w, h)), None) => Some(Verdict::unverified(format!(
+            "只抓到一帧（第一次 {t1} 次拿到 {w}×{h}；第二次试了 {t2} 次没拿到）—— 一帧比不出差"
+        ))),
+        (None, Some((w, h))) => Some(Verdict::unverified(format!(
+            "只抓到一帧（第一次试了 {t1} 次没拿到；第二次 {t2} 次拿到 {w}×{h}）—— 一帧比不出差"
+        ))),
+        (Some((w1, h1)), Some((w2, h2))) if (w1, h1) != (w2, h2) => {
+            Some(Verdict::unverified(format!(
+                "两帧尺寸不同（{w1}×{h1} 对 {w2}×{h2}），窗口在两次抓帧之间改过大小 —— 逐字节比不了，这不是「画面上没活性」"
+            )))
+        }
+        (Some(_), Some(_)) => None,
+    }
+}
+
 /// 顶栏内存读数对账。两侧任何一侧缺失都是 `Unverified`。
 pub fn mem_verdict(ours: Option<f64>, manager: Option<f64>) -> Verdict {
     match (ours, manager) {
@@ -1457,5 +1487,51 @@ mod tests {
             wifi_verdict(None, wifi_link_of(Wifi::Unknown)),
             Verdict::Unverified { .. }
         ));
+    }
+
+    #[test]
+    fn 两帧尺寸不同不叫抓帧失败() {
+        // 窗口在两次抓帧之间改过大小：这是「没法逐字节比」，不是「一次都没抓到」。
+        let v = pair_guard(Some((2524, 54)), Some((2560, 54)), (1, 1)).expect("尺寸不同要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("尺寸不同"), "{why}");
+                assert!(why.contains("2524×54"), "{why}");
+                assert!(!why.contains("抓帧失败"), "{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 两次都没抓到才说没抓到() {
+        let v = pair_guard(None, None, (5, 5)).expect("没帧要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("都没抓到帧"), "{why}");
+                assert!(why.contains("5 / 5"), "{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 只抓到一帧分左右说() {
+        let a = pair_guard(Some((1020, 136)), None, (1, 5)).expect("一帧要拦");
+        let b = pair_guard(None, Some((1020, 136)), (5, 1)).expect("一帧要拦");
+        for (v, want) in [(a, "第一次 1 次拿到"), (b, "第二次 1 次拿到")] {
+            match v {
+                Verdict::Unverified { why } => {
+                    assert!(why.contains("只抓到一帧"), "{why}");
+                    assert!(why.contains(want), "{why}");
+                }
+                other => panic!("不该判 {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn 两帧同尺寸就放行去比() {
+        assert!(pair_guard(Some((2524, 54)), Some((2524, 54)), (1, 1)).is_none());
     }
 }

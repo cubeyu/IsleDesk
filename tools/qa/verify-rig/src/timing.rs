@@ -205,6 +205,90 @@ pub fn tracks(text: &str) -> Result<Vec<Track>, String> {
     Ok(out)
 }
 
+/// 现场采宽为什么收手。
+///
+/// 「采不到宽」有三种原因，产品侧只有一种是真结论（岛没展开/没收）：另两种是**采集这一侧**
+/// 断了 —— 窗口中途没了、窗口被最小化到宽高非正。三种分开说，别让断流冒充结论。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// `GetWindowRect` 失败：句柄失效、窗口已销毁。
+    WindowGone,
+    /// 矩形取到了，但宽或高非正（最小化、还没布局）。
+    NotSized,
+}
+
+impl Stop {
+    /// 证据行用的说法。
+    pub fn note(&self) -> &'static str {
+        match self {
+            Self::WindowGone => "窗口没了（`GetWindowRect` 失败：句柄失效或窗口已销毁）",
+            Self::NotSized => "窗口矩形宽或高非正（最小化了，或还没布局）",
+        }
+    }
+}
+
+/// 一次现场采宽的完整交代：要几拍、采到几拍、为什么停。
+///
+/// 采集器（`evidence::sample_widths`）只能交事实；**能不能下结论由 [`run_guard`] 判**，
+/// 这样「断流」与「产品没动」在 Linux 上就能单测分开。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WidthRun {
+    /// 采到的每拍 `(段内毫秒, 窗口宽 px)`。
+    pub samples: Vec<(u32, u32)>,
+    /// 本来要采几拍。
+    pub asked: u32,
+    /// 中途收手的原因；`None` = 采满 `asked` 拍。
+    pub stop: Option<Stop>,
+}
+
+impl WidthRun {
+    pub fn new(samples: Vec<(u32, u32)>, asked: u32, stop: Option<Stop>) -> Self {
+        Self {
+            samples,
+            asked,
+            stop,
+        }
+    }
+
+    /// 采满了、且不是断流收手。
+    pub fn complete(&self) -> bool {
+        self.stop.is_none() && self.samples.len() as u32 >= self.asked
+    }
+
+    /// 断在第几拍（1 起算）= 已经采到几拍 + 1。
+    pub fn stopped_at(&self) -> u32 {
+        self.samples.len() as u32 + 1
+    }
+}
+
+/// 采不满时的闸：返回 `Some(未核实)` = **这条不能下结论**；`None` = 采满了，交给判定。
+///
+/// 为什么单列一层：`check c` 原来把断流的短序列直接喂 `expand_track_verdict`，于是「窗口在
+/// 采样中途没了」会被判成「展开超预算」—— 缺数被说成产品没做到，是 133 / 134 同一族。
+pub fn run_guard(run: &WidthRun) -> Option<Verdict> {
+    if let Some(stop) = run.stop {
+        let left = run.asked.saturating_sub(run.samples.len() as u32);
+        return Some(Verdict::unverified(format!(
+            "采集在第 {} 拍断流：{}；后面 {left} 拍没有数 —— 这不是「岛没展开」",
+            run.stopped_at(),
+            stop.note()
+        )));
+    }
+    if run.samples.is_empty() {
+        return Some(Verdict::unverified(
+            "一拍都没采到（要采 0 拍，或采集器没启动）—— 没有序列可判",
+        ));
+    }
+    if (run.samples.len() as u32) < run.asked {
+        return Some(Verdict::unverified(format!(
+            "只采到 {} / {} 拍，没采满就收手了 —— 序列不完整，不能当展开时序",
+            run.samples.len(),
+            run.asked
+        )));
+    }
+    None
+}
+
 /// ③-1 展开：预算内到满宽。
 pub fn expand_track_verdict(track: &Track) -> Verdict {
     judge::expand_verdict(
@@ -732,5 +816,100 @@ mod tests {
         assert_eq!(drift_px(192, 480), 14);
         assert_eq!(drift_px(480, 480), 0);
         assert_eq!(drift_px(480, 192), 0);
+    }
+
+    #[test]
+    fn 采样断流不说成岛没展开() {
+        // 窗口在采样中途没了：3 拍之后收手。已采的 3 拍宽度都还是静息宽，
+        // 若直接喂 expand_track_verdict 会被判「没到 480」—— 缺数被说成产品没做到。
+        let run = WidthRun::new(
+            vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W), (50, ISLAND_REST_W)],
+            24,
+            Some(Stop::WindowGone),
+        );
+        match run_guard(&run).expect("断流必须拦下") {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("断流"), "{why}");
+                assert!(why.contains("第 4 拍"), "{why}");
+                assert!(why.contains("这不是「岛没展开」"), "{why}");
+                assert!(!why.contains("超预算"), "{why}");
+            }
+            other => panic!("断流不该判 {other:?}"),
+        }
+        assert_eq!(run.stopped_at(), 4);
+        assert!(!run.complete());
+    }
+
+    #[test]
+    fn 矩形非正与窗口没了分开说() {
+        let run = WidthRun::new(vec![(0, 480)], 24, Some(Stop::NotSized));
+        match run_guard(&run).expect("非正也要拦") {
+            Verdict::Unverified { why } => assert!(why.contains("宽或高非正"), "{why}"),
+            other => panic!("不该判 {other:?}"),
+        }
+        let gone = WidthRun::new(vec![(0, 480)], 24, Some(Stop::WindowGone));
+        match run_guard(&gone).expect("窗口没了也要拦") {
+            Verdict::Unverified { why } => assert!(why.contains("窗口没了"), "{why}"),
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 一拍没采到单说() {
+        let run = WidthRun::new(Vec::new(), 24, None);
+        match run_guard(&run).expect("空序列要拦") {
+            Verdict::Unverified { why } => assert!(why.contains("一拍都没采到"), "{why}"),
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 采满才交给展开判定() {
+        // 采满 24 拍、全程停在静息宽：这才是产品侧的结论，交给 expand_verdict。
+        // 它那一句是「X 次采样里没有一次到宽 480（窗口没展开 / 采样停了）」—— 两种可能并列，
+        // 所以断流这一侧必须先由 run_guard 认掉，别让这句话替采集器兜着。
+        let samples: Vec<(u32, u32)> = (0..24).map(|i| (i * 25, ISLAND_REST_W)).collect();
+        let run = WidthRun::new(samples, 24, None);
+        assert!(run.complete());
+        assert!(run_guard(&run).is_none(), "采满了就不该拦");
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples: run.samples.clone(),
+            seen: Vec::new(),
+        });
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("没有一次到宽 480"), "{why}");
+                assert!(why.contains("24 次采样"), "{why}");
+            }
+            other => panic!("采满但没动不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 采满且按时到位判过() {
+        // 采满、500 ms 内到 480：断流闸不拦，判定该过。
+        let mut samples: Vec<(u32, u32)> = (0..12).map(|i| (i * 25, ISLAND_REST_W)).collect();
+        samples.push((325, ISLAND_EXPAND_W));
+        samples.extend((13..24).map(|i| (i * 25, ISLAND_EXPAND_W)));
+        let run = WidthRun::new(samples, 24, None);
+        assert!(run_guard(&run).is_none());
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples: run.samples.clone(),
+            seen: Vec::new(),
+        });
+        assert!(matches!(v, Verdict::Pass), "{v:?}");
+    }
+
+    #[test]
+    fn 没采满也不许下结论() {
+        let run = WidthRun::new(vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W)], 24, None);
+        match run_guard(&run).expect("没采满要拦") {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("只采到 2 / 24 拍"), "{why}")
+            }
+            other => panic!("不该判 {other:?}"),
+        }
     }
 }

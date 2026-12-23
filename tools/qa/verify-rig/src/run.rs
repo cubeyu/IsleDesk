@@ -127,23 +127,27 @@ fn check_b(args: &Args) -> Report {
     std::thread::sleep(std::time::Duration::from_millis(400));
     let (second, tries2) = unsafe { evidence::capture_stable(hwnd, 5) };
     evidence.push(format!("第二次抓帧：用了 {tries2} 次尝试"));
-    let verdict = match (first, second) {
-        (Some(a), Some(b)) => {
-            let (w, h) = (a.width, a.height);
-            let delta = judge::frame_delta(&a.bgra, &b.bgra);
-            match delta {
-                Some((changed, max)) => {
-                    evidence.push(format!(
-                        "两帧 {w}×{h}，changed_px = {changed}、max_delta = {max}"
-                    ));
-                    dump(dir_of(args), "bar-frame-a.bgra", &a.bgra);
-                    dump(dir_of(args), "bar-frame-b.bgra", &b.bgra);
-                    judge::activity_verdict(Some(changed), Some(max))
+    // 「一次没抓到 / 只抓到一帧 / 两帧尺寸不同」三件事分开说，别都落进「抓帧失败」一句。
+    let size = |f: &Option<evidence::Frame>| f.as_ref().map(|f| (f.width as u32, f.height as u32));
+    let verdict = match judge::pair_guard(size(&first), size(&second), (tries1, tries2)) {
+        Some(v) => v,
+        None => match (&first, &second) {
+            (Some(a), Some(b)) => {
+                let (w, h) = (a.width, a.height);
+                match judge::frame_delta(&a.bgra, &b.bgra) {
+                    Some((changed, max)) => {
+                        evidence.push(format!(
+                            "两帧 {w}×{h}，changed_px = {changed}、max_delta = {max}"
+                        ));
+                        dump(dir_of(args), "bar-frame-a.bgra", &a.bgra);
+                        dump(dir_of(args), "bar-frame-b.bgra", &b.bgra);
+                        judge::activity_verdict(Some(changed), Some(max))
+                    }
+                    None => judge::activity_verdict(None, None),
                 }
-                None => judge::activity_verdict(None, None),
             }
-        }
-        _ => judge::activity_verdict(None, None),
+            _ => judge::activity_verdict(None, None),
+        },
     };
     Report {
         name: "B 活性".to_string(),
@@ -165,18 +169,51 @@ fn check_c(_args: &Args) -> Report {
         }
     };
     // 岛的命中区在中心：坐标要打进 72 px 高的窗口内部，别贴边。
+    //
+    // 投之前先确认窗口还在：`SendMessageW` 对已销毁的句柄直接返回 0，与正常投递分不开，
+    // 所以「注入有没有落到窗口上」只能靠这一眼。注入没落上，后面的宽度序列是静息值，
+    // 会被判成「岛没展开」—— 缺数被说成产品没做到。
+    if unsafe { evidence::window_width(hwnd) }.is_none() {
+        return Report {
+            name: "C 时序".to_string(),
+            verdict: Verdict::unverified(
+                "注入前窗口就没了（`GetWindowRect` 失败）：`WM_MOUSEMOVE` 一个都没送到 —— 这不是「岛没展开」",
+            ),
+            evidence,
+        };
+    }
     unsafe { evidence::mouse_move(hwnd, 96, 36) };
-    let series = unsafe { evidence::sample_widths(hwnd, 24, 25) };
+    let run = unsafe { evidence::sample_widths(hwnd, 24, 25) };
     evidence.push(format!(
-        "展开采样（25 ms × {} 拍）：{:?}",
-        series.len(),
-        series
+        "展开采样（要 {} 拍，采到 {} 拍）：{:?}",
+        run.asked,
+        run.samples.len(),
+        run.samples
     ));
+    if let Some(stop) = run.stop {
+        evidence.push(format!(
+            "采样在第 {} 拍收手：{}",
+            run.stopped_at(),
+            stop.note()
+        ));
+    }
+    // 采不满就是采集这一侧断了：已采的几拍只作证据，不当结论。
+    if let Some(v) = verify_rig::timing::run_guard(&run) {
+        evidence.push(
+            "判定：采集不完整，本条记未核实（已采部分只作证据，不当「岛没展开」）".to_string(),
+        );
+        return Report {
+            name: "C 时序".to_string(),
+            verdict: v,
+            evidence,
+        };
+    }
+    let series = run.samples.clone();
     // 预算取判定侧那份（悬停门槛 + 展开时长 + 余量）：这里原来自带 500 ms，漏了悬停门槛，
     // 健康产品从「指针进入」起算要 540 ms 才到满宽，永远判不过 —— 见 §3 第七十批。
     let expand = verify_rig::timing::expand_track_verdict(&verify_rig::timing::Track {
         kind: Some(verify_rig::timing::Seg::Expand),
-        samples: series.clone(),
+        samples: series,
         seen: Vec::new(),
     });
     // 收回这一段产不出证据：`WM_MOUSELEAVE` 由系统按真实光标位置合成，`SendMessageW` 造不出来。
