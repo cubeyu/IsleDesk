@@ -302,6 +302,43 @@ Run @('check', 'q') | Out-Null
 RcIs 9 'Z5 check 的项名照旧走自己那道'
 HasntErr '不吃位置参数' 'Z5 位置闸不替 check 背锅'
 
+# ---- AA：值的位置上站着另一个开关，先把错的说清 ----
+# `arg_value` 只认位置、不问下一个词是什么：`--rect --segs expand` 里 `--segs` 成了 `--rect`
+# 的值，`--segs` 等于没给，而真正的裸词 `expand` 反倒成了被点名的那个。
+Run @('script', '--rect', '--segs', 'expand') | Out-Null
+RcIs 9 'AA1 值的位置上站着开关退 9'
+HasErr '`--rect`（第 2 个参数）在等一个值' 'AA1 点名是哪个开关、第几个参数'
+HasErr '`--segs`（第 3 个参数）' 'AA1 点名站错位置的那个开关'
+HasErr '`--segs` 这一趟等于没给' 'AA1 说清它这趟等于没给'
+HasErr '`--rect=<值>` 这种带等号的形式' 'AA1 给等号退路'
+HasntErr '不吃位置参数' 'AA1 不许再拿裸词顶罪'
+OutEmpty 'AA1 不许往管道里吐正文'
+
+Run (@('script') + $rect + @('--out', '--park', 'left')) | Out-Null
+RcIs 9 'AA2 路径位被开关占了也拦'
+HasErr '`--out`（第 4 个参数）' 'AA2 点名 --out'
+HasErr '`--park` 被当成了 `--out` 的值' 'AA2 说清谁被当成了谁的值'
+
+Run (@('script') + $rect + @('--base', '--park', 'left')) | Out-Null
+RcIs 9 'AA3 数值位被开关占了也拦'
+HasErr '`--base`（第 4 个参数）' 'AA3 点名 --base'
+
+Run @('script', '--rect=--segs', '--out', (Join-Path $tmp 'aa4.txt')) | Out-Null
+RcIs 2 'AA4 等号写法过这道闸，交给值解析退 2'
+HasErr '矩形要四个数' 'AA4 骂的是值本身解不开'
+HasntErr '开关不能当值' 'AA4 等号写法不算「值被占」'
+
+$aa5 = Join-Path $tmp 'aa5.txt'
+Run (@('script') + $rect + @('--out', $aa5, '--park', 'left')) | Out-Null
+RcIs 0 'AA5 各给一遍照旧能用'
+if ((Test-Path -LiteralPath $aa5) -and ((Get-Item -LiteralPath $aa5).Length -gt 0)) { Ok 'AA5 正常写出脚本' }
+else { Bad 'AA5 退 0 却没写出文件' }
+
+# 布尔开关不吞值：批准开关后面跟一个开关是正常的，不许被这道闸误伤。
+Run @('drill', '--i-approve-desktop-takeover', '--rect', '864,0,192,36', '--segs', 'expand', '--screen', '0,0,2560,1440', '--hover-log', (Join-Path $tmp 'hover.log'), '--evidence-dir', (Join-Path $tmp 'aa6ev'), '--tol', '50') | Out-Null
+RcIs 2 'AA6 Linux 上 drill 先撞平台闸退 2'
+HasntErr '开关不能当值' 'AA6 批准开关后跟开关不算值被占'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

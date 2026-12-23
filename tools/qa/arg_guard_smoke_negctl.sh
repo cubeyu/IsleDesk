@@ -168,9 +168,51 @@ if [ "$mode" != "unkignored" ]; then
   done
 fi
 
+# ---- 值的位置上站着另一个开关闸 ----
+# `arg_value` 只认位置，于是 `--rect --segs expand` 里 `--segs` 成了 `--rect` 的值，
+# 后面真正的裸词 `expand` 反倒成了被点名的那个。闸要排在重复闸前面（两个开关挨着时先骂没跟值）。
+VALUE_LIST="--base --beats --beats-out --evidence-dir --hover-log --lead --media-log --media-system --mem-external --out --park --period --product-hover --readout --readout-system --rect --screen --script --script-out --segs --timing --timing-out --tol --transport-log --windows --windows-out"
+takes_value_flag() {
+  case " $VALUE_LIST " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+if [ "$mode" != "valignored" ]; then
+  idx=1
+  while [ "$idx" -lt "${#argv[@]}" ]; do
+    a="${argv[$idx]}"
+    case "$a" in
+      --*) ;;
+      *)
+        idx=$((idx + 1))
+        continue
+        ;;
+    esac
+    case "$a" in *=*) idx=$((idx + 1)); continue ;; esac
+    takes_value_flag "$a" || { idx=$((idx + 1)); continue; }
+    nxt="${argv[$((idx + 1))]:-}"
+    case "$nxt" in
+      --*)
+        case "$mode" in
+          valnoecho) echo "\`$sub\` 的 \`$a\` 在等一个值。" >&2 ;;
+          valnoeq)
+            echo "\`$sub\` 的 \`$a\`（第 $((idx + 1)) 个参数）在等一个值，可后面紧跟的是开关 \`$nxt\`（第 $((idx + 2)) 个参数）。" >&2
+            echo "开关不能当值：\`$nxt\` 被当成了 \`$a\` 的值，\`$nxt\` 这一趟等于没给。" >&2
+            ;;
+          *)
+            echo "\`$sub\` 的 \`$a\`（第 $((idx + 1)) 个参数）在等一个值，可后面紧跟的是开关 \`$nxt\`（第 $((idx + 2)) 个参数）。" >&2
+            echo "开关不能当值：\`$nxt\` 被当成了 \`$a\` 的值，\`$nxt\` 这一趟等于没给。" >&2
+            echo "要是值真以 \`--\` 开头，写成 \`$a=<值>\` 这种带等号的形式。" >&2
+            ;;
+        esac
+        exit 9
+        ;;
+    esac
+    idx=$((idx + 1))
+  done
+fi
+
 # ---- 重复取值开关闸 ----
 # 取值开关只读第一份，第二份起被静默丢掉。闸要跟真程序一样点名两处位置与两份值。
-VALUE_LIST="--base --beats --beats-out --evidence-dir --hover-log --lead --media-log --media-system --mem-external --out --park --period --product-hover --readout --readout-system --rect --screen --script --script-out --segs --timing --timing-out --tol --transport-log --windows --windows-out"
 dup_val() {
   local a="${argv[$1]}"
   case "$a" in
@@ -207,10 +249,7 @@ fi
 
 # ---- 多出来的位置参数闸 ----
 # 只拦完全不收位置参数的五个：check 吃项名、screen 自己拦，两边都不归这道管。
-takes_value_flag() {
-  case " $VALUE_LIST " in *" $1 "*) return 0 ;; esac
-  return 1
-}
+# （`takes_value_flag` 在上面「值的位置」那道闸里已经定义过，两处同一份名单。）
 is_rect() {
   local s="$1" p
   [ "$(printf '%s' "$s" | awk -F, '{print NF}')" = "4" ] || return 1
@@ -276,6 +315,17 @@ if [ "$sub" = "check" ]; then
   done
   echo "这一项只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。" >&2
   exit 2
+fi
+
+# ---- 矩形 ----
+# good 模式必须跟真程序一致：解不开就退 2 并说清要四个数。否则「等号写法过得去」那条断言
+# 会被假 exe 用 0 混过去，冒烟绿着而真程序其实退 2。
+if has_flag --rect "$@"; then
+  r=$(val --rect "$@")
+  if ! is_rect "$r"; then
+    echo "--rect \`$r\` 解不开：矩形要四个数 \`x,y,w,h\`，实得 \"$r\"" >&2
+    exit 2
+  fi
 fi
 
 # ---- 停车侧 ----
@@ -454,6 +504,9 @@ expect_red dupnoeq 'Y1 说清被用的是哪份'
 expect_red posignored 'Z1 多出来的位置参数退 9'
 expect_red posnoeq 'Z3 等号写法不占下一个词'
 expect_red posnonote 'Z1 说清它大概漏写了开关名'
+expect_red valignored 'AA1 值的位置上站着开关退 9'
+expect_red valnoecho 'AA1 点名是哪个开关、第几个参数'
+expect_red valnoeq 'AA1 给等号退路'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

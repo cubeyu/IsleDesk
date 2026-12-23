@@ -165,8 +165,22 @@ fn main() {
             std::process::exit(9);
         }
     }
+    // 开关的值位置上站着另一个开关：`--rect --segs expand` 里 `--segs` 被当成 `--rect` 的值，
+    // `--segs` 等于没给，而真正的裸词 `expand` 反倒成了被点名的那一个。上一道管「认不认得出」，
+    // 这一道管「这个值的位置是不是被别的开关占了」，排在重复闸前面 —— 两个开关挨着时先骂没跟值。
+    if let Some((flag, at, taken)) = value_taken_by_flag(&args) {
+        let sub = args.first().map(String::as_str).unwrap_or("verify-rig");
+        eprintln!(
+            "`{sub}` 的 `{flag}`（第 {} 个参数）在等一个值，可后面紧跟的是开关 `{taken}`（第 {} 个参数）。",
+            at + 1,
+            at + 2
+        );
+        eprintln!("开关不能当值：`{taken}` 被当成了 `{flag}` 的值，`{taken}` 这一趟等于没给。");
+        eprintln!("要是值真以 `--` 开头，写成 `{flag}=<值>` 这种带等号的形式。");
+        std::process::exit(9);
+    }
     // 同一个取值开关给两遍：`arg_value` 只读第一份，第二份往后全被静默丢掉。
-    // 上一道只管「认不认得出」，这一道管「给了几次」。
+    // 上一道只管「值有没有被别的开关占掉」，这一道管「同一个开关给了几次」。
     if let Some((name, first, second)) = duplicate_value_flag(&args) {
         let sub = args.first().map(String::as_str).unwrap_or("verify-rig");
         eprintln!(
@@ -1306,6 +1320,24 @@ fn flag_value_at(args: &[String], at: usize) -> String {
         .unwrap_or_else(|| "（后面没跟值）".to_string())
 }
 
+/// 取值开关的值位置上，站着的是另一个开关：`(开关名, 它的下标, 被当成值的那个词)`。
+///
+/// `arg_value` 只认位置、不问下一个词长什么样，于是 `script --rect --segs expand` 里
+/// `--segs` 被当成 `--rect` 的值，`--segs` 这一趟等于没给，`expand` 反倒成了没人认领的裸词 ——
+/// 报出来的话骂的是 `expand`，真问题「`--rect` 没跟值」一个字不提。
+///
+/// 值真以 `--` 开头（例如路径）走等号写法，那一路由 `arg_value` 的 `--x=v` 分支负责，这里不碰。
+fn value_taken_by_flag(args: &[String]) -> Option<(&str, usize, &str)> {
+    args.iter().enumerate().skip(1).find_map(|(i, a)| {
+        if a.split_once('=').is_some() || !VALUE_FLAGS.contains(&a.as_str()) {
+            return None;
+        }
+        let next = args.get(i + 1)?;
+        next.starts_with("--")
+            .then_some((a.as_str(), i, next.as_str()))
+    })
+}
+
 /// 完全不收位置参数的子命令：`check` 吃项名（`check d …`）、`screen` 自己拦，两边都不归这里管。
 const NO_POSITIONAL: &[&str] = &["collect", "compose", "cursor", "drill", "script"];
 
@@ -1729,6 +1761,44 @@ mod tests {
         let a = argv("check d --readout /tmp/r --mem-external 61.5");
         assert!(leftover_positional(&a, "check").is_none());
         assert_eq!(NO_POSITIONAL.len(), 5);
+    }
+
+    #[test]
+    fn 值的位置上站着另一个开关当场拦下() {
+        let a = argv("script --rect --segs expand");
+        assert_eq!(
+            value_taken_by_flag(&a),
+            Some(("--rect", 1, "--segs")),
+            "`--segs` 占了 `--rect` 的值位"
+        );
+        let b = argv("script --rect 864,0,192,36 --out --park left");
+        assert_eq!(value_taken_by_flag(&b), Some(("--out", 3, "--park")));
+        let c = argv("script --rect 864,0,192,36 --base --park left");
+        assert_eq!(value_taken_by_flag(&c), Some(("--base", 3, "--park")));
+    }
+
+    #[test]
+    fn 值不是开关就放过() {
+        assert!(value_taken_by_flag(&argv("script --rect 864,0,192,36 --out /tmp/x")).is_none());
+        // 等号写法自带值，下一个词再怎么像开关也不算它的值
+        assert!(value_taken_by_flag(&argv("script --rect=864,0,192,36 --segs expand")).is_none());
+        // 值真以 `--` 开头只能走等号写法
+        assert!(value_taken_by_flag(&argv("script --out=--x.txt")).is_none());
+        // 布尔开关不吞值，后面跟开关是正常的
+        assert!(
+            value_taken_by_flag(&argv("drill --i-approve-desktop-takeover --rect 1,2,3,4"))
+                .is_none()
+        );
+        // 只剩开关没跟值归缺值闸，这里不重复报
+        assert!(value_taken_by_flag(&argv("script --rect")).is_none());
+    }
+
+    #[test]
+    fn 两个开关挨着时先骂没跟值() {
+        // 同一个开关连给两遍也是「第一份没跟值」，重复闸排在它后面才有意义
+        let a = argv("script --rect --rect 1000,0,192,36");
+        assert_eq!(value_taken_by_flag(&a), Some(("--rect", 1, "--rect")));
+        assert!(duplicate_value_flag(&a).is_some(), "重复闸照旧认得出");
     }
 
     #[test]

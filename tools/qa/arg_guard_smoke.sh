@@ -361,6 +361,46 @@ run Z5 check q
 rc_is Z5 9 "Z5 check 的项名照旧走自己那道"
 hasnt Z5 err '不吃位置参数' "Z5 位置闸不替 check 背锅"
 
+# ---- AA：值的位置上站着另一个开关，先把错的说清 ----
+# `arg_value` 只认位置、不问下一个词是什么。`--rect --segs expand` 里 `--segs` 被当成
+# `--rect` 的值、`--segs` 等于没给，而真正的裸词 `expand` 反倒成了被点名的那个。
+run AA1 script --rect --segs expand
+rc_is AA1 9 "AA1 值的位置上站着开关退 9"
+has AA1 err '`--rect`（第 2 个参数）在等一个值' "AA1 点名是哪个开关、第几个参数"
+has AA1 err '`--segs`（第 3 个参数）' "AA1 点名站错位置的那个开关"
+has AA1 err '开关不能当值' "AA1 说清开关不能当值"
+has AA1 err '`--segs` 这一趟等于没给' "AA1 说清它这趟等于没给"
+has AA1 err '`--rect=<值>` 这种带等号的形式' "AA1 给等号退路"
+hasnt AA1 err '不吃位置参数' "AA1 不许再拿裸词顶罪"
+stdout_empty AA1 "AA1 不许往管道里吐正文"
+
+run AA2 script --rect 864,0,192,36 --out --park left
+rc_is AA2 9 "AA2 路径位被开关占了也拦"
+has AA2 err '`--out`（第 4 个参数）' "AA2 点名 --out"
+has AA2 err '`--park` 被当成了 `--out` 的值' "AA2 说清谁被当成了谁的值"
+
+run AA3 script --rect 864,0,192,36 --base --park left
+rc_is AA3 9 "AA3 数值位被开关占了也拦"
+has AA3 err '`--base`（第 4 个参数）' "AA3 点名 --base"
+
+run AA4 script --rect=--segs --out "$TMP/aa4.txt"
+rc_is AA4 2 "AA4 等号写法过这道闸，交给值解析退 2"
+has AA4 err '矩形要四个数' "AA4 骂的是值本身解不开"
+hasnt AA4 err '开关不能当值' "AA4 等号写法不算「值被占」"
+
+run AA5 script --rect 864,0,192,36 --out "$TMP/aa5.txt" --park left
+rc_is AA5 0 "AA5 各给一遍照旧能用"
+if [ -s "$TMP/aa5.txt" ]; then
+  ok "AA5 正常写出脚本（$(wc -c <"$TMP/aa5.txt" | tr -d ' ') B）"
+else
+  no "AA5 退 0 却没写出文件"
+fi
+
+# 布尔开关不吞值：批准开关后面跟一个开关是正常的，不许被这道闸误伤。
+run AA6 drill --i-approve-desktop-takeover --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-log "$TMP/hover.log" --evidence-dir "$TMP/aa6ev" --tol 50
+rc_is AA6 2 "AA6 Linux 上 drill 先撞平台闸退 2"
+hasnt AA6 err '开关不能当值' "AA6 批准开关后跟开关不算值被占"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。
