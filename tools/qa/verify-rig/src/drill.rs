@@ -1459,7 +1459,8 @@ mod tests {
         })
         .expect_err("该拒");
         assert!(err.contains("不在屏幕"), "{err}");
-        assert!(err.contains("坐标本身就不对"), "{err}");
+        assert!(err.contains("右边超出 256 px"), "{err}");
+        assert!(err.contains("--rect"), "{err}");
     }
 
     #[test]

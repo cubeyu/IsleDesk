@@ -25,9 +25,9 @@
 //!   会把整条时间线平移到「现在 + lead」，段间间隔一个不改。直接跑 `collect` 才需要自己
 //!   把 `--base` 填成当前 `GetTickCount64` 的未来值。
 //! - **屏幕边界只在给了屏时校验**。本模块自己不去问系统（第一百一十三批起由 `screen` 模块在
-//!   CLI 侧取，取不到就退回「只按非负校验」）：给了屏就报「停车点出屏」，不给就不在这里编一个
-//!   屏幕宽度。多显示器排列有空洞时落在空洞里的点会被 Windows 夹到最近的屏上，那一层本工具
-//!   分不出来，文档里照实写「未核实」。
+//!   CLI 侧取，取不到就退回「只按非负校验」）：给了屏就报「岛矩形越出哪条边多少像素」与
+//!   「停车点出屏」，不给就不在这里编一个屏幕宽度。多显示器排列有空洞时落在空洞里的点会被
+//!   Windows 夹到最近的屏上，那一层本工具分不出来，文档里照实写「未核实」。
 
 use crate::collect;
 use crate::cursor::{self, Path, Rect};
@@ -172,12 +172,16 @@ impl Geometry {
         Self::of_within(rect, park, None)
     }
 
-    /// 同上，但知道屏幕范围（物理像素，右开下开）时连「停车点在屏内」一起校验。
+    /// 同上，但知道屏幕范围（物理像素，右开下开）时连「岛矩形在屏内、停车点在屏内」一起校验。
     ///
     /// 为什么必须校验右边：岛贴着屏幕右缘时右停车点是 `x + w + 240`，可能整块落到屏外。
     /// Windows 会把光标夹回最后一个像素 —— 那个像素往往还压在岛上，于是「划出去」这一步
     /// 根本没有发生，几何却按屏外坐标算了一套进出，对账两边对不上，而错的地方看不出是坐标
     /// 错的。左边同理，只是左边恰好有「负坐标」这个更早的哨兵。
+    ///
+    /// 岛矩形本身也要在屏内：它越出哪条边、越出多少像素会在错误里点名（第一百一十六批）。
+    /// 岛自己跨屏时，即便停车点碰巧在屏内，岛被裁掉的那一段也会让鱼眼落点算错 —— 那不是
+    /// 参数风格问题，是坐标错的另一种长相。
     ///
     /// 换边只在「没指定」时发生：人明确要 left 而左边出屏，报错比悄悄改边好 —— 脚本里的
     /// 坐标是证据的一部分，改了就解释不清这一段到底怎么走的。
@@ -192,14 +196,11 @@ impl Geometry {
         let left = rect.x - OUTSIDE_PX;
         let right = rect.x + rect.w + OUTSIDE_PX;
         if let Some(s) = screen {
-            if rect.x < s.x
-                || rect.x + rect.w > s.x + s.w
-                || rect.y < s.y
-                || rect.y + rect.h > s.y + s.h
-            {
+            let over = edges_over(rect, s);
+            if !over.is_empty() {
                 return Err(format!(
-                    "岛矩形 {},{},{},{} 不在屏幕 {},{},{},{} 内：坐标本身就不对",
-                    rect.x, rect.y, rect.w, rect.h, s.x, s.y, s.w, s.h
+                    "岛矩形 {},{},{},{} 不在屏幕 {},{},{},{} 内：{}（改 --rect，或者换 --screen）",
+                    rect.x, rect.y, rect.w, rect.h, s.x, s.y, s.w, s.h, over
                 ));
             }
         }
@@ -251,6 +252,28 @@ impl Geometry {
             screen,
         })
     }
+}
+
+/// 岛矩形越出屏幕的每一条边，形如 `左边超出 12 px、下边超出 40 px`；整体在屏内时返回空串。
+///
+/// 为什么要把边和像素数写出来：只说「不在屏内」等于把减法丢回给人。真机上贴右缘差 100 px 时，
+/// 人看到的是一串四元组对另一串四元组，最可能的反应是「我 `--rect` 填的没错啊」然后去改别处。
+/// 报「右边超出 160 px」之后，第一个动作才是翻 `--rect`。
+///
+/// 顺序固定为左、右、上、下，两条轴可以同时报（岛在右下角外就同时越右缘与下缘）。
+fn edges_over(rect: Rect, s: Rect) -> String {
+    let cases = [
+        ("左边", s.x - rect.x),
+        ("右边", (rect.x + rect.w) - (s.x + s.w)),
+        ("上边", s.y - rect.y),
+        ("下边", (rect.y + rect.h) - (s.y + s.h)),
+    ];
+    cases
+        .iter()
+        .filter(|(_, px)| *px > 0)
+        .map(|(name, px)| format!("{name}超出 {px} px"))
+        .collect::<Vec<String>>()
+        .join("、")
 }
 
 /// 一段的折线拐点：`(段内相对毫秒, x, y)`。
@@ -754,6 +777,79 @@ mod tests {
         let err2 = generate_within(low, LEAD_MS, &all(), None, Some(screen(2_560, 600)))
             .expect_err("该拒");
         assert!(err2.contains("不在屏幕"), "{err2}");
+    }
+
+    #[test]
+    fn 岛矩形越界要点名哪条边和多少像素() {
+        // 岛 864…1056 在 800 宽的屏上：右边越出 256 px。报错必须能直接对上这个数。
+        let err = generate_within(
+            rect(),
+            LEAD_MS,
+            &all(),
+            Some(Park::Left),
+            Some(screen(800, 600)),
+        )
+        .expect_err("该拒");
+        assert!(err.contains("右边超出 256 px"), "{err}");
+        assert!(!err.contains("左边超出"), "左边没越，不该提：{err}");
+        assert!(err.contains("--rect"), "没给下一步动作：{err}");
+        // 岛在 700…736 而屏高 600：下边越出 136 px。
+        let low = Rect::new(100, 700, 192, 36).expect("矩形");
+        let err2 = generate_within(low, LEAD_MS, &all(), None, Some(screen(2_560, 600)))
+            .expect_err("该拒");
+        assert!(err2.contains("下边超出 136 px"), "{err2}");
+    }
+
+    #[test]
+    fn 岛矩形越两条边时两条都点名_顺序固定为左右上下() {
+        // 屏从 200 起、800 宽、600 高；岛 100…292 × 580…616 —— 左越 100、下越 16。
+        let s = Rect::new(200, 0, 800, 600).expect("屏");
+        let island = Rect::new(100, 580, 192, 36).expect("矩形");
+        let err = Geometry::of_within(island, Some(Park::Right), Some(s)).expect_err("该拒");
+        assert!(err.contains("左边超出 100 px"), "{err}");
+        assert!(err.contains("下边超出 16 px"), "{err}");
+        let (l, d) = (
+            err.find("左边").expect("有左边"),
+            err.find("下边").expect("有下边"),
+        );
+        assert!(l < d, "顺序该是左、右、上、下：{err}");
+        assert!(!err.contains("右边超出"), "右边没越：{err}");
+        assert!(!err.contains("上边超出"), "上边没越：{err}");
+    }
+
+    #[test]
+    fn 岛矩形恰好贴边不算越界() {
+        // 2368 + 192 = 2560 = 屏右缘，右开区间：贴边合法，不许因为「等于」被拒。
+        let s = screen(2_560, 1_440);
+        let geo = Geometry::of_within(贴右缘(), Some(Park::Left), Some(s)).expect("贴边该成");
+        assert_eq!(geo.out_x, 2_128);
+        // 纵向同理：y=1404 + 36 = 1440。
+        let bottom = Rect::new(1_000, 1_404, 192, 36).expect("矩形");
+        Geometry::of_within(bottom, Some(Park::Left), Some(s)).expect("贴下缘该成");
+        // 整块在屏内时越界说明是空的 —— 把「没越」写成「越了 0 px」会让下游拿它当错。
+        assert_eq!(edges_over(rect(), s), "");
+    }
+
+    #[test]
+    fn 越界说明四条边各报各的() {
+        let s = Rect::new(0, 0, 1_000, 800).expect("屏");
+        // 逐条单独越 10 px 探一遍，确保四个方向的减法都对着该对的那条边。
+        assert_eq!(
+            edges_over(Rect::new(-10, 0, 100, 36).expect("r"), s),
+            "左边超出 10 px"
+        );
+        assert_eq!(
+            edges_over(Rect::new(910, 0, 100, 36).expect("r"), s),
+            "右边超出 10 px"
+        );
+        assert_eq!(
+            edges_over(Rect::new(0, -10, 100, 36).expect("r"), s),
+            "上边超出 10 px"
+        );
+        assert_eq!(
+            edges_over(Rect::new(0, 774, 100, 36).expect("r"), s),
+            "下边超出 10 px"
+        );
     }
 
     #[test]
