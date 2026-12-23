@@ -337,6 +337,57 @@ public static class PixDiff2 {
 '@
 }
 
+# 表面统计另起一个类型名：`PixDiff2` 一旦在长会话里装过，`Add-Type` 的守卫就会跳过重编译，
+# 往已有类上加方法等于没有（第一百零八批踩过，改方法是换名而不是加方法）。
+if (-not ('PixSurface' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+
+public sealed class PixSurfaceResult {
+    public double LumaSum;
+    public double LumaSq;
+    public int AlphaSum;
+    public int NonBlack;
+    public int NonBlackLuma;
+    public int Count;
+}
+
+public static class PixSurface {
+    // 一趟扫完整张缓冲：亮度一阶/二阶矩、alpha 和、两种「非黑」计数。
+    // 两种非黑口径并存，是因为两个老调用方本来就不同：Measure-BmpSurface 数
+    // 「最大通道 > 阈值」，glass-ab.ps1 的 Measure-Image 数「亮度 > 阈值」。
+    // 同一趟扫描各给一个数，谁也别被悄悄改了口径。
+    public static PixSurfaceResult Scan(byte[] a, int width, int height, int stride, int step, int nonBlackGt) {
+        var res = new PixSurfaceResult();
+        double sum = 0.0, sq = 0.0;
+        int alpha = 0, nb = 0, nbl = 0, n = 0;
+        for (int y = 0; y < height; y += step) {
+            int ro = y * stride;
+            for (int x = 0; x < width; x += step) {
+                int o = ro + x * 4;
+                int b = a[o], g = a[o + 1], r = a[o + 2];
+                double l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                sum += l;
+                sq += l * l;
+                alpha += a[o + 3];
+                int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                if (mx > nonBlackGt) nb++;
+                if (l > nonBlackGt) nbl++;
+                n++;
+            }
+        }
+        res.LumaSum = sum;
+        res.LumaSq = sq;
+        res.AlphaSum = alpha;
+        res.NonBlack = nb;
+        res.NonBlackLuma = nbl;
+        res.Count = n;
+        return res;
+    }
+}
+'@
+}
+
 # 比较两张同尺寸 BGRA 缓冲在矩形里的差异。返回 Diff/Total/Ratio 与行列直方图
 # （RowDiff/ColDiff 是「相对矩形左上角的下标 → 差异像素数」的哈希表，只留非零，
 # 形状与 Test-IndicatorRow 吃的那个一致）。
@@ -428,6 +479,53 @@ function Measure-BgraLuma {
     }
 }
 
+# 一整张 BGRA 缓冲的表面统计：亮度均值/方差、alpha 均值、两种非黑占比。
+# 与 `Measure-BmpSurface`（吃 BMP 文件头）同一组字段语义，但这里吃的是抓屏直出的内存缓冲，
+# 跳过存 PNG / 再打开 / 逐像素取点那一路。Step 从 0 起、两轴都隔，与老 Measure-Image 的
+# 「每 4 像素取 1」完全同栅格。
+# NonBlack 走「最大通道 > NonBlackGt」（Measure-BmpSurface 口径）；
+# NonBlackLuma 走「BT.709 亮度 > NonBlackGt」（glass-ab.ps1 老 Measure-Image 口径）。
+function Measure-BgraSurface {
+    param(
+        [byte[]]$Bytes,
+        [int]$Width,
+        [int]$Height,
+        [int]$Stride = 0,
+        [int]$Step = 2,
+        [int]$NonBlackGt = 8
+    )
+    if ($null -eq $Bytes) { throw '必须给 BGRA 缓冲' }
+    if ($Width -le 0 -or $Height -le 0) { throw "尺寸非法：${Width}x${Height}" }
+    if ($Stride -le 0) { $Stride = $Width * 4 }
+    if ($Stride -lt $Width * 4) { throw "行跨度 $Stride 装不下 $Width 像素（至少 $($Width * 4) B）" }
+    $need = $Stride * ($Height - 1) + $Width * 4
+    if ($Bytes.Length -lt $need) { throw "缓冲区太短：需要 $need B，实际 $($Bytes.Length) B" }
+    if ($Step -lt 1) { throw "采样步长必须 ≥1，收到 $Step" }
+    if ($NonBlackGt -lt 0) { throw "非黑阈值必须 ≥0，收到 $NonBlackGt" }
+
+    $res = [PixSurface]::Scan($Bytes, $Width, $Height, $Stride, $Step, $NonBlackGt)
+    if ($res.Count -eq 0) {
+        return [pscustomobject]@{
+            Width = $Width; Height = $Height; Stride = $Stride; Step = $Step; Total = 0
+            NonBlack = 0.0; NonBlackLuma = 0.0; Alpha = 0.0; LumaMean = 0.0; LumaVar = 0.0
+        }
+    }
+    $mean = $res.LumaSum / $res.Count
+    $var = [Math]::Max(0.0, ($res.LumaSq / $res.Count) - ($mean * $mean))
+    return [pscustomobject]@{
+        Width       = $Width
+        Height      = $Height
+        Stride      = $Stride
+        Step        = $Step
+        Total       = $res.Count
+        NonBlack    = $res.NonBlack / $res.Count
+        NonBlackLuma = $res.NonBlackLuma / $res.Count
+        Alpha       = $res.AlphaSum / $res.Count / 255.0
+        LumaMean    = $mean
+        LumaVar     = $var
+    }
+}
+
 # 面板横带：差异命中行数占比 ≥ Min（默认 0.40）判定面板真的画了一条横带。
 function Test-PanelBand {
     param([int]$RowsHit, [int]$Height, [double]$Min = 0.40)
@@ -453,4 +551,4 @@ function Test-IndicatorRow {
     return $false
 }
 
-Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Measure-BgraLuma, Test-PanelBand, Test-IconColumns, Test-IndicatorRow
+Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Measure-BgraLuma, Measure-BgraSurface, Test-PanelBand, Test-IconColumns, Test-IndicatorRow

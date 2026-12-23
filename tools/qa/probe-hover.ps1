@@ -16,6 +16,8 @@ Add-Type -AssemblyName System.Drawing.Common
 # 老写法用 Bitmap.GetPixel() 逐点取两次再比，rect 是 1020×136 时一帧要几十万次托管调用；
 # 现在一次 LockBits 拷成 BGRA 缓冲，比较与亮度都落在编译过的 C# 里。
 Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
+# 抓屏位图 → BGRA 缓冲那一小段在 screenbuf.psm1 里，与 dock-probe.ps1、glass-ab.ps1 共用一份。
+Import-Module (Join-Path $PSScriptRoot 'screenbuf.psm1') -Force
 
 if (-not ('HoverNative' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -46,22 +48,6 @@ public static class HoverNative {
 '@
 }
 [void][HoverNative]::SetProcessDpiAwarenessContext([IntPtr](-4))   # PER_MONITOR_AWARE_V2
-
-function Get-BgraBuffer {
-    param([System.Drawing.Bitmap]$Bitmap)
-    $bits = [System.Drawing.Image]::GetPixelFormatSize($Bitmap.PixelFormat)
-    if ($bits -ne 32) { throw "抓到的位图不是 32bpp（$($Bitmap.PixelFormat)），逐像素比会错位" }
-    $rect = New-Object System.Drawing.Rectangle(0, 0, $Bitmap.Width, $Bitmap.Height)
-    $data = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, $Bitmap.PixelFormat)
-    try {
-        $len = $data.Stride * $Bitmap.Height
-        $buf = [byte[]]::new($len)
-        [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $buf, 0, $len)
-        return [pscustomobject]@{ Bytes = $buf; Stride = $data.Stride; Width = $Bitmap.Width; Height = $Bitmap.Height }
-    } finally {
-        $Bitmap.UnlockBits($data)
-    }
-}
 
 # 抓一帧存 PNG（留证），同时把像素拷成 BGRA 缓冲交给判据。
 function Shot([string]$path, $rect) {

@@ -28,6 +28,9 @@ Add-Type -AssemblyName System.Drawing.Common
 # 位图解析与三条差分阈值（面板横带 / 图标列 / 指示点行）都在 pixscan.psm1 里，
 # 与 dock-smoke.ps1 共用同一份口径；这里只做抓屏、窗口与差分循环。
 Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
+# 抓屏位图 → BGRA 缓冲那一小段（LockBits + Marshal.Copy）在 screenbuf.psm1 里，
+# 与 probe-hover.ps1、glass-ab.ps1 共用一份；这里不再抄第二份。
+Import-Module (Join-Path $PSScriptRoot 'screenbuf.psm1') -Force
 
 if (-not ('QaNative' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -108,22 +111,6 @@ function Capture-Screen {
 # 一次性把整张位图拷成 BGRA 字节缓冲，比较交给 pixscan 的 Compare-Bgra。
 # 为什么不逐像素 GetPixel：那条 2 s 判据量的是「程序多久出像素」，而逐像素调用
 # 让探针自己的开销也进了这 2 s（见 pixscan.psm1 里 Compare-Bgra 的注释）。
-function Get-BgraBuffer {
-    param([System.Drawing.Bitmap]$Bitmap)
-    $bits = [System.Drawing.Image]::GetPixelFormatSize($Bitmap.PixelFormat)
-    if ($bits -ne 32) { throw "抓到的位图不是 32bpp（$($Bitmap.PixelFormat)），逐像素比会错位" }
-    $rect = New-Object System.Drawing.Rectangle(0, 0, $Bitmap.Width, $Bitmap.Height)
-    $data = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, $Bitmap.PixelFormat)
-    try {
-        $len = $data.Stride * $Bitmap.Height
-        $buf = [byte[]]::new($len)
-        [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $buf, 0, $len)
-        return [pscustomobject]@{ Bytes = $buf; Stride = $data.Stride; Width = $Bitmap.Width; Height = $Bitmap.Height }
-    } finally {
-        $Bitmap.UnlockBits($data)
-    }
-}
-
 function Get-DockRow($procId, $cls) {
     return [QaNative]::FindWindowByClassAndPid($cls, [uint32]$procId)
 }

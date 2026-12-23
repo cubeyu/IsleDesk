@@ -42,6 +42,10 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
+# 亮度/方差/非黑这三项统计走 pixscan.psm1（第一百零九批收口），抓屏位图 → BGRA 缓冲走
+# screenbuf.psm1；这里只留「跑验台、定位面板、存 PNG」。
+Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'screenbuf.psm1') -Force
 
 # --- DPI 感知：必须在第一次抓屏之前 -----------------------------------------
 if (-not ('QaDpi' -as [type])) {
@@ -172,26 +176,16 @@ function Measure-Image {
     param([string]$Path)
     $bmp = [System.Drawing.Bitmap]::new($Path)
     try {
-        $w = $bmp.Width; $h = $bmp.Height
-        $sum = 0.0; $sum2 = 0.0; $nonBlack = 0; $n = 0
-        # 抽样（每 4 像素取 1），只为报告里给个可比的统计量。
-        for ($y = 0; $y -lt $h; $y += 4) {
-            for ($x = 0; $x -lt $w; $x += 4) {
-                $p = $bmp.GetPixel($x, $y)
-                $l = 0.2126 * $p.R + 0.7152 * $p.G + 0.0722 * $p.B
-                $sum += $l; $sum2 += $l * $l
-                if ($l -gt 8) { $nonBlack++ }
-                $n++
-            }
-        }
-        $mean = if ($n -gt 0) { $sum / $n } else { 0 }
-        $var = if ($n -gt 0) { [Math]::Max(0, ($sum2 / $n) - ($mean * $mean)) } else { 0 }
+        # 每 4 像素取 1，只为报告里给个可比的统计量（与老 GetPixel 循环同栅格）。
+        $buf = Get-BgraBuffer -Bitmap $bmp
+        $st = Measure-BgraSurface -Bytes $buf.Bytes -Width $buf.Width -Height $buf.Height `
+            -Stride $buf.Stride -Step 4 -NonBlackGt 8
         return [PSCustomObject]@{
-            width         = $w
-            height        = $h
-            meanLuma      = [Math]::Round($mean, 2)
-            lumaVariance  = [Math]::Round($var, 2)
-            nonBlackRatio = if ($n -gt 0) { [Math]::Round($nonBlack / $n, 4) } else { 0 }
+            width         = $buf.Width
+            height        = $buf.Height
+            meanLuma      = [Math]::Round($st.LumaMean, 2)
+            lumaVariance  = [Math]::Round($st.LumaVar, 2)
+            nonBlackRatio = [Math]::Round($st.NonBlackLuma, 4)
         }
     } finally {
         $bmp.Dispose()

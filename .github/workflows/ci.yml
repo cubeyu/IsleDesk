@@ -85,7 +85,11 @@ jobs:
       # 造位图钉住：BMP 头（含自顶向下、24bpp、截断、签名）、alpha=8 边界、
       # 面板取样三项、图标格能量比、三条阈值卡在 ≥ 边界。
       - name: Pixel scan helper self-check
-        run: pwsh -NoProfile -File tools/qa/pixscan_test.ps1
+        run: |
+          pwsh -NoProfile -File tools/qa/pixscan_test.ps1
+          # 语法面：tools/qa 下所有 PowerShell 都得先能被解析。screenbuf.psm1 这类要真 GDI 的
+          # 模块在 Linux 上只能验到这一步（构造 Bitmap 会失败），至少别让它带着语法错进 main。
+          pwsh -NoProfile -Command '$bad = 0; Get-ChildItem tools/qa -Filter *.ps*1 | ForEach-Object { $t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e); if ($e.Count -gt 0) { $bad = 1; Write-Host ("语法错 " + $_.Name + "：" + $e[0].Message) } }; if ($bad -ne 0) { exit 1 }'
 
       - name: cargo fmt
         run: cargo fmt --all -- --check

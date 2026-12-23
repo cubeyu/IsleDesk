@@ -370,14 +370,63 @@ try {
     Assert-Throws { Measure-BgraLuma -Bytes ([byte[]]::new(100)) -Width 10 -Height 10 } '亮度取样缓冲太短直接抛' '缓冲区太短'
     Assert-Throws { Measure-BgraLuma -Bytes $zero -Width 0 -Height 10 } '亮度取样宽度 0 直接抛' '尺寸'
 
-    # --- 8. fixture 构造器自洽 -------------------------------------------------
+    # --- 8. 缓冲表面统计（glass-ab.ps1 的 Measure-Image 走这条） -----------------
+    # 老写法：存 PNG → 重新打开 → GetPixel 逐点算亮度均值/方差/非黑占比。
+    # 新写法：抓屏缓冲直接进 Measure-BgraSurface，同一栅格（Step 4）一趟扫完。
+    $sw = Measure-BgraSurface -Bytes (New-BgraBuf -W 10 -H 10 -Paint { param($x, $y) return @(255, 255, 255, 255) }) -Width 10 -Height 10 -Step 1
+    # 亮度/方差按原始 double 返回（与 Measure-BmpSurface 一致），调用方自己取舍入位数；
+    # 纯白 255 会带 BT.709 权重的尾差，所以这里比容差，再钉一次「取 2 位后正好 255/0」。
+    Assert-True (([Math]::Abs($sw.LumaMean - 255) -lt 1e-9) -and ($sw.LumaVar -lt 1e-9) -and ($sw.NonBlack -eq 1) -and ($sw.NonBlackLuma -eq 1) -and ($sw.Alpha -eq 1) -and ($sw.Total -eq 100)) `
+        '纯白 10×10：亮度 255、方差 0、两种非黑都 100%' ("mean={0} var={1} nb={2} alpha={3} n={4}" -f $sw.LumaMean, $sw.LumaVar, $sw.NonBlack, $sw.Alpha, $sw.Total)
+    Assert-True (([Math]::Round($sw.LumaMean, 2) -eq 255) -and ([Math]::Round($sw.LumaVar, 2) -eq 0)) `
+        '纯白取两位后正好 255.00 / 0.00（报告里印的就是这个）' ("mean={0} var={1}" -f [Math]::Round($sw.LumaMean, 2), [Math]::Round($sw.LumaVar, 2))
+
+    $half = Measure-BgraSurface -Bytes (New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y) if ($x -ge 5) { return @(255, 255, 255, 255) } return @(0, 0, 0, 255)
+    }) -Width 10 -Height 10 -Step 1
+    Assert-True (([Math]::Abs($half.LumaMean - 127.5) -lt 0.01) -and ([Math]::Abs($half.LumaVar - 16256.25) -lt 0.01) -and ([Math]::Abs($half.NonBlack - 0.5) -lt 0.001)) `
+        '左半黑右半白：亮度 127.5、方差 16256.25、非黑 50%' ("mean={0} var={1} nb={2}" -f $half.LumaMean, $half.LumaVar, $half.NonBlack)
+
+    # alpha 不参与亮度：全透明黑与实心黑在亮度/非黑上完全一样（只有 Alpha 字段变）。
+    $clearBlack = Measure-BgraSurface -Bytes (New-BgraBuf -W 4 -H 4) -Width 4 -Height 4 -Step 1
+    Assert-True ($clearBlack.LumaMean -eq 0 -and $clearBlack.NonBlack -eq 0 -and $clearBlack.NonBlackLuma -eq 0 -and $clearBlack.Alpha -eq 0) `
+        '全透明黑：亮度 0、两种非黑 0、alpha 0' ("alpha={0} n={1}" -f $clearBlack.Alpha, $clearBlack.Total)
+
+    # 两种非黑口径在同一像素上会分叉：r=10 最大通道过 8，亮度只有 2.126 过不了。
+    $dim = Measure-BgraSurface -Bytes (New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(0, 0, 10, 255) } return $null
+    }) -Width 10 -Height 10 -Step 1
+    Assert-True (([Math]::Abs($dim.NonBlack - 0.01) -lt 0.001) -and $dim.NonBlackLuma -eq 0) `
+        'r=10 单点：最大通道口径算非黑，亮度口径不算（两种口径都保留）' ("nb={0} nbLuma={1}" -f $dim.NonBlack, $dim.NonBlackLuma)
+
+    $nb8 = Measure-BgraSurface -Bytes (New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(0, 0, 8, 255) } return $null }) -Width 4 -Height 4 -Step 1 -NonBlackGt 8
+    $nb9 = Measure-BgraSurface -Bytes (New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(0, 0, 9, 255) } return $null }) -Width 4 -Height 4 -Step 1 -NonBlackGt 8
+    Assert-True ($nb8.NonBlack -eq 0 -and $nb9.NonBlack -gt 0) '非黑阈值严格大于：8 不算、9 才算' ("nb8={0} nb9={1}" -f $nb8.NonBlack, $nb9.NonBlack)
+
+    $step2 = Measure-BgraSurface -Bytes (New-BgraBuf -W 10 -H 10) -Width 10 -Height 10
+    Assert-True ($step2.Total -eq 25 -and $step2.Step -eq 2) '默认 Step 2：10×10 取 25 个点' ("n={0}" -f $step2.Total)
+
+    $spad = Measure-BgraSurface -Bytes (New-BgraBuf -W 4 -H 2 -Stride 24 -Paint { param($x, $y) return @(0, 0, 0, 255) }) -Width 4 -Height 2 -Stride 24 -Step 1
+    Assert-True ($spad.Total -eq 8 -and $spad.Stride -eq 24) '表面统计也按 Stride 走填充行' ("n={0} stride={1}" -f $spad.Total, $spad.Stride)
+
+    $needSrf = @('Width', 'Height', 'Stride', 'Step', 'Total', 'NonBlack', 'NonBlackLuma', 'Alpha', 'LumaMean', 'LumaVar')
+    $missSrf = @($needSrf | Where-Object { -not $sw.PSObject.Properties.Name.Contains($_) })
+    Assert-True ($missSrf.Count -eq 0) 'Measure-BgraSurface 的字段契约齐全' ("缺：$($missSrf -join ',')")
+
+    Assert-Throws { Measure-BgraSurface -Bytes $zero -Width 10 -Height 10 -Step 0 } '表面统计步长 0 直接抛' '步长'
+    Assert-Throws { Measure-BgraSurface -Bytes $zero -Width 10 -Height 10 -Stride 39 } '表面统计行跨度太窄直接抛' '行跨度'
+    Assert-Throws { Measure-BgraSurface -Bytes ([byte[]]::new(100)) -Width 10 -Height 10 } '表面统计缓冲太短直接抛' '缓冲区太短'
+    Assert-Throws { Measure-BgraSurface -Bytes $zero -Width 0 -Height 10 } '表面统计宽度 0 直接抛' '尺寸'
+    Assert-Throws { Measure-BgraSurface -Bytes $zero -Width 10 -Height 10 -NonBlackGt -1 } '非黑阈值为负直接抛' '非黑阈值'
+
+    # --- 9. fixture 构造器自洽 -------------------------------------------------
     $f = New-Bmp32 -Width 8 -Height 4
     $fh = Read-BmpHeader -Bytes $f
     Assert-True ($f.Length -eq 54 + 8 * 4 * 4 -and $fh.Width -eq 8 -and $fh.Height -eq 4) 'New-Bmp32 的字节数与头字段自洽' ("len={0}" -f $f.Length)
     Assert-True (((Get-LogicalPixel -Bmp $f -W 8 -H 4 -X 0 -Y 0) -join ',') -eq '0,0,0,0') '默认全透明（判据自检要的就是「什么都没画」）'
     Assert-Throws { New-Bmp32 -Width 0 -Height 4 } '尺寸 0 直接抛' '尺寸'
 
-    # --- 9. 两个消费者的字段契约 ---------------------------------------------
+    # --- 10. 两个消费者的字段契约 --------------------------------------------
     # dock-probe.ps1 只读 .Summary；dock-smoke.ps1 的 Measure-IconColumns /
     # Measure-SurfaceStats 把下面这些字段原样翻给调用点（打印格式依赖它们）。
     $needAlpha = @('Width', 'Height', 'Opaque', 'Colors', 'MinX', 'MinY', 'MaxX', 'MaxY', 'Summary')
