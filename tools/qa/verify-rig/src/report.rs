@@ -120,24 +120,54 @@ pub fn summary_code(reports: &[Report]) -> i32 {
     0
 }
 
-/// 读一份落盘日志：没给路径 / 读不了都只记一行证据、交空串（判定侧会判未核实）。
-pub fn read_log(path: Option<&Path>, what: &str, env: &str, evidence: &mut Vec<String>) -> String {
+/// 读文件失败时说清是哪一种失败。
+///
+/// `No such file or directory (os error 2)` 这种原文对拿命令的人没用：他要知道的是
+/// 「路径写错了」还是「产品从没往这里写过」，这两件跟「没有权限」又是三件事。
+fn read_note(what: &str, path: &Path, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => format!(
+            "{what} {} 不存在（路径写错，或这一路从没写过文件）",
+            path.display()
+        ),
+        std::io::ErrorKind::PermissionDenied => {
+            format!("{what} {} 没有读权限", path.display())
+        }
+        _ => format!("{what} {} 读不了：{e}", path.display()),
+    }
+}
+
+/// 读一份落盘日志，并告诉调用方**文件到底在不在**。
+///
+/// 判定层要分开「文件不存在」与「文件在、但没有完整行」：前者是路径或产品的问题，
+/// 后者才是「真的没点过」。两种都判未核实，但对人说的时候不是一件事。
+fn read_log_tracked(
+    path: Option<&Path>,
+    what: &str,
+    env: &str,
+    evidence: &mut Vec<String>,
+) -> (String, bool) {
     match path {
         None => {
             evidence.push(format!("{what}没给（`{env}` 未设、也没传路径）"));
-            String::new()
+            (String::new(), false)
         }
         Some(p) => match std::fs::read_to_string(p) {
             Ok(text) => {
                 evidence.push(format!("{what} {}", p.display()));
-                text
+                (text, true)
             }
             Err(e) => {
-                evidence.push(format!("{what} {} 读不了：{e}", p.display()));
-                String::new()
+                evidence.push(read_note(what, p, &e));
+                (String::new(), false)
             }
         },
     }
+}
+
+/// 读一份落盘日志：没给路径 / 读不了都只记一行证据、交空串（判定侧会判未核实）。
+pub fn read_log(path: Option<&Path>, what: &str, env: &str, evidence: &mut Vec<String>) -> String {
+    read_log_tracked(path, what, env, evidence).0
 }
 
 /// A–D ②：岛上三枚按钮按下去，播放器动没动。
@@ -147,18 +177,32 @@ pub fn read_log(path: Option<&Path>, what: &str, env: &str, evidence: &mut Vec<S
 /// 这里只负责把两个文件读进来、把摘要打出来。
 pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>) -> Report {
     let mut evidence = Vec::new();
-    let transport = read_log(
+    let (transport, transport_ok) = read_log_tracked(
         transport_path,
         "传输指令文件",
         transport_log::LOG_ENV,
         &mut evidence,
     );
-    let media = read_log(
+    let (media, _media_ok) = read_log_tracked(
         media_path,
         "媒体读数文件",
         media_log::LOG_ENV,
         &mut evidence,
     );
+
+    // 传输指令文件读不到时，判定的前提就不成立：这时再说「没有一条完整行（没点过 / 被别的
+    // 进程写过）」是冤枉人 —— 真正的原因是路径不对，或产品这一路从没写过。分开说。
+    if !transport_ok {
+        return Report {
+            name: "T 传输".to_string(),
+            verdict: Verdict::Unverified {
+                why: "传输指令文件读不到（不存在或没权限）：这不等于「没点过」，先把路径、\
+                      `ISLED_TRANSPORT_LOG` 指向的文件对一遍"
+                    .to_string(),
+            },
+            evidence,
+        };
+    }
 
     match crate::transport::last_accepted(&transport) {
         Some((ms, line)) => evidence.push(format!(
@@ -217,7 +261,7 @@ pub fn check_media(media_path: Option<&Path>, system_path: Option<&Path>) -> Rep
                 t
             }
             Err(e) => {
-                evidence.push(format!("系统侧快照文件 {} 读不了：{e}", p.display()));
+                evidence.push(read_note("系统侧快照文件", p, &e));
                 String::new()
             }
         },
@@ -326,7 +370,7 @@ pub fn check_readout(
                 t
             }
             Err(e) => {
-                evidence.push(format!("系统侧快照文件 {} 读不了：{e}", p.display()));
+                evidence.push(read_note("系统侧快照文件", p, &e));
                 String::new()
             }
         },
@@ -427,22 +471,35 @@ pub fn check_readout_against(
 /// 一律未核实 —— 「宽度没变」既可能是「没展开」（对），也可能是「指针没进去」（假绿）。
 pub fn check_timing(timing_path: Option<&Path>) -> Report {
     let mut evidence = Vec::new();
-    let text = match timing_path {
+    let (text, ok) = match timing_path {
         None => {
             evidence.push("时序采样文件没给（`--timing <路径>`）".to_string());
-            String::new()
+            (String::new(), false)
         }
         Some(p) => match std::fs::read_to_string(p) {
             Ok(t) => {
                 evidence.push(format!("时序采样文件 {}", p.display()));
-                t
+                (t, true)
             }
             Err(e) => {
-                evidence.push(format!("时序采样文件 {} 读不了：{e}", p.display()));
-                String::new()
+                evidence.push(read_note("时序采样文件", p, &e));
+                (String::new(), false)
             }
         },
     };
+    // 采样文件读不到时，四段全是「没有这一段」—— 但根子不在段上：没有采样就没有段。
+    // 这句要说在前面，否则看表的人会去查产品为什么没展开。
+    if !ok {
+        return Report {
+            name: "H 时序".to_string(),
+            verdict: Verdict::Unverified {
+                why: "时序采样文件读不到（没给、不存在或没权限）：没有采样就判不了段，\
+                      这不等于「没展开 / 没收回」"
+                    .to_string(),
+            },
+            evidence,
+        };
+    }
     let (verdict, mut more) = crate::timing::timing_verdict(&text);
     evidence.append(&mut more);
     evidence.push(format!("③ 时序：{} {}", verdict.label(), detail(&verdict)));
@@ -564,6 +621,99 @@ mod tests {
             assert_eq!(needs_desktop(item), Some(true), "{item}");
         }
         assert_eq!(needs_desktop("x"), None);
+    }
+
+    /// 路径写错时不许把结论说成「没点过」—— 那是两件事，一个要改路径，一个要动产品。
+    #[test]
+    fn 传输指令文件不存在时不说成没点过() {
+        let dir = temp_dir("t-gone");
+        let missing = dir.join("nope.log");
+        let r = check_transport(Some(&missing), None);
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("读不到"), "{why}");
+        assert!(
+            !why.contains("被别的进程写过"),
+            "路径问题不能说成没点过：{why}"
+        );
+        assert!(
+            r.evidence.iter().any(|l| l.contains("不存在")),
+            "证据里要点明文件不存在：{:?}",
+            r.evidence
+        );
+    }
+
+    /// 文件在、但一行都没有 —— 这时「没点过」才是真话，改口径不能把这条也一起改掉。
+    #[test]
+    fn 文件在但一行都没有仍照实说没点过() {
+        let dir = temp_dir("t-empty");
+        let p = dir.join("transport.log");
+        std::fs::write(&p, "").expect("写空文件");
+        let r = check_transport(Some(&p), None);
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(
+            why.contains("没点过") || why.contains("没有一条完整行"),
+            "{why}"
+        );
+    }
+
+    /// 采样文件都没有时，别把结论说成「没展开」—— 那是两回事，一个要补采样，一个要查产品。
+    #[test]
+    fn 采样文件读不到时不说成没展开() {
+        let dir = temp_dir("h-gone");
+        let missing = dir.join("nope.tsv");
+        let r = check_timing(Some(&missing));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("读不到"), "{why}");
+        assert!(
+            !why.contains("没有 expand 段"),
+            "别把缺文件说成没展开：{why}"
+        );
+        assert!(
+            why.contains("没展开"),
+            "但要防止被读成「就是没展开」：{why}"
+        );
+
+        let none = check_timing(None);
+        let why = match &none.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("读不到"), "没给也要走同一句：{why}");
+    }
+
+    /// 三种读不到要分开说：不存在 / 没权限 / 别的错。措辞不考，考的是别混成一句。
+    #[test]
+    fn 三种读不到分开说() {
+        let p = Path::new("/tmp/x.log");
+        let gone = read_note(
+            "读数文件",
+            p,
+            &std::io::Error::from(std::io::ErrorKind::NotFound),
+        );
+        assert!(gone.contains("不存在"), "{gone}");
+        assert!(!gone.contains("os error"), "别再甩 os error 原文：{gone}");
+        let deny = read_note(
+            "读数文件",
+            p,
+            &std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        assert!(deny.contains("没有读权限"), "{deny}");
+        let other = read_note(
+            "读数文件",
+            p,
+            &std::io::Error::from(std::io::ErrorKind::InvalidData),
+        );
+        assert!(other.contains("读不了"), "{other}");
+        assert!(other.contains("x.log"), "别的错也要点名是哪个文件：{other}");
     }
 
     /// 只读判读的文件集合：四个位置的老测试按老习惯填，其余字段用缺省。
