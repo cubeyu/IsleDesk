@@ -607,6 +607,8 @@ has AF1 err '超过上限' "AF1 说了超上限"
 has AF1 err '2000000' "AF1 把上限数写出来"
 has AF1 err '段 `expand`' "AF1 点名是哪一段"
 has AF1 err '2000001 拍' "AF1 说清这一段一个人要多少拍"
+has AF1 err '47 B 一步折合约 179 MB' "AF1 把步数折成内存量级（只说步数等于没量感）"
+has AF1 err '上限 2000000 步（同样折合约 90 MB）' "AF1 上限也折成 MB，与实测 92,160 kB 对得上"
 has AF1 err '`--period` 放疏或缩短段长' "AF1 给退路"
 hasnt AF1 err 'panicked' "AF1 不许 panic"
 af1_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -619,6 +621,7 @@ run AF2 collect --script "$TMP/long128c.txt" --beats-out "$TMP/af2b.txt" --windo
 rc_is AF2 2 "AF2 更长的段同样被拒"
 has AF2 err '5000001 拍' "AF2 拍数按段长 ÷ 周期现算"
 has AF2 err '10000004 步' "AF2 把整张计划的步数写出来"
+has AF2 err '约 448 MB' "AF2 更长的段折算的内存也跟着长"
 run AF3 collect --script "$TMP/long128.txt" --beats-out "$TMP/af3b.txt" --windows-out "$TMP/af3w.txt" --period 25
 rc_is AF3 2 "AF3 同一份脚本换到 25 ms 周期就在限内（退 2 是 Linux 不驱动光标）"
 hasnt AF3 err '超过上限' "AF3 不许把限内的踩成超限"

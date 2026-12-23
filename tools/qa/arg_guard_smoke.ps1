@@ -558,6 +558,8 @@ HasErr '超过上限' 'AF1 说了超上限'
 HasErr '2000000' 'AF1 把上限数写出来'
 HasErr '段 `expand`' 'AF1 点名是哪一段'
 HasErr '2000001 拍' 'AF1 说清这一段一个人要多少拍'
+HasErr '47 B 一步折合约 179 MB' 'AF1 把步数折成内存量级（只说步数等于没量感）'
+HasErr '上限 2000000 步（同样折合约 90 MB）' 'AF1 上限也折成 MB，与实测 92,160 kB 对得上'
 HasErr '`--period` 放疏或缩短段长' 'AF1 给退路'
 HasntErr 'panicked' 'AF1 不许 panic'
 if ($sw.ElapsedMilliseconds -lt 1500) {
@@ -570,6 +572,7 @@ Run @('collect', '--script', $long128c, '--beats-out', (Join-Path $tmp 'af2b.txt
 RcIs 2 'AF2 更长的段同样被拒'
 HasErr '5000001 拍' 'AF2 拍数按段长 ÷ 周期现算'
 HasErr '10000004 步' 'AF2 把整张计划的步数写出来'
+HasErr '约 448 MB' 'AF2 更长的段折算的内存也跟着长'
 
 Run @('collect', '--script', $long128, '--beats-out', (Join-Path $tmp 'af3b.txt'), '--windows-out', (Join-Path $tmp 'af3w.txt'), '--period', '25') | Out-Null
 DesktopGate 'AF3 同一份脚本换到 25 ms 周期就在限内'

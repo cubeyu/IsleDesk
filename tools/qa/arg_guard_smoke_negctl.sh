@@ -524,7 +524,8 @@ if [ "$sub" = "collect" ]; then
     exit 9
   fi
   # 规模上限：真程序在铺网格之前按「段长 ÷ 周期」算步数，超 2,000,000 当场退 2。
-  # 坏法三种：不拦（照排）、拦了但把上限数写错、拦了但点名第一段（第一段自己没超）。
+  # 坏法四种：不拦（照排）、拦了但把上限数写错、拦了但点名第一段（第一段自己没超）、
+  # 拦了但只报步数不报内存（第一百三十一批：四百万步对人是没有量感的）。
   if [ "$mode" = "scaleno" ]; then
     echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（1 段 / 4000001 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
     exit 2
@@ -586,7 +587,12 @@ if [ "$sub" = "collect" ]; then
     over_cum=$(echo "$parsed" | cut -d' ' -f10)
   fi
   if [ "${over_cum:-0}" -gt 2000000 ]; then
-    echo "编不出时间表：段 \`$over_seg\` 一个人就要 $over_grid 拍（$pp ms 一拍、$over_span ms 一段），整张计划要排 $over_cum 步，超过上限 2000000 步：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；把 \`--period\` 放疏或缩短段长再试" >&2
+    mb=$(( (over_cum * 47 + 524288) / 1048576 ))
+    if [ "$mode" = "scalenomb" ]; then
+      echo "编不出时间表：段 \`$over_seg\` 一个人就要 $over_grid 拍（$pp ms 一拍、$over_span ms 一段），整张计划要排 $over_cum 步，超过上限 2000000 步：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；把 \`--period\` 放疏或缩短段长再试" >&2
+    else
+      echo "编不出时间表：段 \`$over_seg\` 一个人就要 $over_grid 拍（$pp ms 一拍、$over_span ms 一段），整张计划要排 $over_cum 步、按实测约 47 B 一步折合约 $mb MB，超过上限 2000000 步（同样折合约 90 MB）：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；把 \`--period\` 放疏或缩短段长再试" >&2
+    fi
     exit 2
   fi
   echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（${nsegs:-2} 段 / ${steps_n:-100} 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
@@ -737,10 +743,11 @@ expect_red periodwide 'AD3 上界外面也点名区间'
 expect_red leadnone 'AE1 --lead u64::MAX 退 9 而不是 panic 101'
 expect_red leadpanic 'AE1 不许 panic'
 expect_red leadwide 'AE1 点名区间 125…60000（周期 25 时）'
-# 规模上限：不拦（照排 400 万步）、上限数写错，两种都得红在预期那条。
+# 规模上限：不拦（照排 400 万步）、上限数写错、只说步数不说内存，都得红在预期那条。
 expect_red scaleno 'AF1 说了超上限'
 expect_red scalebig 'AF1 把上限数写出来'
 expect_red scalefirst 'AF5 点名把它推过去的那一段'
+expect_red scalenomb 'AF1 把步数折成内存量级'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

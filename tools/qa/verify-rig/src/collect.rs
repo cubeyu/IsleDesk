@@ -71,12 +71,29 @@ pub const LATE_ABORT_MS: u64 = 50;
 /// 都大得多（`drill --period 5` 现场生成只有 1,756 步），又不至于把内存排爆。
 pub const MAX_STEPS: u64 = 2_000_000;
 
-/// 规模超限时的那句话：点名哪一段、它一个人要多少拍、整张计划加起来多少步。
+/// 一步在峰值里摊到的字节数。第一百二十九批同一形态单段脚本实测（Linux debug、
+/// `--period 5`、读 `VmHWM`）：1,999,995 步涨 92,160 kB − 401 步的 1,280 kB ≈ 47 B/步。
+/// 口径是上界：含稳定排序那趟 `len/2` 个 `Step` 的临时块摊销，不是净占用。
+pub const BYTES_PER_STEP: u64 = 47;
+
+/// 把步数折成 MB（1 MiB = 1,048,576 B，四舍五入）。只用来把「步」翻成读者有感觉的量级，
+/// 不是净占用；`u64::MAX` 也不会溢出（先 saturating 再除）。
+pub fn mb_of_steps(steps: u64) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    steps.saturating_mul(BYTES_PER_STEP).saturating_add(MIB / 2) / MIB
+}
+
+/// 规模超限时的那句话：点名哪一段、它一个人要多少拍、整张计划加起来多少步、折合多少内存。
+///
+/// 只说步数不够——四百万步对人是没有量感的，读者不知道那是一百多 MB 还是四十 GB。
 fn steps_over_note(seg: &str, n_grid: u64, period_ms: u32, span: u64, planned: u64) -> String {
     format!(
         "段 `{seg}` 一个人就要 {n_grid} 拍（{period_ms} ms 一拍、{span} ms 一段），整张计划要排 \
-         {planned} 步，超过上限 {MAX_STEPS} 步：整张计划先在内存里排完才开跑，再多就不是量宽、\
-         而是量内存了；把 `--period` 放疏或缩短段长再试"
+         {planned} 步、按实测约 {BYTES_PER_STEP} B 一步折合约 {} MB，超过上限 {MAX_STEPS} 步\
+         （同样折合约 {} MB）：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；\
+         把 `--period` 放疏或缩短段长再试",
+        mb_of_steps(planned),
+        mb_of_steps(MAX_STEPS)
     )
 }
 
@@ -826,6 +843,19 @@ mod tests {
     }
 
     #[test]
+    fn 内存折算按实测四十七字节一步() {
+        // 上限那一档：2,000,000 × 47 B = 94,000,000 B ≈ 89.6 MiB，四舍五入 90 —— 与
+        // 第一百二十九批量的 92,160 kB（90 MB）对得上。
+        assert_eq!(mb_of_steps(MAX_STEPS), 90);
+        assert_eq!(mb_of_steps(4_000_002), 179);
+        // 小数目不能瞎凑成一 MB：1,000 步才 47 kB，折算是 0。
+        assert_eq!(mb_of_steps(1_000), 0);
+        assert_eq!(mb_of_steps(0), 0);
+        // 顶到 64 位上沿也不许溢出：先饱和再除。
+        assert!(mb_of_steps(u64::MAX) > 0);
+    }
+
+    #[test]
     fn 规模超限文案点名段名拍数与上限() {
         let note = steps_over_note("sweep", 2_000_001, 5, 10_000_000, 4_000_002);
         for want in [
@@ -835,6 +865,9 @@ mod tests {
             "10000000 ms 一段",
             "4000002 步",
             "2000000 步",
+            "47 B",
+            "约 179 MB",
+            "约 90 MB",
         ] {
             assert!(note.contains(want), "缺 {want}：{note}");
         }
