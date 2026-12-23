@@ -505,11 +505,11 @@ Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir'
 RcIs 9 'AE3 --lead 60001 退 9'
 HasErr '真要卡某个时刻' 'AE3 上限要说清「这不是另一件事」'
 
-Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae4ev'), '--lead', '125') | Out-Null
+Run (@('drill') + $rect + @('--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae4ev'), '--lead', '125') + $screen) | Out-Null
 DesktopGate 'AE4 下界 125 ms 本身能收（退的是没批准那道闸）'
 HasntErr '出了区间' 'AE4 不许把下界判成出界'
 
-Run @('drill', '--rect', '864,0,192,36', '--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae5ev'), '--lead', '60000') | Out-Null
+Run (@('drill') + $rect + @('--hover-log', $hover, '--evidence-dir', (Join-Path $tmp 'ae5ev'), '--lead', '60000') + $screen) | Out-Null
 DesktopGate 'AE5 上界 60000 ms 本身能收（退的是没批准那道闸）'
 HasntErr '出了区间' 'AE5 不许把上界判成出界'
 
