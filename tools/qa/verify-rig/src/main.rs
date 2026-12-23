@@ -832,13 +832,15 @@ fn script_cli(args: &[String]) -> i32 {
     let Some(rect_text) = arg_value(args, "--rect") else {
         eprintln!(
             "用法：verify-rig script --rect <x,y,w,h> [--segs expand,collapse,sweep,blip]\n\
-                        [--base 1000] [--park left|right] [--out <路径文件>]\n\
+                        [--base 1000] [--park left|right] [--screen <x,y,w,h>] [--out <路径文件>]\n\
              \n\
              --rect   岛体静息矩形（屏幕物理像素，右开下开）：岛心与停车点全由它推出来\n\
              --segs   段名，逗号分隔、顺序保留、不许重复；默认全部四段（expand,collapse,sweep,blip）\n\
              --base   第一段的绝对毫秒名义起点（默认 1000）。真跑 `drill` 会把整条时间线重定到「现在 + lead」；\n\
                       直接跑 `collect` 才要自己填成当前 GetTickCount64 的未来值\n\
              --park   停车侧；不给就取左边，左边出屏才换右边。明确要 left 而左边出屏直接报错，不悄悄改边\n\
+             --screen 屏幕矩形（物理像素，右开下开）。给了就校验停车点落在屏内：贴右缘的岛右停车点会\n\
+                      整块落到屏外、真光标被夹回屏内最后一列而「划出去」根本没发生。不给只按非负校验\n\
              --out    写到文件；不给就打到 stdout（人看的账走 stderr，不污染管道）\n\
              \n\
              坐标与段内相对毫秒都由矩形与段长算，不用手写绝对毫秒。生成即自检：正文解不回原段数、\n\
@@ -884,7 +886,17 @@ fn script_cli(args: &[String]) -> i32 {
             }
         },
     };
-    let script = match verify_rig::script::generate(rect, base, &segs, park) {
+    let screen = match arg_value(args, "--screen") {
+        None => None,
+        Some(v) => match verify_rig::cursor::Rect::parse(&v) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("--screen `{v}` 解不开：{e}");
+                return 2;
+            }
+        },
+    };
+    let script = match verify_rig::script::generate_within(rect, base, &segs, park, screen) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("生成失败：{e}");

@@ -157,18 +157,54 @@ pub struct Geometry {
     pub inside_y: i32,
     pub out_x: i32,
     pub park: Park,
+    /// 给了屏幕范围才做「停车点落在屏内」的校验；不给就是老行为。
+    pub screen: Option<Rect>,
 }
 
 impl Geometry {
-    /// 按矩形算。`park` 给了就按它，没给就选左边 —— 左边出屏（`x - 240 < 0`）才换右边。
+    /// 按矩形算，不知道屏幕多大。`park` 给了就按它，没给就选左边 —— 左边出屏（`< 0`）才换右边。
+    ///
+    /// 只知道「坐标不能是负的」，不知道屏有多宽，所以右停车点跑到屏幕右侧外面这件事这里
+    /// 看不见；要连右边一起校验，用 [`Geometry::of_within`] 把屏幕范围一起传进来。
+    pub fn of(rect: Rect, park: Option<Park>) -> Result<Self, String> {
+        Self::of_within(rect, park, None)
+    }
+
+    /// 同上，但知道屏幕范围（物理像素，右开下开）时连「停车点在屏内」一起校验。
+    ///
+    /// 为什么必须校验右边：岛贴着屏幕右缘时右停车点是 `x + w + 240`，可能整块落到屏外。
+    /// Windows 会把光标夹回最后一个像素 —— 那个像素往往还压在岛上，于是「划出去」这一步
+    /// 根本没有发生，几何却按屏外坐标算了一套进出，对账两边对不上，而错的地方看不出是坐标
+    /// 错的。左边同理，只是左边恰好有「负坐标」这个更早的哨兵。
     ///
     /// 换边只在「没指定」时发生：人明确要 left 而左边出屏，报错比悄悄改边好 —— 脚本里的
     /// 坐标是证据的一部分，改了就解释不清这一段到底怎么走的。
-    pub fn of(rect: Rect, park: Option<Park>) -> Result<Self, String> {
+    pub fn of_within(rect: Rect, park: Option<Park>, screen: Option<Rect>) -> Result<Self, String> {
+        if OUTSIDE_PX <= 0 {
+            return Err(format!(
+                "OUTSIDE_PX 必须是正数（实得 {OUTSIDE_PX}）：否则停车点落在岛上"
+            ));
+        }
         let inside_x = rect.x + rect.w / 2;
         let inside_y = rect.y + rect.h / 2;
         let left = rect.x - OUTSIDE_PX;
         let right = rect.x + rect.w + OUTSIDE_PX;
+        if let Some(s) = screen {
+            if rect.x < s.x
+                || rect.x + rect.w > s.x + s.w
+                || rect.y < s.y
+                || rect.y + rect.h > s.y + s.h
+            {
+                return Err(format!(
+                    "岛矩形 {},{},{},{} 不在屏幕 {},{},{},{} 内：坐标本身就不对",
+                    rect.x, rect.y, rect.w, rect.h, s.x, s.y, s.w, s.h
+                ));
+            }
+        }
+        let fits = |x: i32| match screen {
+            None => x >= 0,
+            Some(s) => x >= s.x && x < s.x + s.w,
+        };
         let park = match park {
             Some(Park::Left) if left < 0 => {
                 return Err(format!(
@@ -176,9 +212,30 @@ impl Geometry {
                     rect.x
                 ));
             }
+            Some(Park::Left) if !fits(left) => {
+                return Err(format!(
+                    "左边停车点 x={left} 在屏幕外（屏 {}…{}）：换 right 再跑，或者把岛挪回来",
+                    screen.map(|s| s.x).unwrap_or(0),
+                    screen.map(|s| s.x + s.w).unwrap_or(0)
+                ));
+            }
+            Some(Park::Right) if !fits(right) => {
+                return Err(format!(
+                    "右边停车点 x={right} 在屏幕外（屏 {}…{}）：换 left 再跑，或者把岛挪回来",
+                    screen.map(|s| s.x).unwrap_or(0),
+                    screen.map(|s| s.x + s.w).unwrap_or(0)
+                ));
+            }
             Some(p) => p,
-            None if left >= 0 => Park::Left,
-            None => Park::Right,
+            None if fits(left) => Park::Left,
+            None if fits(right) => Park::Right,
+            None => {
+                return Err(format!(
+                    "两侧停车点都出屏：left={left} right={right}（屏 {}…{}）：岛太宽或者位置不对",
+                    screen.map(|s| s.x).unwrap_or(0),
+                    screen.map(|s| s.x + s.w).unwrap_or(0)
+                ));
+            }
         };
         let out_x = match park {
             Park::Left => left,
@@ -189,6 +246,7 @@ impl Geometry {
             inside_y,
             out_x,
             park,
+            screen,
         })
     }
 }
@@ -245,13 +303,24 @@ pub fn paths(
     segs: &[Seg],
     park: Option<Park>,
 ) -> Result<Vec<Path>, String> {
+    paths_within(rect, base_ms, segs, park, None)
+}
+
+/// 同上，带屏幕范围：停车点落在屏内才算排得出来。
+pub fn paths_within(
+    rect: Rect,
+    base_ms: u64,
+    segs: &[Seg],
+    park: Option<Park>,
+    screen: Option<Rect>,
+) -> Result<Vec<Path>, String> {
     if base_ms == 0 {
         return Err("`base=` 不能是 0：0 是「没写」，`plan` 会拒".to_string());
     }
     if segs.is_empty() {
         return Err("一段都没有".to_string());
     }
-    let geo = Geometry::of(rect, park)?;
+    let geo = Geometry::of_within(rect, park, screen)?;
     let mut out = Vec::with_capacity(segs.len());
     let mut at = base_ms;
     for seg in segs {
@@ -268,6 +337,8 @@ pub struct Script {
     pub text: String,
     pub geo: Geometry,
     pub paths: Vec<Path>,
+    /// 校验过停车点在屏内时留着屏幕范围，没校验就是 `None`。
+    pub screen: Option<Rect>,
 }
 
 impl Script {
@@ -280,8 +351,12 @@ impl Script {
             .map(|p| p.base_ms + p.span_ms())
             .max()
             .unwrap_or(0);
+        let screen = match self.screen {
+            None => "（未给屏幕，停车点只按非负校验）".to_string(),
+            Some(s) => format!("（已在屏 {},{},{},{} 内校验）", s.x, s.y, s.w, s.h),
+        };
         format!(
-            "{} 段 / {}…{} 绝对毫秒（共 {} ms）/ 岛心 ({}, {}) / 停车侧 {} (x={})",
+            "{} 段 / {}…{} 绝对毫秒（共 {} ms）/ 岛心 ({}, {}) / 停车侧 {} (x={}){}",
             self.paths.len(),
             from,
             to,
@@ -289,7 +364,8 @@ impl Script {
             self.geo.inside_x,
             self.geo.inside_y,
             self.geo.park.word(),
-            self.geo.out_x
+            self.geo.out_x,
+            screen
         )
     }
 
@@ -330,16 +406,37 @@ pub fn generate(
     segs: &[Seg],
     park: Option<Park>,
 ) -> Result<Script, String> {
-    let paths = paths(rect, base_ms, segs, park)?;
+    generate_within(rect, base_ms, segs, park, None)
+}
+
+/// 同上，带屏幕范围：停车点落到屏外直接报错，不出货。
+///
+/// 校验放在生成这一层而不是事后补一遍：脚本一旦写出去就会被 `drill` 拿去驱真光标，
+/// 屏外坐标在真机上只会表现成「划出没发生」，不会表现成「参数错了」。
+pub fn generate_within(
+    rect: Rect,
+    base_ms: u64,
+    segs: &[Seg],
+    park: Option<Park>,
+    screen: Option<Rect>,
+) -> Result<Script, String> {
+    let paths = paths_within(rect, base_ms, segs, park, screen)?;
+    let geo = Geometry::of_within(rect, park, screen)?;
     let mut text = format!(
         "# verify-rig script 生成：岛矩形 {},{},{},{}；停车侧 {}；段 {}\n",
         rect.x,
         rect.y,
         rect.w,
         rect.h,
-        Geometry::of(rect, park)?.park.word(),
+        geo.park.word(),
         segs.iter().map(|s| s.name()).collect::<Vec<_>>().join(",")
     );
+    if let Some(s) = screen {
+        text.push_str(&format!(
+            "# 屏幕 {},{},{},{}：停车点 x={} 已校验落在屏内\n",
+            s.x, s.y, s.w, s.h, geo.out_x
+        ));
+    }
     text.push_str("# base 是名义起点，真机由 drill 重定基线；直接跑 collect 要自己填 --base\n");
     for path in &paths {
         for (i, p) in path.points.iter().enumerate() {
@@ -361,8 +458,9 @@ pub fn generate(
     }
     Ok(Script {
         text,
-        geo: Geometry::of(rect, park)?,
+        geo,
         paths: back,
+        screen,
     })
 }
 
@@ -558,5 +656,151 @@ mod tests {
             assert!(pair[0].to_ms <= pair[1].from_ms);
         }
         assert!(plan.moves() >= plan.samples() / 4, "{}", plan.summary());
+    }
+
+    // ---- 停车点在屏内：左边靠「负坐标」挡，右边过去没人挡 ----
+
+    fn screen(w: i32, h: i32) -> Rect {
+        Rect::new(0, 0, w, h).expect("屏幕")
+    }
+
+    /// 岛贴左缘 → 自动换右边，但右边也得在屏内才算数。
+    fn 贴左缘() -> Rect {
+        Rect::new(10, 0, 192, 36).expect("矩形")
+    }
+
+    /// 岛贴右缘（2560 宽屏）：岛自己正好落在 2368…2560，右停车点 2368+192+240 = 2800 整块在屏外。
+    fn 贴右缘() -> Rect {
+        Rect::new(2_368, 0, 192, 36).expect("矩形")
+    }
+
+    #[test]
+    fn 两侧停车点都在岛外且距离正好一个常量() {
+        let r = rect();
+        let left = Geometry::of(r, Some(Park::Left)).expect("左边");
+        assert_eq!(left.out_x, r.x - OUTSIDE_PX);
+        assert!(!r.contains(left.out_x, left.inside_y));
+        let right = Geometry::of(r, Some(Park::Right)).expect("右边");
+        assert_eq!(right.out_x, r.x + r.w + OUTSIDE_PX);
+        assert!(!r.contains(right.out_x, right.inside_y));
+    }
+
+    #[test]
+    fn 划过段首末同一点_中途不换边() {
+        let geo = Geometry::of(rect(), None).expect("几何");
+        let pts = points(Seg::Sweep, &geo);
+        assert_eq!(pts.len(), 3, "{pts:?}");
+        assert_eq!((pts[0].1, pts[0].2), (pts[2].1, pts[2].2), "首末换边了");
+        assert_eq!(pts[0].1, geo.out_x);
+        assert!(rect().contains(pts[1].1, pts[1].2), "中点不在岛上");
+        assert!(!rect().contains(pts[0].1, pts[0].2));
+    }
+
+    #[test]
+    fn 给屏时右停车点出界直接报错() {
+        let err = generate_within(
+            贴右缘(),
+            LEAD_MS,
+            &all(),
+            Some(Park::Right),
+            Some(screen(2_560, 1_440)),
+        )
+        .expect_err("该拒");
+        assert!(err.contains("右边停车点"), "{err}");
+        assert!(err.contains("屏幕外"), "{err}");
+        assert!(err.contains("2800"), "{err}");
+    }
+
+    #[test]
+    fn 给屏时左边停车点出界也报错_不只是负坐标那一条() {
+        // 屏不从 0 起（副屏挂在主屏右边）：左停车点 60 不是负数，但仍落在屏起点 200 左边。
+        // 「负坐标」那条哨兵在这里够不着，得靠 fits 拦。
+        let island = Rect::new(300, 0, 192, 36).expect("矩形");
+        let s = Rect::new(200, 0, 800, 600).expect("屏");
+        let err = generate_within(island, LEAD_MS, &[Seg::Expand], Some(Park::Left), Some(s))
+            .expect_err("该拒");
+        assert!(err.contains("左边停车点 x=60"), "{err}");
+        assert!(err.contains("屏幕外"), "{err}");
+        // 同一条输入换 right：右停车点 732 在屏内，该成。
+        let ok = generate_within(island, LEAD_MS, &[Seg::Expand], Some(Park::Right), Some(s))
+            .expect("右边在屏内");
+        assert_eq!(ok.geo.out_x, 732);
+    }
+
+    #[test]
+    fn 自动换边时右停车点必须也在屏内() {
+        let ok = generate_within(贴左缘(), LEAD_MS, &all(), None, Some(screen(600, 200)))
+            .expect("右边在屏内，该成");
+        assert_eq!(ok.geo.park, Park::Right);
+        assert!(ok.geo.out_x < 600);
+
+        let narrow = Rect::new(10, 0, 192, 36).expect("矩形"); // 右停车点 442 > 400
+        let err = generate_within(narrow, LEAD_MS, &all(), None, Some(screen(400, 200)))
+            .expect_err("该拒");
+        assert!(err.contains("两侧停车点都出屏"), "{err}");
+        assert!(err.contains("right=442"), "{err}");
+    }
+
+    #[test]
+    fn 岛矩形本身不在屏内时报错() {
+        let err = generate_within(rect(), LEAD_MS, &all(), None, Some(screen(800, 600)))
+            .expect_err("该拒");
+        assert!(err.contains("岛矩形"), "{err}");
+        assert!(err.contains("不在屏幕"), "{err}");
+        // 竖直方向同样管：岛 y=700 而屏高 600。
+        let low = Rect::new(100, 700, 192, 36).expect("矩形");
+        let err2 = generate_within(low, LEAD_MS, &all(), None, Some(screen(2_560, 600)))
+            .expect_err("该拒");
+        assert!(err2.contains("不在屏幕"), "{err2}");
+    }
+
+    #[test]
+    fn 校验屏不改坐标_只加一条约束() {
+        let without = Geometry::of_within(rect(), None, None).expect("无屏");
+        let with = Geometry::of_within(rect(), None, Some(screen(2_560, 1_440))).expect("有屏");
+        assert_eq!(with.inside_x, without.inside_x);
+        assert_eq!(with.inside_y, without.inside_y);
+        assert_eq!(with.out_x, without.out_x);
+        assert_eq!(with.park, without.park);
+        assert!(without.screen.is_none());
+        assert_eq!(with.screen, Some(screen(2_560, 1_440)));
+    }
+
+    #[test]
+    fn 不给屏时右边只按非负校验_老行为不变() {
+        // 这就是旧口径留下的缺口：贴右缘的岛，右停车点 2800 在 2560 宽的屏外，但生成器不知道屏多宽。
+        let s = generate(贴右缘(), LEAD_MS, &[Seg::Sweep], Some(Park::Right)).expect("旧行为放行");
+        assert_eq!(s.geo.out_x, 2_800);
+        assert_eq!(s.screen, None);
+        // 给了屏就拦住同一份输入 —— 两条断言一起钉住「新校验确实在起作用」。
+        assert!(generate_within(
+            贴右缘(),
+            LEAD_MS,
+            &[Seg::Sweep],
+            Some(Park::Right),
+            Some(screen(2_560, 1_440))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn 正文头两行注释带上屏幕与停车侧() {
+        let s = generate_within(
+            rect(),
+            LEAD_MS,
+            &[Seg::Expand],
+            None,
+            Some(screen(2_560, 1_440)),
+        )
+        .expect("生成");
+        let head: Vec<&str> = s.text.lines().take(3).collect();
+        assert!(head[0].contains("停车侧 left"), "{:?}", head[0]);
+        assert!(head[1].contains("屏幕 0,0,2560,1440"), "{:?}", head[1]);
+        assert!(head[1].contains("x=624"), "{:?}", head[1]);
+        // 注释行不进解析：解回来还是一段。
+        assert_eq!(cursor::parse_paths(&s.text).expect("解得开").len(), 1);
+        // 没给屏时不写那一行。
+        let bare = gen_default();
+        assert!(!bare.text.contains("屏幕 "), "{}", bare.text);
     }
 }
