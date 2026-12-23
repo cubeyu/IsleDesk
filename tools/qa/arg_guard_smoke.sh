@@ -519,6 +519,38 @@ run AC6 script --rect 864,0,192,36 --screen= --out "$TMP/ac6.txt"
 rc_is AC6 9 "AC6 --screen= 也归等号空值闸"
 hasnt AC6 err '认的值' "AC6 --screen 也不许编「认哪些值」"
 
+# ---- AD：采样周期越界在命令行就拦，且不许被文件错遮住 ----
+# 第一百二十五批实测：`--period 3` 要走到 `collect::plan` 才报，退 2；而 `collect` 是先读
+# 脚本文件，`--period 0` 配上不存在的脚本时只报「读不了 …」，周期越界一个字没提 —— 参数错
+# 被文件错整个遮住。同一件事 `--tol` 在命令行解完就退 9，两处口径不一。
+# 这一批把区间提到命令行，排在读文件、取屏、生成、建证据目录之前。
+printf 'seg=expand\tbase=1000\tt=0\tx=624\ty=18\nseg=expand\tbase=1000\tt=800\tx=864\ty=18\n' >"$TMP/path126.txt"
+run AD1 collect --script "$TMP/nope126.txt" --beats-out "$TMP/ad1b.txt" --windows-out "$TMP/ad1w.txt" --period 0
+rc_is AD1 9 "AD1 --period 0 退 9"
+has AD1 err '出了区间' "AD1 说了出区间"
+has AD1 err '5…1000' "AD1 点名区间 5…1000"
+hasnt AD1 err '读不了' "AD1 参数错不许被文件错遮住"
+run AD2 collect --script "$TMP/path126.txt" --beats-out "$TMP/ad2b.txt" --windows-out "$TMP/ad2w.txt" --period 3
+rc_is AD2 9 "AD2 --period 3 退 9"
+hasnt AD2 err '编不出时间表' "AD2 不许等到编时间表才说"
+run AD3 collect --script "$TMP/path126.txt" --beats-out "$TMP/ad3b.txt" --windows-out "$TMP/ad3w.txt" --period 1001
+rc_is AD3 9 "AD3 --period 1001 退 9"
+has AD3 err '5…1000' "AD3 上界外面也点名区间"
+run AD4 drill --hover-log "$TMP/hover.log" --rect 864,0,192,36 --evidence-dir "$TMP/evAD4" --period 3
+rc_is AD4 9 "AD4 drill --period 3 退 9"
+if [ -e "$TMP/evAD4" ]; then
+  no "AD4 参数错却先把证据目录建起来了"
+else
+  ok "AD4 参数错时证据目录一项没建"
+fi
+hasnt AD4 err '坐标框架' "AD4 不许先取屏、生成脚本再报参数错"
+run AD5 collect --script "$TMP/path126.txt" --beats-out "$TMP/ad5b.txt" --windows-out "$TMP/ad5w.txt" --period 5
+rc_is AD5 2 "AD5 下界 5 ms 本身能收（退 2 是 Linux 不驱动光标）"
+hasnt AD5 err '出了区间' "AD5 不许把下界判成出界"
+run AD6 collect --script "$TMP/path126.txt" --beats-out "$TMP/ad6b.txt" --windows-out "$TMP/ad6w.txt" --period 1000
+rc_is AD6 2 "AD6 上界 1000 ms 本身能收（退 2 是 Linux 不驱动光标）"
+hasnt AD6 err '出了区间' "AD6 不许把上界判成出界"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

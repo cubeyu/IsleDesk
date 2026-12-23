@@ -434,6 +434,42 @@ Run (@('script') + $rect + @('--screen=', '--out', $ac6)) | Out-Null
 RcIs 9 'AC6 --screen= 也归等号空值闸'
 HasntErr '认的值' 'AC6 --screen 也不许编「认哪些值」'
 
+# ---- AD：采样周期越界在命令行就拦，且不许被文件错遮住 ----
+# 第一百二十五批实测：`--period 3` 要走到 `collect::plan` 才报、退 2；`collect` 又是先读脚本，
+# `--period 0` 配不存在的脚本只报「读不了 …」。同一件事 `--tol` 在命令行解完就退 9。
+$path126 = Join-Path $tmp 'path126.txt'
+Set-Content -LiteralPath $path126 -Value @(
+  "seg=expand`tbase=1000`tt=0`tx=624`ty=18",
+  "seg=expand`tbase=1000`tt=800`tx=864`ty=18"
+) -Encoding utf8
+Run @('collect', '--script', (Join-Path $tmp 'nope126.txt'), '--beats-out', (Join-Path $tmp 'ad1b.txt'), '--windows-out', (Join-Path $tmp 'ad1w.txt'), '--period', '0') | Out-Null
+RcIs 9 'AD1 --period 0 退 9'
+HasErr '出了区间' 'AD1 说了出区间'
+HasErr '5…1000' 'AD1 点名区间 5…1000'
+HasntErr '读不了' 'AD1 参数错不许被文件错遮住'
+
+Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad2b.txt'), '--windows-out', (Join-Path $tmp 'ad2w.txt'), '--period', '3') | Out-Null
+RcIs 9 'AD2 --period 3 退 9'
+HasntErr '编不出时间表' 'AD2 不许等到编时间表才说'
+
+Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad3b.txt'), '--windows-out', (Join-Path $tmp 'ad3w.txt'), '--period', '1001') | Out-Null
+RcIs 9 'AD3 --period 1001 退 9'
+HasErr '5…1000' 'AD3 上界外面也点名区间'
+
+$ad4ev = Join-Path $tmp 'ad4ev'
+Run @('drill', '--hover-log', (Join-Path $tmp 'ad4.log'), '--rect', '864,0,192,36', '--evidence-dir', $ad4ev, '--period', '3') | Out-Null
+RcIs 9 'AD4 drill --period 3 退 9'
+if (Test-Path -LiteralPath $ad4ev) { Bad 'AD4 参数错却先把证据目录建起来了' } else { Ok 'AD4 参数错时证据目录一项没建' }
+HasntErr '坐标框架' 'AD4 不许先取屏、生成脚本再报参数错'
+
+Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad5b.txt'), '--windows-out', (Join-Path $tmp 'ad5w.txt'), '--period', '5') | Out-Null
+RcIs 2 'AD5 下界 5 ms 本身能收（退 2 是平台闸）'
+HasntErr '出了区间' 'AD5 不许把下界判成出界'
+
+Run @('collect', '--script', $path126, '--beats-out', (Join-Path $tmp 'ad6b.txt'), '--windows-out', (Join-Path $tmp 'ad6w.txt'), '--period', '1000') | Out-Null
+RcIs 2 'AD6 上界 1000 ms 本身能收（退 2 是平台闸）'
+HasntErr '出了区间' 'AD6 不许把上界判成出界'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

@@ -44,6 +44,14 @@ pub const MIN_PERIOD_MS: u32 = 5;
 /// 周期上限：比这更疏，展开曲线只剩几拍，「到宽 480 用了多久」就没有分辨率了。
 pub const MAX_PERIOD_MS: u32 = 1_000;
 
+/// 采样周期是否落在能排开的区间里（[`MIN_PERIOD_MS`]…[`MAX_PERIOD_MS`]）。
+///
+/// CLI 层拿它先拦一道（越界退 9，与 `--tol` 同一套口径）；[`plan`] 里也还留着那道，
+/// 库层自己得站得住 —— 别的调用点绕过命令行时，不该编出一张排不开的时间表。
+pub fn period_in_range(period_ms: u32) -> bool {
+    (MIN_PERIOD_MS..=MAX_PERIOD_MS).contains(&period_ms)
+}
+
 /// 迟到上限：两拍。超过它，这次采到的曲线已经与脚本声明的窗口错开，宁可中止。
 pub const LATE_ABORT_MS: u64 = 50;
 
@@ -120,7 +128,7 @@ impl Plan {
 /// 段只有一个点（窗口长度为零，`compose` 会按空窗口拒）、两段绝对窗口重叠（各自 `base` 不同，
 /// 段内相对不重叠也可能在真钟上撞车 —— 同一拍落进两段，两段判据不同，谁也说不清验的是哪条）。
 pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
-    if !(MIN_PERIOD_MS..=MAX_PERIOD_MS).contains(&period_ms) {
+    if !period_in_range(period_ms) {
         return Err(format!(
             "采样周期 {period_ms} ms 越界：只接受 {MIN_PERIOD_MS}…{MAX_PERIOD_MS} ms"
         ));

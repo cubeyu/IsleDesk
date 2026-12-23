@@ -416,6 +416,37 @@ if has_flag --tol "$@"; then
   fi
 fi
 
+# ---- 采样周期 ----
+# 真程序在 `--period` 解完就拦，排在读脚本、取屏、生成、建证据目录之前；上一版把它留在库层，
+# `collect` 先读脚本 → 「读不了」把参数错整个遮住。假 exe 的坏法就照这个顺序造。
+if [ "$mode" != "periodnone" ] && has_flag --period "$@"; then
+  p=$(val --period "$@")
+  if [ "$mode" = "periodlate" ]; then
+    sp=$(val --script "$@")
+    if [ -n "$sp" ] && [ ! -f "$sp" ]; then
+      echo "读不了 \`$sp\`：No such file or directory (os error 2)" >&2
+    fi
+    ev0=$(val --evidence-dir "$@")
+    [ -n "$ev0" ] && mkdir -p "$ev0"
+    [ "$sub" = "drill" ] && echo "坐标框架：现场生成，没给 \`--screen\`，自动取屏也取不到" >&2
+  fi
+  case "$p" in
+    ''|*[!0-9]*)
+      echo "--period \`$p\` 不是非负整数：invalid digit found in string" >&2
+      exit 9
+      ;;
+  esac
+  if [ "$mode" = "periodwide" ]; then
+    if [ "$p" -lt 1 ] || [ "$p" -gt 1000 ]; then
+      echo "--period \`$p\` 出了区间 1…1000：采样周期越界" >&2
+      exit 9
+    fi
+  elif [ "$p" -lt 5 ] || [ "$p" -gt 1000 ]; then
+    echo "--period \`$p\` 出了区间 5…1000：比 5 ms 还密，Windows 默认定时器（15.6 ms 一拍）排不开，只会整段迟到；比 1000 ms 还疏，展开曲线只剩几拍，「到宽 480 用了多久」就没有分辨率了" >&2
+    exit 9
+  fi
+fi
+
 # ---- 段名 ----
 tokens() {
   printf '%s' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true
@@ -450,6 +481,11 @@ if has_flag --segs "$@"; then
     exit 2
   fi
   segs=$(printf '%s\n' "$toks" | tr '\n' ' ' | sed 's/ *$//')
+fi
+
+if [ "$sub" = "collect" ]; then
+  echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（2 段 / 100 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
+  exit 2
 fi
 
 if [ "$sub" = "drill" ]; then
@@ -565,6 +601,13 @@ expect_red empnopos 'AB1 点名是哪个开关、第几个参数'
 expect_red enumnone 'AC1 补回「认哪些值」那一行'
 expect_red enumnone 'AC3 缺值时也给段名清单'
 expect_red enumwrong 'AC1 四个段名一个不少'
+# 采样周期：不拦（退回库层）、拦得太晚（先读文件 / 先建证据目录）、区间写宽，都得红。
+expect_red periodnone 'AD1 --period 0 退 9'
+expect_red periodnone 'AD2 --period 3 退 9'
+expect_red periodlate 'AD1 参数错不许被文件错遮住'
+expect_red periodlate 'AD4 参数错却先把证据目录建起来了'
+expect_red periodwide 'AD1 点名区间 5…1000'
+expect_red periodwide 'AD3 上界外面也点名区间'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

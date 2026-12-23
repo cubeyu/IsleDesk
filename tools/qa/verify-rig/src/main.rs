@@ -539,9 +539,29 @@ fn cursor_cli(args: &[String]) -> i32 {
     }
 }
 
+/// `--period` 出了区间时的那句话；区间内返回 `None`。
+///
+/// 与 `--tol` 同一套口径：命令行解完就拦、退 9。库里 [`verify_rig::collect::plan`] 那道留着
+/// 兜底，但走到那里时前面的活已经做了一半 —— `collect` 是先读脚本文件（读不到就报「读不了」，
+/// 参数错被文件错整个遮住），`drill` 是先取屏、生成脚本、往证据目录里落 `script.txt`。
+/// 参数错就该在动手之前说清。
+fn period_range_note(period_ms: u32) -> Option<String> {
+    if verify_rig::collect::period_in_range(period_ms) {
+        return None;
+    }
+    Some(format!(
+        "--period `{period_ms}` 出了区间 {}…{}：比 {} ms 还密，Windows 默认定时器（15.6 ms 一拍）\
+         排不开，只会整段迟到；比 {} ms 还疏，展开曲线只剩几拍，「到宽 480 用了多久」就没有分辨率了",
+        verify_rig::collect::MIN_PERIOD_MS,
+        verify_rig::collect::MAX_PERIOD_MS,
+        verify_rig::collect::MIN_PERIOD_MS,
+        verify_rig::collect::MAX_PERIOD_MS
+    ))
+}
+
 /// `collect`：③ 的采集器 —— 把脚本编成时间表，再在真桌面上挪光标、按周期量宽。
 ///
-/// 参数解不开 / 脚本解不开 / 编不出时间表 → 2；缺批准开关 → 3；缺参数 → 9；采完 → 0。
+/// 参数解不开 / 脚本解不开 / 编不出时间表 → 2；缺批准开关 → 3；缺参数或数值超范围 → 9；采完 → 0。
 ///
 /// 这一条与 `cursor` 分工：`cursor` 只算「按几何该看见什么」并可对账（不碰桌面，任何平台）；
 /// `collect` 是那个「谁去动光标」（只有 Windows 有 `SetCursorPos`）。
@@ -562,7 +582,7 @@ fn collect_cli(args: &[String]) -> i32 {
              \n\
              只有 Windows 能跑：Linux 上会解脚本、编时间表、打出来，然后退 2。\n\
              缺 `{APPROVE}` 退 3 —— 这一条会在桌面上真挪光标。\n\
-             退出码：0 采完 / 2 输入或环境解不开 / 3 没批准 / 9 缺参数"
+             退出码：0 采完 / 2 输入或环境解不开 / 3 没批准 / 9 缺参数、`--period` 出了 5…1000 或不是数"
         );
         return 9;
     };
@@ -576,6 +596,10 @@ fn collect_cli(args: &[String]) -> i32 {
             }
         },
     };
+    if let Some(note) = period_range_note(period) {
+        eprintln!("{note}");
+        return 9;
+    }
     let script_raw = match std::fs::read_to_string(&script) {
         Ok(t) => t,
         Err(e) => {
@@ -757,6 +781,10 @@ fn drill_cli(args: &[String]) -> i32 {
             }
         },
     };
+    if let Some(note) = period_range_note(period) {
+        eprintln!("{note}");
+        return 9;
+    }
     let lead = match arg_value(args, "--lead") {
         None => verify_rig::drill::DEFAULT_LEAD_MS,
         Some(v) => match v.parse::<u64>() {
@@ -1973,5 +2001,38 @@ mod tests {
         assert!(!looks_rect("864,0,192"));
         assert!(!looks_rect("a,b,c,d"));
         assert!(!looks_rect("/tmp/x.txt"));
+    }
+
+    #[test]
+    fn 周期越界在命令行就拦下并说清两头() {
+        for bad in [0u32, 3, 4, 1_001, 99_999] {
+            let note = period_range_note(bad).unwrap_or_else(|| format!("{bad} 越界却没拦"));
+            assert!(note.contains(&format!("`{bad}`")), "要点名给的值：{note}");
+            assert!(note.contains("5…1000"), "要点名区间：{note}");
+            assert!(note.contains("15.6"), "下限的理由是默认定时器：{note}");
+            assert!(note.contains("分辨率"), "上限的理由是分辨率：{note}");
+        }
+        for good in [5u32, 25, 999, 1_000] {
+            assert!(period_range_note(good).is_none(), "{good} 在区间里不该拦");
+        }
+    }
+
+    #[test]
+    fn 周期区间与库层那份是同一份() {
+        assert_eq!(verify_rig::collect::MIN_PERIOD_MS, 5);
+        assert_eq!(verify_rig::collect::MAX_PERIOD_MS, 1_000);
+        for ok in [5u32, 25, 1_000] {
+            assert!(verify_rig::collect::period_in_range(ok), "{ok} 该在区间里");
+        }
+        for bad in [0u32, 4, 1_001] {
+            assert!(
+                !verify_rig::collect::period_in_range(bad),
+                "{bad} 不该在区间里"
+            );
+        }
+        // 库层那道兜底也得还认这同一份区间：命令行绕过去时 `plan` 自己拦。
+        assert!(verify_rig::collect::plan(&[], 3)
+            .unwrap_err()
+            .contains("5…1000"));
     }
 }
