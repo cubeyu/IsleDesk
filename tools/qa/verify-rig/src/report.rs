@@ -52,19 +52,190 @@ pub fn needs_desktop_with(
     }
 }
 
+/// 控制台宽度按**显示列**算，不按 `char` 算：`{:<6}` 数的是字符数，「启窗」两个字的
+/// 显示宽是 4 列，于是表头和数据行的「结论」列会差一格；长证据行则交给 Windows 控制台
+/// 自己折，折出来的续行顶格，看起来像另一条证据。这里改成按显示列补空格 + 主动折行。
+///
+/// 折行宽取 100 列：`cmd.exe` 默认 80 列会自己折，但 100 是 PowerShell / Windows Terminal /
+/// Linux 终端共同装得下的宽度，且留出「一条证据折成两三行」的余量。
+const TABLE_COLS: usize = 100;
+/// 项名列宽（`A 启窗` 这类 6 列 + 两列余量）。
+const NAME_COLS: usize = 8;
+/// 结论列宽（`UNVERIFIED` 是 10 列）。
+const VERDICT_COLS: usize = 12;
+/// 证据行前缀 `        · `，10 列。
+const EVIDENCE_INDENT: usize = 10;
+
 pub fn print_table(reports: &[Report]) {
-    println!("{:<6}{:<12}说明", "项", "结论");
+    println!(
+        "{}{}说明",
+        pad_cols("项", NAME_COLS),
+        pad_cols("结论", VERDICT_COLS)
+    );
     for r in reports {
-        println!(
-            "{:<6}{:<12}{}",
-            r.name,
-            r.verdict.label(),
-            detail(&r.verdict)
+        let mut parts = wrap_cols(
+            &detail(&r.verdict),
+            TABLE_COLS.saturating_sub(NAME_COLS + VERDICT_COLS),
         );
+        let first = parts.remove(0);
+        println!(
+            "{}{}{first}",
+            pad_cols(&r.name, NAME_COLS),
+            pad_cols(r.verdict.label(), VERDICT_COLS),
+        );
+        let hang = " ".repeat(NAME_COLS + VERDICT_COLS);
+        for line in parts {
+            println!("{hang}{line}");
+        }
         for line in &r.evidence {
-            println!("        · {line}");
+            let mut parts = wrap_cols(line, TABLE_COLS.saturating_sub(EVIDENCE_INDENT));
+            let first = parts.remove(0);
+            println!("{}· {first}", " ".repeat(EVIDENCE_INDENT - 2));
+            let hang = " ".repeat(EVIDENCE_INDENT);
+            for line in parts {
+                println!("{hang}{line}");
+            }
         }
     }
+}
+
+/// 一个字符占几列：全角/宽字符 2，零宽与组合符 0，其余 1。
+///
+/// 覆盖中日韩、全角标点与常见 emoji；表里没列到的字符按 1 算 —— 这一份是给人读表格用的，
+/// 不追求 Unicode 手册的完整宽度表，遇到表外字符只影响那一行的对齐。
+fn char_cols(c: char) -> usize {
+    let u = c as u32;
+    match u {
+        // 组合符、零宽间隔、变体选择符：不占列
+        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F | 0xFEFF => 0,
+        // 韩文、CJK 部首/笔划/假名/谚文/兼容汉字/全角形式
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
+/// 一句字的显示宽（列数）。
+pub fn text_cols(s: &str) -> usize {
+    s.chars().map(char_cols).sum()
+}
+
+/// 补到恰好 `cols` 列；本来就够宽就原样返回，不截断（截断会吃掉「为什么未核实」的理由）。
+fn pad_cols(s: &str, cols: usize) -> String {
+    let w = text_cols(s);
+    if w >= cols {
+        return s.to_string();
+    }
+    let mut out = String::from(s);
+    out.push_str(&" ".repeat(cols - w));
+    out
+}
+
+/// 算「单词字符」：ASCII 字母数字与路径 / 变量名里常见的符号。
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\' | ':' | '`')
+}
+
+/// 行尾那一段 ASCII 单词从第几个字节起。整行都是一个词时返回 `None`
+/// （再也没有断点，只能按字断，否则行会空转）。
+fn ascii_run_start(cur: &str) -> Option<usize> {
+    let mut start = cur.len();
+    for (idx, c) in cur.char_indices().rev() {
+        if is_word(c) {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    if start == 0 {
+        None
+    } else {
+        Some(start)
+    }
+}
+
+/// 按显示宽折行，**保证至少返回一行**（空串返回一个空行）。
+///
+/// 断点优先取行内最后一个空格，取不到就按字符断 —— 中文本来可以在字间断；ASCII 单词
+/// 只有在整行没有空格时才会被切开。折完拼回去等于原串（行首空格被吃掉，这是折行的本意）。
+pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
+    if s.is_empty() {
+        return vec![String::new()];
+    }
+    let cols = cols.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut w = 0usize;
+    for c in s.chars() {
+        // 换行后的行首不吃空格：折行本身就在空格处断，再留一个就是缩进错位
+        if c == ' ' && cur.is_empty() {
+            continue;
+        }
+        let cw = char_cols(c);
+        if w + cw > cols && !cur.is_empty() {
+            // 撞线的正好是空格：本行已经写到列宽，就在这儿收行，不必退回去找上一个空格
+            if c == ' ' {
+                out.push(std::mem::take(&mut cur));
+                w = 0;
+                continue;
+            }
+            // 断点：优先行内最后一个空格；没有空格时别把 ASCII 标识符切成两半
+            // （`ISLED_TRANSPORT_LOG` 断成 `ISL` + `ED_…` 比多留一截空格难读得多）
+            // 两种断点差一个字符：在空格断，空格本身扔掉；在词首断，词首那个字符要留着
+            let mut keep_from = None;
+            let cut = match cur.rfind(' ') {
+                Some(pos) if pos > 0 => Some(pos),
+                _ if is_word(c) => ascii_run_start(&cur).inspect(|p| keep_from = Some(*p)),
+                _ => None,
+            };
+            match cut {
+                Some(pos) => {
+                    let keep = keep_from.unwrap_or(pos + 1);
+                    let tail: String = cur[keep..].to_string();
+                    cur.truncate(pos);
+                    while cur.ends_with(' ') {
+                        cur.pop();
+                    }
+                    out.push(std::mem::take(&mut cur));
+                    cur = tail;
+                }
+                None => out.push(std::mem::take(&mut cur)),
+            }
+            w = text_cols(&cur);
+            // 空格留在行尾没有意义，折到行首也不行
+            if c == ' ' {
+                if w >= cols {
+                    out.push(std::mem::take(&mut cur));
+                    w = 0;
+                }
+                continue;
+            }
+        }
+        cur.push(c);
+        w += cw;
+        // 这里不再「加到正好满宽就立刻换行」：那一刻还没看到下一个字符，
+        // 提前换行会把 `ISLED_TRANSPORT_LOG` 这类标识符从中间截断。
+        // 满宽留给下一轮的 `w + cw > cols` 判，那里才知道该在空格断还是整枚词挪走。
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
 }
 
 /// 把这一轮的结论写进 `<dir>/verify-rig.log`。写不进去只报一声，不改退出码 ——
@@ -1298,5 +1469,104 @@ mod tests {
         let code =
             run_log_checks(&["d".to_string()], &paths, Some(42.0), &dir).expect("只读项要能跑");
         assert_eq!(code, 4, "一个无线网卡都没有时应画 —");
+    }
+
+    #[test]
+    fn 中文按显示列算宽不按字符数算() {
+        assert_eq!(text_cols("启窗"), 4, "两个汉字占四列");
+        assert_eq!(text_cols("A 启窗"), 6, "字母加空格加两个字 = 1+1+4");
+        assert_eq!(text_cols("UNVERIFIED"), 10);
+        assert_eq!(text_cols("e\u{0301}"), 1, "组合符不占列");
+        assert_eq!(text_cols("😀"), 2, "emoji 按宽字符算");
+    }
+
+    #[test]
+    fn 表头与数据行的结论列起点对齐() {
+        // `{:<6}` 数的是字符数：`A 启窗` 只有 4 个字符但要占 6 列，于是行里多补 2 个空格，
+        // 结论列比表头右移 1 列。按显示列补宽之后两边必须落同一列。
+        let head =
+            text_cols(&pad_cols("项", NAME_COLS)) + text_cols(&pad_cols("结论", VERDICT_COLS));
+        let row = text_cols(&pad_cols("A 启窗", NAME_COLS))
+            + text_cols(&pad_cols("UNVERIFIED", VERDICT_COLS));
+        assert_eq!(
+            head, row,
+            "表头 {head} 列、数据行 {row} 列，差一列就不算对齐"
+        );
+        assert_eq!(row, NAME_COLS + VERDICT_COLS);
+        // 窄的项名与宽的项名落在同一列
+        let short = text_cols(&pad_cols("H 时序", NAME_COLS));
+        assert_eq!(short, NAME_COLS);
+    }
+
+    #[test]
+    fn 折行每行不超宽且一个字不丢() {
+        let long = "「isled.exe」进程枚举断在 Process32NextW，只收到 6 条 —— \
+                    没数清不等于没在跑，这一条判未核实，别当成表面没起来";
+        let parts = wrap_cols(long, 40);
+        assert!(parts.len() >= 3, "这么长的句子至少要折成三行：{parts:?}");
+        for p in &parts {
+            assert!(text_cols(p) <= 40, "这一行 {} 列，超了：{p}", text_cols(p));
+        }
+        let joined: String = parts.concat();
+        let plain_src: String = long.chars().filter(|c| *c != ' ').collect();
+        let plain_out: String = joined.chars().filter(|c| *c != ' ').collect();
+        assert_eq!(plain_src, plain_out, "折行只许在空格处断开，不许丢字或改字");
+    }
+
+    #[test]
+    fn 折行优先在空格处断不切开单词() {
+        // 7 列刚好装下 "aaa bbb"，不该断成 "aaa bbb" 之外的碎片
+        assert_eq!(wrap_cols("aaa bbb ccc", 7), vec!["aaa bbb", "ccc"]);
+        // 整行没有空格时只能按字断，但也不许超宽
+        let parts = wrap_cols("Process32NextW", 8);
+        assert_eq!(parts, vec!["Process3", "2NextW"]);
+        for p in &parts {
+            assert!(text_cols(p) <= 8);
+        }
+    }
+
+    #[test]
+    fn 折行不把标识符切成两半() {
+        // 24 列时 `ISLED_TRANSPORT_LOG` 正好在中间撞线：整枚挪到下一行，不许断成 ISL + ED_…
+        let parts = wrap_cols("先看 `ISLED_TRANSPORT_LOG` 指的文件", 24);
+        for p in &parts {
+            assert!(text_cols(p) <= 24, "这一行 {} 列，超了：{p}", text_cols(p));
+        }
+        assert!(
+            parts.iter().any(|p| p.contains("ISLED_TRANSPORT_LOG`")),
+            "标识符被切开了：{parts:?}"
+        );
+        // 词首那个反引号也必须还在（断在词首时容易把它连空格一起吃掉）
+        let joined: String = parts.concat();
+        assert!(joined.contains('`'), "开头的反引号被吃掉了：{parts:?}");
+        assert_eq!(
+            joined.chars().filter(|c| *c != ' ').collect::<String>(),
+            "先看`ISLED_TRANSPORT_LOG`指的文件",
+            "折行不许丢字"
+        );
+        // 整行只有一个词、比列宽还长：只能按字断，但也不许死循环或丢字
+        let parts = wrap_cols("aaaaaaaaaaaaaaaaaaaa", 6);
+        assert_eq!(parts, vec!["aaaaaa", "aaaaaa", "aaaaaa", "aa"]);
+    }
+
+    #[test]
+    fn 空串折行也返回一行() {
+        // 调用方拿 `parts.remove(0)` 当首行，空输入不能直接崩
+        assert_eq!(wrap_cols("", 40), vec![String::new()]);
+    }
+
+    #[test]
+    fn 证据行折到表宽以内() {
+        let line =
+            "A 启窗 · isled.exe 进程枚举没走完（断在 Process32NextW），只收到 [1234, 5678]；\
+                    四表面窗口一个都没枚举到，先判未核实再说缺谁";
+        let parts = wrap_cols(line, TABLE_COLS - EVIDENCE_INDENT);
+        for p in &parts {
+            let total = EVIDENCE_INDENT + text_cols(p);
+            assert!(
+                total <= TABLE_COLS,
+                "带缩进 {total} 列，超过表宽 {TABLE_COLS}"
+            );
+        }
     }
 }
