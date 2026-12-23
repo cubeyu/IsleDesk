@@ -84,8 +84,16 @@ pub fn go(args: Args) -> i32 {
 
 fn check_a(args: &Args) -> Report {
     let mut evidence = Vec::new();
-    let pids = evidence::pids_named("isled.exe");
-    evidence.push(format!("isled.exe 进程：{:?}", pids));
+    let scan_pids = evidence::pids_named("isled.exe");
+    evidence.push(match scan_pids.stop {
+        None => format!("isled.exe 进程：{:?}", scan_pids.pids),
+        // 枚举断了就照实说「没数清」，别让半截名单读成「它没在跑」。
+        Some(step) => format!(
+            "isled.exe 进程：{}（枚举没走完，只收到 {:?}）",
+            step.label(),
+            scan_pids.pids
+        ),
+    });
     let mut missing = Vec::new();
     // 枚举本身没走完的那一类：这时 `found` 是空的或半截，判「这个表面不在」就是冤枉它。
     let mut broke: Option<(String, Verdict)> = None;
@@ -112,9 +120,13 @@ fn check_a(args: &Args) -> Report {
     let verdict = match broke {
         Some((_, v)) => v,
         None if missing.is_empty() => Verdict::Pass,
-        None => Verdict::Fail {
-            expected: format!("四表面窗口都在（{}）", SURFACES.join(" / ")),
-            actual: format!("缺 {}", missing.join(" / ")),
+        // 表面缺了，但进程名单本身没数清：这时「缺 X」可能是它没起来，也可能是压根没看清。
+        None => match judge::pid_guard("isled.exe", scan_pids.stop, scan_pids.pids.len()) {
+            Some(v) => v,
+            None => Verdict::Fail {
+                expected: format!("四表面窗口都在（{}）", SURFACES.join(" / ")),
+                actual: format!("缺 {}", missing.join(" / ")),
+            },
         },
     };
     let _ = args;

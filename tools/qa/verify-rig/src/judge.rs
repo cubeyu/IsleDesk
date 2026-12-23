@@ -226,6 +226,40 @@ pub fn wait_guard(what: &str, rounds: u32, blind: u32) -> Option<Verdict> {
     )))
 }
 
+/// 进程枚举断在哪一步（[`crate::evidence::pids_named`] 填，判定留在这里）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PidStop {
+    /// `CreateToolhelp32Snapshot` 没给句柄。
+    Snapshot,
+    /// `Process32FirstW` 没走起来。
+    First,
+    /// 走到一半 `Process32NextW` 报错（`ERROR_NO_MORE_FILES` 之外）。
+    Next,
+}
+
+impl PidStop {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Snapshot => "`CreateToolhelp32Snapshot` 没给句柄",
+            Self::First => "`Process32FirstW` 没走起来",
+            Self::Next => "走到一半 `Process32NextW` 报错",
+        }
+    }
+}
+
+/// 进程名单没数清时，那份空/半截的名单不能当「这个进程没在跑」。
+///
+/// `check_a` 的 `isled.exe` 证据行原来只写一份 PID 列表：快照没建起来、枚举走到一半断掉，
+/// 交回来的都是空表，与「扫完了，确实没有」长得一样。这条闸只在枚举真的断了时才拦，
+/// 走完了就放行（空表就是真的没有）。
+pub fn pid_guard(what: &str, stop: Option<PidStop>, found: usize) -> Option<Verdict> {
+    let stop = stop?;
+    Some(Verdict::unverified(format!(
+        "枚举 {what} 时，{}：只收到 {found} 个 —— 这不等于它没在跑，先把会话 / 桌面状态对一遍再重跑",
+        stop.label()
+    )))
+}
+
 /// 两帧能不能比 —— **四种情形分开说**，返回 `Some(未核实)` 就是不能比。
 ///
 /// 原来两种情况共用一句「抓帧失败或两帧尺寸不一致」（[`activity_verdict`] 的兜底）：一次没
@@ -1674,5 +1708,57 @@ mod tests {
         let u = Verdict::unverified("读不到");
         assert!(u.why().starts_with("UNVERIFIED："), "{}", u.why());
         assert!(u.why().contains("读不到"), "{}", u.why());
+    }
+
+    #[test]
+    fn 进程枚举走完才许说没在跑() {
+        // 扫到底了：空表就是真的没有，不拦。
+        assert!(pid_guard("isled.exe", None, 0).is_none());
+        assert!(pid_guard("isled.exe", None, 3).is_none());
+    }
+
+    #[test]
+    fn 快照没建起来不说成没在跑() {
+        let v = pid_guard("isled.exe", Some(PidStop::Snapshot), 0).expect("快照失败要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("CreateToolhelp32Snapshot"), "{why}");
+                assert!(why.contains("只收到 0 个"), "{why}");
+                assert!(why.contains("不等于它没在跑"), "{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 走到一半断了要报已收到几个() {
+        let v = pid_guard("isled.exe", Some(PidStop::Next), 3).expect("走到一半断也要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("Process32NextW"), "{why}");
+                assert!(why.contains("只收到 3 个"), "要报出已收到几条：{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 三种断法各有各的话() {
+        let labels = [
+            PidStop::Snapshot.label(),
+            PidStop::First.label(),
+            PidStop::Next.label(),
+        ];
+        let uniq: std::collections::BTreeSet<&str> = labels.iter().copied().collect();
+        assert_eq!(uniq.len(), 3, "三种断法文案重了：{labels:?}");
+    }
+
+    #[test]
+    fn 进程没数清也不许判死() {
+        for stop in [PidStop::Snapshot, PidStop::First, PidStop::Next] {
+            let v = pid_guard("isled.exe", Some(stop), 0).expect("断裂要拦");
+            assert!(!matches!(v, Verdict::Fail { .. }), "落成 Fail 了：{v:?}");
+            assert_eq!(v.label(), "UNVERIFIED");
+        }
     }
 }

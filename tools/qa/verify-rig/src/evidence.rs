@@ -14,7 +14,10 @@
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_NO_MORE_FILES, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    RECT,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
@@ -33,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SendMessageW, SetProcessDPIAware, DI_NORMAL, HICON, WM_MOUSEMOVE,
 };
 
-use crate::judge::{self, SystemBattery, WifiLink};
+use crate::judge::{self, PidStop, SystemBattery, WifiLink};
 use crate::timing::{Stop, WidthRun};
 
 // windows-sys 0.101 把 PrintWindow 放在 Storage::Xps 下，这里自己声明（见模块文档第 4 条）。
@@ -51,17 +54,34 @@ pub struct Frame {
     pub bgra: Vec<u8>,
 }
 
+/// 一份进程名单，外加「这趟枚举到底走完没有」。
+///
+/// `stop` 为 `None` 才表示扫到底了：这时空 `pids` 是真的没有这个进程。
+/// 枚举半路断掉时 `pids` 只是半截，不能拿来判「它没在跑」。
+pub struct PidScan {
+    pub pids: Vec<u32>,
+    pub stop: Option<PidStop>,
+}
+
 /// 进程快照里所有 `exe` 名字匹配的 PID（大小写不敏感）。
-pub fn pids_named(exe: &str) -> Vec<u32> {
+pub fn pids_named(exe: &str) -> PidScan {
     let mut out = Vec::new();
+    let mut stop = None;
     unsafe {
         let snap: HANDLE = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-            return out;
+        if snap == INVALID_HANDLE_VALUE {
+            return PidScan {
+                pids: out,
+                stop: Some(PidStop::Snapshot),
+            };
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut entry);
+        // 一条都没有也是合法的空名单（`ERROR_NO_MORE_FILES`），只有别的错才算没走起来。
+        if ok == 0 && GetLastError() != ERROR_NO_MORE_FILES {
+            stop = Some(PidStop::First);
+        }
         while ok != 0 {
             let len = entry
                 .szExeFile
@@ -74,11 +94,15 @@ pub fn pids_named(exe: &str) -> Vec<u32> {
             }
             ok = Process32NextW(snap, &mut entry);
         }
+        // 循环正常结束也是 `0`：靠 last error 分清「走到底了」和「走到一半断了」。
+        if ok == 0 && stop.is_none() && GetLastError() != ERROR_NO_MORE_FILES {
+            stop = Some(PidStop::Next);
+        }
         CloseHandle(snap);
     }
     out.sort_unstable();
     out.dedup();
-    out
+    PidScan { pids: out, stop }
 }
 
 struct EnumCtx {
