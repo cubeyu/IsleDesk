@@ -21,6 +21,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Import-Module (Join-Path $PSScriptRoot 'logscan.psm1') -Force
+# 位图口径（BMP 头、图标格能量比、面板取样）与 dock-probe.ps1 共用 pixscan.psm1，
+# 免得同一个位图在两个脚本里得出两个结论。
+Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
 Set-Location $repoRoot
 if (-not $Exe) { $Exe = Join-Path $repoRoot 'target\release\isled.exe' }
 if (-not (Test-Path $Exe)) { Write-Host "找不到 $Exe，先 cargo build --release --bin isled"; exit 2 }
@@ -110,71 +113,9 @@ function Wait-NoIsled {
 #   确实落在该落的位置上（旧判据只数"有几段彩色"，位置错了也照样绿）。
 function Measure-IconColumns {
     param([string]$Path)
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    $w = [BitConverter]::ToInt32($bytes, 18)
-    $dataOff = [BitConverter]::ToInt32($bytes, 10)
-    $h = [Math]::Abs([BitConverter]::ToInt32($bytes, 22))
-    if ($w -le 0 -or $h -le 0) {
-        return [pscustomobject]@{ Width = $w; Spans = 0; Thick = 0; DetailCols = 0; Ratio = 0 }
-    }
-
-    # 只看面板内部：避开阴影外圈与面板自身的上下边框。
-    $y0 = [Math]::Max(1, [int]($h * 0.30))
-    $y1 = [Math]::Min($h - 1, [int]($h * 0.70))
-    if ($y1 -le $y0) { $y0 = 1; $y1 = $h - 1 }
-
-    # 面板宽度 = 2*pad + 6*icon + 5*gap = 330 像素单位（100% 时 6*40+5*10+2*20）。
-    $s = $w / 330.0
-    $icon = [int][Math]::Round(40 * $s)
-    $gap = [int][Math]::Round(10 * $s)
-    $pad = [int][Math]::Round(20 * $s)
-    if ($icon -lt 8) { $icon = [int][Math]::Max(8, ($w - 2) / 7) }
-
-    # 每列的行间亮度梯度累加，作为"硬边密度"。
-    $energy = New-Object double[] $w
-    for ($y = $y0 + 1; $y -le $y1; $y++) {
-        $rowOff = $dataOff + ($y * $w) * 4
-        $prevOff = $rowOff - ($w * 4)
-        for ($x = 0; $x -lt $w; $x++) {
-            $o = $rowOff + $x * 4
-            $p = $prevOff + $x * 4
-            $yc = (([int]$bytes[$o + 2] * 77) + ([int]$bytes[$o + 1] * 151) + ([int]$bytes[$o] * 28)) -shr 8
-            $yp = (([int]$bytes[$p + 2] * 77) + ([int]$bytes[$p + 1] * 151) + ([int]$bytes[$p] * 28)) -shr 8
-            $energy[$x] += [Math]::Abs($yc - $yp)
-        }
-    }
-
-    $cellEnergy = @(); $gapEnergy = @()
-    for ($i = 0; $i -lt 6; $i++) {
-        $left = $pad + $i * ($icon + $gap)
-        $right = [Math]::Min($w - 1, $left + $icon - 1)
-        if ($left -ge $w - 1) { break }
-        $sum = 0.0; $n = 0
-        for ($x = $left; $x -le $right; $x++) { $sum += $energy[$x]; $n++ }
-        $cellEnergy += ($(if ($n -gt 0) { $sum / $n } else { 0 }))
-        if ($i -lt 5) {
-            $gLeft = $left + $icon
-            $gRight = [Math]::Min($w - 1, $gLeft + $gap - 1)
-            $gs = 0.0; $gn = 0
-            for ($x = $gLeft; $x -le $gRight; $x++) { $gs += $energy[$x]; $gn++ }
-            if ($gn -gt 0) { $gapEnergy += ($gs / $gn) }
-        }
-    }
-
-    $gapBase = if ($gapEnergy.Count -gt 0) { ($gapEnergy | Measure-Object -Average).Average } else { 0.0 }
-    $spans = 0; $thick = 0
-    foreach ($e in $cellEnergy) {
-        if ($gapBase -le 0.0) { if ($e -gt 0) { $spans++ } }
-        elseif ($e -ge $gapBase * 1.6) { $spans++ }
-        $thick += [int]$e
-    }
-    $ratio = if ($gapBase -gt 0) {
-        [Math]::Round((($cellEnergy | Measure-Object -Average).Average) / $gapBase, 2)
-    } else { 0 }
-    return [pscustomobject]@{
-        Width = $w; Spans = $spans; Thick = $thick
-        DetailCols = $cellEnergy.Count; Ratio = $ratio
-    }
+    # 算式在 pixscan.psm1（Linux 上由 pixscan_test.ps1 逐条钉住）；这里只保留函数名与返回字段，
+    # 免得调用点与打印格式跟着动。
+    return Measure-IconCells -Path $Path
 }
 
 # 面板内部三项像素判据（对 ULW 源位图，不是对 IPC 数值）：
@@ -184,35 +125,16 @@ function Measure-IconColumns {
 # 取样区取窗口 20%~80% × 25%~75%，避开阴影外圈与圆角；隔像素取样控制耗时。
 function Measure-SurfaceStats {
     param([string]$Path)
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    $w = [BitConverter]::ToInt32($bytes, 18)
-    $dataOff = [BitConverter]::ToInt32($bytes, 10)
-    $h = [Math]::Abs([BitConverter]::ToInt32($bytes, 22))
-    $x0 = [int]($w * 0.2); $x1 = [int]($w * 0.8)
-    $y0 = [int]($h * 0.25); $y1 = [int]($h * 0.75)
-    $total = 0; $nonBlack = 0; $alphaSum = 0
-    $lumaSum = 0.0; $lumaSq = 0.0
-    for ($y = $y0; $y -lt $y1; $y += 2) {
-        for ($x = $x0; $x -lt $x1; $x += 2) {
-            $o = $dataOff + (($y * $w) + $x) * 4
-            $b = $bytes[$o]; $g = $bytes[$o + 1]; $r = $bytes[$o + 2]; $a = $bytes[$o + 3]
-            $total++
-            if ([Math]::Max($r, [Math]::Max($g, $b)) -gt 8) { $nonBlack++ }
-            $alphaSum += $a
-            $l = 0.2126 * $r + 0.7152 * $g + 0.0722 * $b
-            $lumaSum += $l; $lumaSq += $l * $l
-        }
-    }
-    if ($total -eq 0) { return $null }
-    $mean = $lumaSum / $total
-    $var = [Math]::Max(0.0, ($lumaSq / $total) - ($mean * $mean))
+    # 取样区与三项判据的算式在 pixscan.psm1；返回字段沿用旧名字，调用点不动。
+    $st = Measure-BmpSurface -Path $Path
+    if ($st.Total -eq 0) { return $null }
     return [pscustomobject]@{
-        Width    = $w
-        Height   = $h
-        NonBlack = $nonBlack / $total
-        Alpha    = $alphaSum / $total / 255.0
-        LumaMean = $mean
-        LumaVar  = $var
+        Width    = $st.Width
+        Height   = $st.Height
+        NonBlack = $st.NonBlack
+        Alpha    = $st.Alpha
+        LumaMean = $st.LumaMean
+        LumaVar  = $st.LumaVar
     }
 }
 
@@ -235,17 +157,7 @@ Write-Host '=== 2/4 ULW 源位图结构 ==='
 # 否则门禁是纸糊的——"屏幕上一片空白"也会绿。
 $blackBmp = Join-Path $probeOut 'gate-selftest-black.bmp'
 $side = 64
-$bmpBytes = [byte[]]::new(54 + $side * $side * 4)
-$bmpBytes[0] = 0x42; $bmpBytes[1] = 0x4D                                   # 'BM'
-[BitConverter]::GetBytes([int]$bmpBytes.Length).CopyTo($bmpBytes, 2)
-[BitConverter]::GetBytes([int]54).CopyTo($bmpBytes, 10)                     # 数据偏移
-[BitConverter]::GetBytes([int]40).CopyTo($bmpBytes, 14)                     # info 头长度
-[BitConverter]::GetBytes([int]$side).CopyTo($bmpBytes, 18)
-[BitConverter]::GetBytes([int]$side).CopyTo($bmpBytes, 22)
-[BitConverter]::GetBytes([int16]1).CopyTo($bmpBytes, 26)                    # planes
-[BitConverter]::GetBytes([int16]32).CopyTo($bmpBytes, 28)                   # bpp
-[BitConverter]::GetBytes([int]($side * $side * 4)).CopyTo($bmpBytes, 34)
-[IO.File]::WriteAllBytes($blackBmp, $bmpBytes)
+[IO.File]::WriteAllBytes($blackBmp, (New-Bmp32 -Width $side -Height $side))
 $bs = Measure-SurfaceStats -Path $blackBmp
 Add-Check (($bs.NonBlack -lt 0.85) -and ($bs.Alpha -lt 0.30) -and ($bs.LumaVar -lt 800)) `
     '判据自检：全黑位图三项必须判红' `

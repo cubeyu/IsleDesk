@@ -25,6 +25,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing.Common
+# 位图解析与三条差分阈值（面板横带 / 图标列 / 指示点行）都在 pixscan.psm1 里，
+# 与 dock-smoke.ps1 共用同一份口径；这里只做抓屏、窗口与差分循环。
+Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
 
 if (-not ('QaNative' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -205,37 +208,22 @@ if ($dockW -gt 0 -and $dockH -gt 0) {
 # 逐行/逐列覆盖：面板横带（差异行数 ≥ 40% 行高）与图标列（差异列数 ≥ 30% 宽度）
 $rowsHit = $rowDiff.Keys.Count
 $colsHit = $colDiff.Keys.Count
-$panelBandOk = $dockH -gt 0 -and ($rowsHit / $dockH) -ge 0.40
-$iconColsOk = $dockW -gt 0 -and ($colsHit / $dockW) -ge 0.30
+$panelBandOk = Test-PanelBand -RowsHit $rowsHit -Height $dockH
+$iconColsOk = Test-IconColumns -ColsHit $colsHit -Width $dockW
 
 # 指示点行：面板底部附近应有一行差异像素（点比图标小，覆盖率不高但必须存在）
-$dotRowOk = $false
-for ($band = 0.55; $band -le 0.95; $band += 0.05) {
-    $ry = [int]($dockH * $band)
-    if ($rowDiff.ContainsKey($ry) -and $rowDiff[$ry] -ge 3) { $dotRowOk = $true; break }
-}
+$dotRowOk = Test-IndicatorRow -RowDiff $rowDiff -Height $dockH
 
 # --- 5. 结构核对：ULW 源位图 -------------------------------------------------
 $bmpInfo = 'no dump'
 $bmpPath = $dumpFile
 if (Test-Path $bmpPath) {
-    $bytes = [IO.File]::ReadAllBytes($bmpPath)
-    $w = [BitConverter]::ToInt32($bytes, 18); $h = [BitConverter]::ToInt32($bytes, 22)
-    $dataOff = [BitConverter]::ToInt32($bytes, 10)
-    $opaque = 0; $colors = @{}; $minX = 99999; $maxX = -1; $minY = 99999; $maxY = -1
-    for ($y = 0; $y -lt [math]::Abs($h); $y++) {
-        for ($x = 0; $x -lt $w; $x++) {
-            $o = $dataOff + (($y * $w) + $x) * 4
-            $a = $bytes[$o + 3]
-            if ($a -gt 8) {
-                $opaque++
-                if ($x -lt $minX) { $minX = $x }; if ($x -gt $maxX) { $maxX = $x }
-                if ($y -lt $minY) { $minY = $y }; if ($y -gt $maxY) { $maxY = $y }
-                $colors["$($bytes[$o]),$($bytes[$o+1]),$($bytes[$o+2])"] = 1
-            }
-        }
+    try {
+        $bmpInfo = (Measure-BmpAlpha -Path $bmpPath).Summary
+    } catch {
+        # 位图读不动不影响上面那些判据（这一段只印数字、不下结论），但原因必须印出来
+        $bmpInfo = "读不动：$($_.Exception.Message)"
     }
-    $bmpInfo = "$w x $([math]::Abs($h)) / opaque=$opaque / colors=$($colors.Keys.Count) / alphaBBox=($minX,$minY)-($maxX,$maxY)"
 }
 
 $checks = [ordered]@{}

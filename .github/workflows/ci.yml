@@ -80,6 +80,13 @@ jobs:
       - name: Log scan helper self-check
         run: pwsh -NoProfile -File tools/qa/logscan_test.ps1
 
+      # 位图判据自检：`dock-probe.ps1` 的差分阈值与 `dock-smoke.ps1` 的面板/图标统计
+      # 现在都算在 `pixscan.psm1` 里，纯字节运算 —— 不需要交互桌面，Linux 上就能验。
+      # 造位图钉住：BMP 头（含自顶向下、24bpp、截断、签名）、alpha=8 边界、
+      # 面板取样三项、图标格能量比、三条阈值卡在 ≥ 边界。
+      - name: Pixel scan helper self-check
+        run: pwsh -NoProfile -File tools/qa/pixscan_test.ps1
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
