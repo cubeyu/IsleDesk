@@ -21,8 +21,14 @@ while [ $# -gt 0 ]; do
       [ $# -gt 0 ] || { echo "FAIL -Exe 后面缺路径"; exit 1; }
       EXE="$1"
       ;;
+    -Src|--src)
+      shift
+      [ $# -gt 0 ] || { echo "FAIL -Src 后面缺路径"; exit 1; }
+      SRC="$1"
+      ;;
     -h|--help)
-      echo "用法：bash tools/qa/arg_guard_smoke.sh [-Exe <verify-rig 路径>]"
+      echo "用法：bash tools/qa/arg_guard_smoke.sh [-Exe <verify-rig 路径>] [-Src <main.rs 路径>]"
+      echo "     -Src 只给负控用：拿一份故意写歪的白名单去验「X 段」能不能判红。"
       exit 0
       ;;
     *)
@@ -229,14 +235,105 @@ else
   no "U 登记表里有没人取值的开关（会误伤布尔开关）：$(echo "$STALE" | tr '\n' ' ')"
 fi
 
-# ---- V：布尔开关与不吃参数的子命令不许被这道闸误伤 ----
+# ---- V：布尔开关与不吃参数的子命令不许被这两道闸误伤 ----
+# 原先这一条断言 `script … --i-approve-desktop-takeover` 退 0（布尔开关不许触发缺值闸）。
+# 第一百二十批起 `script` 不认这个开关（它本来就不碰桌面，给了也是空话），改钉新口径：
+# 退 9、而且是「不认识的开关」，不是「后面没跟值」——两道闸各管各的，不许互相顶替。
 run V1 script --rect 864,0,192,36 --i-approve-desktop-takeover
-rc_is V1 0 "V1 末尾的布尔开关不触发缺值闸"
+rc_is V1 9 "V1 script 不吃批准开关，退 9"
+has V1 err '不认识的开关' "V1 说是认不出的开关"
+hasnt V1 err '后面没跟值' "V1 缺值闸不许替它背锅"
+run V1b check d --i-approve-desktop-takeover --readout "$TMP/readout.txt"
+rc_is V1b 2 "V1b check d 认批准开关（退 2 是这一台不是 Windows，不是参数错）"
+hasnt V1b err '不认识的开关' "V1b 把批准开关放在最前面也不误伤"
 run V2 --list
 rc_is V2 0 "V2 --list 照旧能用"
 has V2 out 'A 启窗' "V2 清单打出来了"
 run V3 screen
 rc_is V3 2 "V3 不吃参数的 screen 照旧退 2"
+
+# ---- W：拼错的开关名不许被当成「这个开关没给」----
+# 缺值闸只管「开关在、值没了」；开关名本身拼错（`--seg`）在 `arg_value` 那里仍然是 `None`，
+# 于是照样悄悄按默认值跑。这一批把每个子命令认哪些开关做成白名单，不认识的当场退 9。
+run W1 script --rect 864,0,192,36 --seg expand
+rc_is W1 9 "W1 拼错的开关退 9"
+has W1 err '不认识的开关 `--seg`' "W1 点名是哪个开关"
+has W1 err '最接近的是 `--segs`' "W1 指出最可能是想写哪个"
+stdout_empty W1 "W1 不许照着跑出一份四段脚本"
+hasnt W1 err '变成 expand' "W1 不许把人敲的那个词当段名"
+
+run W2 script --rect 864,0,192,36 --timing "$TMP/x.txt"
+rc_is W2 9 "W2 别的子命令的开关也退 9"
+has W2 err '是 `check` 的开关' "W2 说清它属于谁"
+hasnt W2 err '最接近' "W2 知道归属就不再猜"
+
+run W3 screen --rect 1,2,3,4
+rc_is W3 9 "W3 screen 不吃任何开关"
+has W3 err '什么都不吃' "W3 说清它什么都不吃"
+
+run W4 compose --beats a --hover-log b --windows c --out d --tol 5
+rc_is W4 9 "W4 compose 不吃 --tol"
+has W4 err '`--tol` 是 `cursor` / `drill` 的开关' "W4 列全了谁吃这个开关"
+
+run W5 script --rect 864,0,192,36 --out --weird
+rc_is W5 9 "W5 值以双横线开头也拦（不然它会被当成路径）"
+has W5 err '在等一个值' "W5 说清是上一个开关在等值"
+has W5 err '`--out=…`' "W5 给出等号写法这条退路"
+
+# 等号写法是正经写法，不许被白名单判成不认识的开关
+run W6 script --rect 864,0,192,36 --out="$TMP/eq.txt"
+rc_is W6 0 "W6 等号写法照旧能用"
+if [ -s "$TMP/eq.txt" ]; then
+  ok "W6 等号写法真把脚本写出去了（$(wc -c <"$TMP/eq.txt" | tr -d ' ') B）"
+else
+  no "W6 等号写法退 0 却没写出文件"
+fi
+
+# ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
+# 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
+# 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。
+block_of() { sed -n '/^const SUB_FLAGS/,/^];/p' "$SRC"; }
+# 条目会被 rustfmt 折成多行（`(` 一行、名字一行），awk 抓不住，交给 python 按
+# `("名字", &[...])` 整块匹配；`("screen", &[])` 那种空表就返回空。
+listed_for() {
+  block_of | python3 -c '
+import re, sys
+sub = sys.argv[1]
+txt = sys.stdin.read()
+for m in re.finditer(r"\(\s*\"([a-z]+)\"\s*,\s*&\[(.*?)\],?\s*\)", txt, re.S):
+    if m.group(1) == sub:
+        for f in re.findall(r"\"(--[a-z-]+)\"", m.group(2)):
+            print(f)
+        if "APPROVE" in m.group(2):
+            print("--i-approve-desktop-takeover")
+' "$1"
+}
+body_of() { # 子命令 → 它的 *_cli 函数体；check 的开关在 main() 里解
+  local fn="fn $1_cli("
+  [ "$1" = "check" ] && fn="fn main("
+  awk -v f="$fn" 'index($0, f) {on=1} on && /^fn / && !index($0, f) {exit} on {print}' "$SRC"
+}
+used_for() {
+  body_of "$1" | grep -o 'arg_value([&]*args, "--[a-z-]*"' | sed 's/.*"\(--[a-z-]*\)"/\1/' >"$TMP/used_$1"
+  if body_of "$1" | grep -q 'APPROVE'; then
+    echo "--i-approve-desktop-takeover" >>"$TMP/used_$1"
+  fi
+  sort -u "$TMP/used_$1"
+}
+for sub in check collect compose cursor drill screen script; do
+  listed_for "$sub" | sort -u >"$TMP/list_$sub"
+  used_for "$sub" >"$TMP/use_$sub"
+  hole=$(comm -23 "$TMP/list_$sub" "$TMP/use_$sub" | tr '\n' ' ')
+  gap=$(comm -13 "$TMP/list_$sub" "$TMP/use_$sub" | tr '\n' ' ')
+  n=$(wc -l <"$TMP/list_$sub" | tr -d ' ')
+  if [ -n "${hole// /}" ]; then
+    no "X \`$sub\` 的白名单里多写了没人读的开关（等于留了静默忽略的后门）：$hole"
+  elif [ -n "${gap// /}" ]; then
+    no "X \`$sub\` 真吃的开关没登记白名单（写它会被当成拼错）：$gap"
+  else
+    ok "X \`$sub\` 的白名单与它真吃的开关一致（$n 个）"
+  fi
+done
 
 echo
 echo "---- $PASS pass / $FAIL fail ----"

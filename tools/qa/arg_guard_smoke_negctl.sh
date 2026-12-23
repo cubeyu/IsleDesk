@@ -29,6 +29,21 @@ cat >"$TMP/fake" <<'FAKE_EOF'
 set -u
 mode="${FAKE_ARG_MODE:-good}"
 sub="${1:-}"
+argv=("$@")
+
+# 每个子命令认哪些开关：与 main.rs 的 SUB_FLAGS 一致。变异只走 -Src 那条路，这里不改。
+known_flags() {
+  case "$1" in
+    check) echo "--evidence-dir --media-log --media-system --mem-external --readout --readout-system --timing --transport-log --i-approve-desktop-takeover" ;;
+    collect) echo "--beats-out --period --script --windows-out --i-approve-desktop-takeover" ;;
+    compose) echo "--beats --hover-log --out --windows" ;;
+    cursor) echo "--product-hover --rect --script --tol" ;;
+    drill) echo "--base --beats-out --evidence-dir --hover-log --lead --park --period --rect --screen --script --script-out --segs --timing-out --tol --windows-out --i-approve-desktop-takeover" ;;
+    screen) echo "" ;;
+    script) echo "--base --out --park --rect --screen --segs" ;;
+    *) echo "" ;;
+  esac
+}
 
 has_flag() {
   local key="$1"
@@ -61,10 +76,6 @@ if [ "$sub" = "--list" ]; then
   echo "A 启窗   ：四表面窗口都在"
   exit 0
 fi
-if [ "$sub" = "screen" ]; then
-  echo "没取到屏矩形" >&2
-  exit 2
-fi
 
 # ---- 缺值闸 ----
 LIST="--rect --segs --base --park --screen --out --tol --evidence-dir --hover-log"
@@ -83,6 +94,87 @@ if [ -n "$last" ] && is_value_flag "$last" && [ "$mode" != "dangignored" ]; then
   echo "\`$last\` 后面没跟值：要么给一个值（\`$last <值>\`，或 \`$last=<值>\`），要么整个去掉。当成「没给」会让这一趟按默认值跑，事后只能从结果倒着猜" >&2
   [ "$mode" = "dangrc0" ] && exit 0
   exit 9
+fi
+
+# ---- 认不出的开关闸 ----
+# 归属那一句要和真程序一样，把每个子命令名各自裹一层反引号
+owners() {
+  case "$1" in
+    --timing|--media-log|--media-system|--mem-external|--readout|--readout-system|--transport-log) echo "\`check\`" ;;
+    --tol) echo "\`cursor\` / \`drill\`" ;;
+    --period) echo "\`collect\` / \`drill\`" ;;
+    --lead|--script-out|--timing-out) echo "\`drill\`" ;;
+    --product-hover) echo "\`cursor\`" ;;
+    --beats) echo "\`compose\`" ;;
+    --beats-out|--windows-out) echo "\`collect\` / \`drill\`" ;;
+    --evidence-dir) echo "\`check\` / \`drill\`" ;;
+    *) echo "" ;;
+  esac
+}
+suggest() {
+  case "$1" in
+    --seg|--segn|--seggs) echo "--segs" ;;
+    *) echo "" ;;
+  esac
+}
+if [ "$mode" != "unkignored" ]; then
+  KNOWN=" $(known_flags "$sub") "
+  idx=1
+  while [ "$idx" -lt "${#argv[@]}" ]; do
+    a="${argv[$idx]}"
+    if [ "$mode" = "unknoeq" ]; then name="$a"; else name="${a%%=*}"; fi
+    case "$name" in
+      --*)
+        bad=0
+        case "$KNOWN" in
+          *" $name "*) [ "$mode" = "unkall" ] && bad=1 ;;
+          *) bad=1 ;;
+        esac
+        if [ "$bad" = "1" ]; then
+          case "$mode" in
+            unkdang)
+              echo "\`$name\` 后面没跟值：要么给一个值（\`$name <值>\`，或 \`$name=<值>\`），要么整个去掉" >&2
+              ;;
+            unkowner|unknear)
+              echo "\`$sub\` 不认识的开关 \`$name\`。" >&2
+              echo "它只认：\`$(known_flags "$sub")\`。" >&2
+              echo "拼错的开关会被当成「这个开关没给」，整趟按默认值跑。" >&2
+              ;;
+            *)
+              echo "\`$sub\` 不认识的开关 \`$name\`。" >&2
+              if [ -z "$(known_flags "$sub")" ]; then
+                echo "它什么都不吃，只认 \`-h\` / \`--help\`。" >&2
+              else
+                echo "它只认：\`$(known_flags "$sub")\`。" >&2
+              fi
+              prev=""
+              [ "$idx" -gt 0 ] && prev="${argv[$((idx - 1))]}"
+              if [ -n "$prev" ] && is_value_flag "$prev"; then
+                echo "\`$prev\` 在等一个值，\`$name\` 就被当成了那个值。要是路径真以 \`--\` 开头，写成 \`$prev=…\` 这种带等号的形式。" >&2
+              elif [ -n "$(owners "$name")" ]; then
+                echo "\`$name\` 是 $(owners "$name") 的开关，\`$sub\` 不吃它。" >&2
+              elif [ -n "$(suggest "$name")" ]; then
+                echo "最接近的是 \`$(suggest "$name")\`。一个字母之差就会被当成「这个开关没给」，整趟按默认值跑。" >&2
+              else
+                echo "拼错的开关会被当成「这个开关没给」，整趟按默认值跑，事后只能从结果倒着猜。" >&2
+              fi
+              ;;
+          esac
+          exit 9
+        fi
+        ;;
+    esac
+    idx=$((idx + 1))
+  done
+fi
+
+if [ "$sub" = "screen" ]; then
+  echo "没取到屏矩形" >&2
+  exit 2
+fi
+if [ "$sub" = "check" ]; then
+  echo "这一项只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。" >&2
+  exit 2
 fi
 
 # ---- 停车侧 ----
@@ -176,10 +268,14 @@ if [ "$mode" = "segsloud" ]; then
 else
   body="$segs"
 fi
-printf '# verify-rig script 生成：岛矩形 864,0,192,36；停车侧 %s；段 %s\n' "$park" "$seg_list"
-for s in $body; do
-  printf 'seg=%s\tbase=1000\tt=0\tx=624\ty=18\n' "$s"
-done
+emit() {
+  printf '# verify-rig script 生成：岛矩形 864,0,192,36；停车侧 %s；段 %s\n' "$park" "$seg_list"
+  for s in $body; do
+    printf 'seg=%s\tbase=1000\tt=0\tx=624\ty=18\n' "$s"
+  done
+}
+out=$(val --out "$@")
+if [ -n "$out" ]; then emit >"$out"; else emit; fi
 printf '%s 段 / 1000…9880 绝对毫秒 / 停车侧 %s\n' "$(printf '%s' "$segs" | wc -w | tr -d ' ')" "$park" >&2
 exit 0
 FAKE_EOF
@@ -187,9 +283,11 @@ FAKE_EOF
 # 而那条红谁也拦不住 —— 负控会假装全过。
 chmod +x "$TMP/fake"
 
+# 一律在 $TMP 里跑：假 exe 在「闸被拆掉」那些模式下会照着 `--out` 真写文件，
+# 在工作目录里跑就会把 `d`、`--weird` 这种相对名字留在仓库根上。
 run_smoke() {
   local out="$TMP/last.out"
-  bash "$SMOKE" -Exe "$TMP/fake" >"$out" 2>&1
+  ( cd "$TMP" && bash "$SMOKE" -Exe "$TMP/fake" >"$out" 2>&1 )
   return $?
 }
 
@@ -216,7 +314,28 @@ expect_red() {
   ok "假 exe「$mode」→ 红在「$needle」"
 }
 
+# X 段的两种变异：白名单多写一个、少写一个。都得红在指定那条上。
+REAL_SRC="$ROOT/tools/qa/verify-rig/src/main.rs"
+expect_red_src() { # $1 标签  $2 变异后的 main.rs  $3 必须出现的红行片段
+  local tag="$1" src="$2" needle="$3"
+  if ( cd "$TMP" && FAKE_ARG_MODE=good bash "$SMOKE" -Exe "$TMP/fake" -Src "$src" >"$TMP/mut.out" 2>&1 ); then
+    no "白名单变异「$tag」本该判红，却一路绿"
+    return
+  fi
+  if grep -qF -- "$needle" "$TMP/mut.out"; then
+    ok "白名单变异「$tag」→ 红在「$needle」"
+  else
+    no "白名单变异「$tag」红了，但不是红在「$needle」：$(grep -F 'FAIL' "$TMP/mut.out" | head -2 | tr '\n' ' ')"
+  fi
+}
+
 expect_green good
+expect_red unkignored 'W1 拼错的开关退 9'
+expect_red unkdang 'V1 缺值闸不许替它背锅'
+expect_red unkowner 'W2 说清它属于谁'
+expect_red unknear 'W1 指出最可能是想写哪个'
+expect_red unkall 'O --base 不是数退 9'
+expect_red unknoeq 'W6 等号写法照旧能用'
 expect_red dangignored 'A 只剩开关没跟值退 9'
 expect_red dangrc0 'A 只剩开关没跟值退 9'
 expect_red danglist 'C 只剩开关没跟值退 9'
@@ -229,6 +348,44 @@ expect_red segsloud 'J 正文里不许留大写'
 expect_red tolhigh 'R --tol 1001 退 9'
 expect_red baseok 'O --base 不是数退 9'
 expect_red stdoutnoise 'F 不许吐脚本正文'
+
+# 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
+# 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后
+# 变异没造出来、负控却绿了，白跑一趟。
+cp "$REAL_SRC" "$TMP/xdead.rs"
+if python3 - "$TMP/xdead.rs" <<'PY_MUT'
+import re, sys, pathlib
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+new, n = re.subn(r'\(\s*"screen"\s*,\s*&\[[^\]]*\]\s*\)', '("screen", &["--dead-flag"])', t, count=1)
+assert n == 1, "找不到 screen 那条白名单"
+p.write_text(new)
+PY_MUT
+then
+  expect_red_src 多写一个 "$TMP/xdead.rs" '多写了没人读的开关'
+else
+  no '变异体「多写一个」没造出来（源码格式变了？）'
+fi
+
+# 变异体二：cursor 的白名单漏掉它真读的 --tol（「少写」那个方向）
+cp "$REAL_SRC" "$TMP/xgap.rs"
+if python3 - "$TMP/xgap.rs" <<'PY_MUT'
+import re, sys, pathlib
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+m = re.search(r'(\(\s*"cursor"\s*,\s*&\[)([^\]]*)(\])', t)
+assert m, "找不到 cursor 那条白名单"
+inner = m.group(2)
+assert '"--tol"' in inner, "cursor 的白名单里没有 --tol"
+inner = inner.replace('"--tol", ', "").replace(', "--tol"', "")
+t = t[:m.start()] + m.group(1) + inner + m.group(3) + t[m.end():]
+p.write_text(t)
+PY_MUT
+then
+  expect_red_src 少写一个 "$TMP/xgap.rs" '真吃的开关没登记白名单'
+else
+  no '变异体「少写一个」没造出来（源码格式变了？）'
+fi
 
 # 缺 exe：不许静悄悄绿
 if bash "$SMOKE" -Exe "$TMP/not-there" >"$TMP/miss.out" 2>&1; then

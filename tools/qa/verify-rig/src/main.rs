@@ -29,7 +29,7 @@ fn usage() {
            verify-rig check <a|b|c|d|m|t|h|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
                                      [--readout 路径] [--readout-system 路径] [--media-log 路径]\n\
                                      [--media-system 路径] [--transport-log 路径] [--timing 路径]\n\
-           verify-rig compose --beats <拍文件> --hover-log <ISLED_HOVER_LOG 文件> [--windows <窗口文件>] [--out <采样文件>]\n\
+           verify-rig compose --beats <拍文件> --hover-log <ISLED_HOVER_LOG 文件> --windows <窗口文件> --out <采样文件>\n\
                                      （四个参数缺一不可；先声明窗口，再合成）\n\
            verify-rig cursor --script <路径文件> --rect <x,y,w,h> [--product-hover <见证文件>] [--tol 50]\n\
                                      （③ 的指针那一半：按几何算该看见哪些进出，再与产品见证对账）\n\
@@ -60,7 +60,11 @@ fn usage() {
            --transport-log 路径 T 项对账用：传输指令行文件（缺省取环境变量 ISLED_TRANSPORT_LOG）\n\
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
-         退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL / 9 用法错\n\
+         退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL /\n\
+         9 用法错（缺参数 / 认不出的开关 / 数值参数不认识或超范围 / 互斥选项同给）\n\
+         \n\
+         认不出的开关不退让：任何子命令收到不在自己名单里的 `--x` 都当场退 9、点名是哪个，\n\
+         不会静默当成「这个开关没给」。`--x <值>` 与 `--x=<值>` 两种写法都认。\n\
          \n\
          cursor（③ 的指针那一半）：把脚本化的指针路径（`seg=… base=… t=… x=… y=…`）按岛体矩形\n\
          逐毫秒算一遍 —— 这一段按几何该看见哪几个 enter / leave。给了 `--product-hover` 就与产品\n\
@@ -149,6 +153,14 @@ fn main() {
              当成「没给」会让这一趟按默认值跑，事后只能从结果倒着猜"
         );
         std::process::exit(9);
+    }
+    // 认不出的开关：`--segs` 少打一个字母，`arg_value` 照样返回 `None`，与「没给」同形，
+    // 整趟按默认值跑还退 0。这一道把它拦在分派之前，七个入口一处兜住。
+    if let Some(sub) = known_sub(&args) {
+        if let Some((at, bad)) = unknown_flag(&args, sub) {
+            eprintln!("{}", unknown_flag_note(sub, &bad, &args, at));
+            std::process::exit(9);
+        }
     }
     if args.first().map(String::as_str) == Some("compose") {
         std::process::exit(compose_cli(&args));
@@ -1234,4 +1246,303 @@ fn arg_value(args: &[String], key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 每个子命令自己认哪些开关。表里没有的 `--x` 一律当场拒，不许静默忽略。
+///
+/// 为什么非得逐个子命令登记：`arg_value` 对任何拼错的开关都只会返回 `None`，与
+/// 「这个开关没给」长得一模一样。于是 `script --rect 864,0,192,36 --seg expand`
+/// （`--segs` 少打一个字母）会当成没给、悄悄按默认四段跑、还退 0；`drill … --scren`
+/// 会悄悄退回自动取屏。手滑一个字母，证据就换了口径，报表上一个字都不提。
+///
+/// `VALUE_FLAGS` 是「带值的开关」全集，这里是「每个子命令认其中哪些」的分表 ——
+/// 两者都由 `tools/qa/arg_guard_smoke.sh` 跟源码逐条比对，漏登记一面就判红。
+const SUB_FLAGS: &[(&str, &[&str])] = &[
+    (
+        "check",
+        &[
+            APPROVE,
+            "--evidence-dir",
+            "--media-log",
+            "--media-system",
+            "--mem-external",
+            "--readout",
+            "--readout-system",
+            "--timing",
+            "--transport-log",
+        ],
+    ),
+    (
+        "collect",
+        &[
+            "--beats-out",
+            "--period",
+            "--script",
+            "--windows-out",
+            APPROVE,
+        ],
+    ),
+    ("compose", &["--beats", "--hover-log", "--out", "--windows"]),
+    (
+        "cursor",
+        &["--product-hover", "--rect", "--script", "--tol"],
+    ),
+    (
+        "drill",
+        &[
+            APPROVE,
+            "--base",
+            "--beats-out",
+            "--evidence-dir",
+            "--hover-log",
+            "--lead",
+            "--park",
+            "--period",
+            "--rect",
+            "--screen",
+            "--script",
+            "--script-out",
+            "--segs",
+            "--timing-out",
+            "--tol",
+            "--windows-out",
+        ],
+    ),
+    ("screen", &[]),
+    (
+        "script",
+        &["--base", "--out", "--park", "--rect", "--screen", "--segs"],
+    ),
+];
+
+/// 第一个词是不是认得的子命令。不是的（含 `check`）交给原来那道兜底。
+fn known_sub(args: &[String]) -> Option<&str> {
+    let first = args.first()?.as_str();
+    SUB_FLAGS
+        .iter()
+        .find(|(name, _)| *name == first)
+        .map(|(name, _)| *name)
+}
+
+/// 这个子命令不认识的第一个开关：`(它在 args 里的下标, 开关名)`。
+///
+/// 只认 `--x` 与 `--x=v` 两种写法；`-h` 之类的单横线不归这里管，`--help` 早已在分派前
+/// 被短路。值本身不会被误判 —— 除非那个值真以 `--` 开头，那时候由 `unknown_flag_note`
+/// 提示改用等号写法。
+fn unknown_flag(args: &[String], sub: &str) -> Option<(usize, String)> {
+    let (_, known) = SUB_FLAGS.iter().find(|(name, _)| *name == sub)?;
+    args.iter().enumerate().skip(1).find_map(|(i, a)| {
+        let name = a.split('=').next().unwrap_or(a.as_str());
+        let bad = name.starts_with("--") && !known.contains(&name);
+        bad.then(|| (i, name.to_string()))
+    })
+}
+
+/// 把「不认识的开关」说清楚：它属于谁、这个子命令认什么、最可能是想写哪个。
+fn unknown_flag_note(sub: &str, bad: &str, args: &[String], at: usize) -> String {
+    let (_, known) = SUB_FLAGS
+        .iter()
+        .find(|(name, _)| *name == sub)
+        .copied()
+        .unwrap_or((sub, &[]));
+    let owns = |flag: &str| {
+        SUB_FLAGS
+            .iter()
+            .filter(|(_, f)| f.contains(&flag))
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>()
+    };
+    let hint = if at > 0 && VALUE_FLAGS.contains(&args[at - 1].as_str()) {
+        format!(
+            "`{}` 在等一个值，`{bad}` 就被当成了那个值。要是路径真以 `--` 开头，写成 `{}=…` 这种带等号的形式。",
+            args[at - 1],
+            args[at - 1]
+        )
+    } else {
+        let owners = owns(bad);
+        if !owners.is_empty() {
+            format!(
+                "`{bad}` 是 `{}` 的开关，`{sub}` 不吃它。",
+                owners.join("` / `")
+            )
+        } else if let Some(near) = nearest(known, bad) {
+            format!("最接近的是 `{near}`。一个字母之差就会被当成「这个开关没给」，整趟按默认值跑。")
+        } else {
+            "拼错的开关会被当成「这个开关没给」，整趟按默认值跑，事后只能从结果倒着猜。".to_string()
+        }
+    };
+    let list = if known.is_empty() {
+        "它什么都不吃，只认 `-h` / `--help`。".to_string()
+    } else {
+        format!("它只认：`{}`。", known.join(" "))
+    };
+    format!("`{sub}` 不认识的开关 `{bad}`。\n{list}\n{hint}")
+}
+
+/// 编辑距离最近的那个开关，只认 ≤ 2 且唯一最近的；差太远就不猜。
+fn nearest<'a>(known: &[&'a str], bad: &str) -> Option<&'a str> {
+    let mut hit: Option<(usize, &str)> = None;
+    for cand in known {
+        let d = edit_distance(bad, cand);
+        if d <= 2 && hit.map_or(true, |(best, _)| d < best) {
+            hit = Some((d, cand));
+        }
+    }
+    hit.map(|(_, c)| c)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn 拼错一个字母当场拦下并指路() {
+        let a = argv("script --rect 864,0,192,36 --seg expand");
+        let (at, bad) = unknown_flag(&a, "script").expect("`--seg` 必须被认出来");
+        assert_eq!((at, bad.as_str()), (3, "--seg"));
+        let note = unknown_flag_note("script", "--seg", &a, at);
+        assert!(note.contains("不认识的开关 `--seg`"), "{note}");
+        assert!(note.contains("最接近的是 `--segs`"), "{note}");
+        assert!(
+            note.contains("`--base --out --park --rect --screen --segs`"),
+            "白名单要原样列出来：{note}"
+        );
+    }
+
+    #[test]
+    fn 别的子命令的开关不会被当成拼错() {
+        let a = argv("script --rect 1,2,3,4 --timing /tmp/t");
+        let (at, bad) = unknown_flag(&a, "script").expect("`--timing` 不是 script 的");
+        let note = unknown_flag_note("script", &bad, &a, at);
+        assert!(note.contains("`--timing` 是 `check` 的开关"), "{note}");
+        assert!(!note.contains("最接近"), "已经知道归属就不该再猜：{note}");
+    }
+
+    #[test]
+    fn 等号写法与空格写法算同一个开关() {
+        assert!(unknown_flag(
+            &argv("compose --beats=a --hover-log b --windows c --out d"),
+            "compose"
+        )
+        .is_none());
+        assert!(unknown_flag(
+            &argv("compose --beats a --hover-log b --windows c --out d"),
+            "compose"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn 值以双横线开头时提示改用等号() {
+        let a = argv("script --rect 1,2,3,4 --out --weird");
+        let (at, bad) = unknown_flag(&a, "script").expect("`--weird` 落在值的位置上");
+        assert_eq!(bad, "--weird");
+        let note = unknown_flag_note("script", &bad, &a, at);
+        assert!(note.contains("在等一个值"), "{note}");
+        assert!(note.contains("`--out=…`"), "{note}");
+    }
+
+    #[test]
+    fn screen_什么都不吃() {
+        let a = argv("screen --rect 1,2,3,4");
+        let (at, bad) = unknown_flag(&a, "screen").expect("`screen` 不吃任何开关");
+        let note = unknown_flag_note("screen", &bad, &a, at);
+        assert!(note.contains("什么都不吃"), "{note}");
+    }
+
+    #[test]
+    fn 差太远就不猜() {
+        let a = argv("script --rect 1,2,3,4 --zzzzzzz 1");
+        let (at, bad) = unknown_flag(&a, "script").expect("不认识的开关");
+        let note = unknown_flag_note("script", &bad, &a, at);
+        assert!(!note.contains("最接近"), "{note}");
+        assert!(
+            !note.contains("的开关，`script` 不吃"),
+            "不属于任何子命令就别乱认：{note}"
+        );
+        assert!(note.contains("按默认值跑"), "{note}");
+    }
+
+    #[test]
+    fn 认得的组合一个都不误伤() {
+        assert!(unknown_flag(
+            &argv("check d --mem-external 61.5 --readout /tmp/r"),
+            "check"
+        )
+        .is_none());
+        assert!(unknown_flag(&argv("check a --i-approve-desktop-takeover"), "check").is_none());
+        assert!(unknown_flag(
+            &argv("drill --rect 1,2,3,4 --segs expand --screen 0,0,2560,1440 --tol 50"),
+            "drill"
+        )
+        .is_none());
+        assert!(unknown_flag(
+            &argv("collect --script s --beats-out b --windows-out w --period 25"),
+            "collect"
+        )
+        .is_none());
+        assert!(unknown_flag(
+            &argv("cursor --script s --rect 1,2,3,4 --product-hover h --tol 50"),
+            "cursor"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn 七个入口各有白名单且与取值开关清单对得上() {
+        assert_eq!(SUB_FLAGS.len(), 7, "认得的子命令就这七个");
+        for (name, known) in SUB_FLAGS {
+            for f in *known {
+                assert!(
+                    *f == APPROVE || VALUE_FLAGS.contains(f),
+                    "`{name}` 登记了 `{f}`，但它既不是批准开关也不在 VALUE_FLAGS 里"
+                );
+            }
+        }
+        for f in VALUE_FLAGS {
+            assert!(
+                SUB_FLAGS.iter().any(|(_, known)| known.contains(f)),
+                "`{f}` 在 VALUE_FLAGS 里，却没有任何子命令登记它 —— 那它就是个死开关"
+            );
+        }
+        let mut all: Vec<&str> = SUB_FLAGS
+            .iter()
+            .flat_map(|(_, k)| k.iter().copied())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(
+            all.len(),
+            VALUE_FLAGS.len() + 1,
+            "去重后应恰好是 26 个取值开关 + 批准开关"
+        );
+    }
+
+    #[test]
+    fn 编辑距离只为指路() {
+        assert_eq!(edit_distance("--seg", "--segs"), 1);
+        assert_eq!(edit_distance("--rekt", "--rect"), 1);
+        assert_eq!(edit_distance("--zzzzzzz", "--rect"), 7);
+        assert_eq!(nearest(&["--segs", "--screen"], "--segn"), Some("--segs"));
+        assert_eq!(nearest(&["--segs", "--screen"], "--zzzzzzz"), None);
+    }
 }

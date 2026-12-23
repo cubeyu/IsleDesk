@@ -198,14 +198,57 @@ Run (@('drill', '--hover-log', $hover) + $rect + @('--evidence-dir', $evT, '--to
 RcIn @(2, 3) 'T --tol 1000 收下（不是参数错）'
 HasntErr '出了区间' 'T 不许把区间上界判成出界'
 
-# ---- V：布尔开关与不吃参数的子命令不许被这道闸误伤 ----
+# ---- V：布尔开关与不吃参数的子命令不许被这两道闸误伤 ----
+# 原先这一条断言 `script … --i-approve-desktop-takeover` 退 0（布尔开关不许触发缺值闸）。
+# 第一百二十批起 `script` 不认这个开关（它本来就不碰桌面，给了也是空话），改钉新口径：
+# 退 9、而且是「不认识的开关」，不是「后面没跟值」——两道闸各管各的，不许互相顶替。
 Run (@('script') + $rect + $screen + @('--i-approve-desktop-takeover')) | Out-Null
-RcIs 0 'V1 末尾的布尔开关不触发缺值闸'
+RcIs 9 'V1 script 不吃批准开关，退 9'
+HasErr '不认识的开关' 'V1 说是认不出的开关'
+HasntErr '后面没跟值' 'V1 缺值闸不许替它背锅'
+# 认得的子命令照样认这个开关：drill 缺 --hover-log 时退 9 打用法，而不是说开关不认识。
+Run @('drill', '--i-approve-desktop-takeover') | Out-Null
+RcIs 9 'V1b drill 认批准开关（退 9 是缺 --hover-log）'
+HasErr '用法：verify-rig drill' 'V1b 走的是缺参数那条路'
+HasntErr '不认识的开关' 'V1b 把批准开关放在最前面也不误伤'
 Run @('--list') | Out-Null
 RcIs 0 'V2 --list 照旧能用'
 HasOut 'A 启窗' 'V2 清单打出来了'
 Run @('screen') | Out-Null
 RcIn @(0, 2) 'V3 不吃参数的 screen 照旧按取到 / 取不到区分'
+
+# ---- W：拼错的开关名不许被当成「这个开关没给」----
+# 缺值闸只管「开关在、值没了」；开关名拼错（`--seg`）在 `arg_value` 那里仍是 `None`，
+# 于是照样悄悄按默认值跑。这一批把每个子命令认哪些开关做成白名单，不认识的当场退 9。
+Run (@('script') + $rect + @('--seg', 'expand')) | Out-Null
+RcIs 9 'W1 拼错的开关退 9'
+HasErr '不认识的开关 `--seg`' 'W1 点名是哪个开关'
+HasErr '最接近的是 `--segs`' 'W1 指出最可能是想写哪个'
+OutEmpty 'W1 不许照着跑出一份四段脚本'
+
+Run (@('script') + $rect + @('--timing', (Join-Path $tmp 'x.txt'))) | Out-Null
+RcIs 9 'W2 别的子命令的开关也退 9'
+HasErr '是 `check` 的开关' 'W2 说清它属于谁'
+HasntErr '最接近' 'W2 知道归属就不再猜'
+
+Run @('screen', '--rect', '1,2,3,4') | Out-Null
+RcIs 9 'W3 screen 不吃任何开关'
+HasErr '什么都不吃' 'W3 说清它什么都不吃'
+
+Run @('compose', '--beats', 'a', '--hover-log', 'b', '--windows', 'c', '--out', 'd', '--tol', '5') | Out-Null
+RcIs 9 'W4 compose 不吃 --tol'
+HasErr '`--tol` 是 `cursor` / `drill` 的开关' 'W4 列全了谁吃这个开关'
+
+Run (@('script') + $rect + @('--out', '--weird')) | Out-Null
+RcIs 9 'W5 值以双横线开头也拦（不然它会被当成路径）'
+HasErr '在等一个值' 'W5 说清是上一个开关在等值'
+HasErr '`--out=…`' 'W5 给出等号写法这条退路'
+
+$eq = Join-Path $tmp 'eq.txt'
+Run (@('script') + $rect + $screen + @("--out=$eq")) | Out-Null
+RcIs 0 'W6 等号写法照旧能用'
+if ((Test-Path -LiteralPath $eq) -and ((Get-Item -LiteralPath $eq).Length -gt 0)) { Ok 'W6 等号写法真把脚本写出去了' }
+else { Bad 'W6 等号写法退 0 却没写出文件' }
 
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
