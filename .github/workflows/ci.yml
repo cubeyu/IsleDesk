@@ -100,6 +100,15 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      # 取屏读数口的 Linux 侧：非 Windows 上 probe() 必须老实说「取不到」。
+      # 单测只验 report() 这个纯函数，验不到退出码 —— 有人给非 Windows 编一块
+      # 1920x1080 的假屏，单测照旧全绿，screen 却会退 0。这里钉死 rc=2。
+      - name: Screen probe smoke
+        run: |
+          cargo build -q -p verify-rig
+          bash tools/qa/screen_smoke.sh
+          bash tools/qa/screen_smoke_negctl.sh
+
       # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
       - name: C ABI export surface gate
         run: |
@@ -155,6 +164,16 @@ jobs:
       - name: cargo build --release
         shell: pwsh
         run: cargo build --release
+
+      # 取屏读数口的 Windows 侧：只核「退出码与措辞自洽」+ 三行结构。
+      # runner 是服务会话，GetSystemMetrics 可能给 0，那时退 2 是对的 —— 所以不钉 rc=0。
+      - name: Screen probe smoke (structure only)
+        shell: pwsh
+        run: |
+          cargo build -p verify-rig
+          if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File tools\qa\screen_smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw "screen smoke failed: $LASTEXITCODE" }
 
       # C ABI 层（isle-abi）门禁：默认产物只许暴露五个正式符号，test-hooks 不许漏进去。
       # workspace 门禁 cargo test/clippy --workspace 已经覆盖它的测试，这里再钉死导出面。
