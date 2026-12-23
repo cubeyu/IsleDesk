@@ -388,6 +388,42 @@ public static class PixSurface {
 '@
 }
 
+# 颜色去重也另起类型名（同一条规矩：给装过的类型加方法等于没加）。
+if (-not ('PixColors' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+
+public sealed class PixColorResult {
+    public int Colors;
+    public int Samples;
+}
+
+public static class PixColors {
+    // 隔点采样后数「有多少种不同的 32 位 BGRA」。哨兵用 `dock-smoke.ps1` 判
+    // 「这张 64×64 抓屏是不是一整块纯色」（CI 的 Session 0 桌面就是纯色）。
+    // 打包进 uint 时把 alpha 也带上，与老的 `GetPixel().ToArgb()` 完全同口径。
+    public static PixColorResult Count(byte[] a, int width, int height, int stride, int step) {
+        var res = new PixColorResult();
+        var seen = new HashSet<uint>();
+        int n = 0;
+        for (int y = 0; y < height; y += step) {
+            int ro = y * stride;
+            for (int x = 0; x < width; x += step) {
+                int o = ro + x * 4;
+                uint argb = ((uint)a[o + 3] << 24) | ((uint)a[o + 2] << 16) | ((uint)a[o + 1] << 8) | a[o];
+                seen.Add(argb);
+                n++;
+            }
+        }
+        res.Colors = seen.Count;
+        res.Samples = n;
+        return res;
+    }
+}
+'@
+}
+
 # 比较两张同尺寸 BGRA 缓冲在矩形里的差异。返回 Diff/Total/Ratio 与行列直方图
 # （RowDiff/ColDiff 是「相对矩形左上角的下标 → 差异像素数」的哈希表，只留非零，
 # 形状与 Test-IndicatorRow 吃的那个一致）。
@@ -526,6 +562,37 @@ function Measure-BgraSurface {
     }
 }
 
+# 隔点采样后数「这张缓冲里有几种不同的颜色」。给 `dock-smoke.ps1` 的
+# 「当前会话是不是纯色桌面」用：老写法对新 `Bitmap` 每点一次 `GetPixel()` 再 `ToArgb()`，
+# 16×16 = 256 次托管调用；这里先把抓屏拷成缓冲（`screenbuf.psm1`），一趟 C# 数完。
+# 口径与老写法一致：alpha 参与比较、采样从 0 起两轴隔 Step（老写法 Step 4）。
+function Measure-BgraColors {
+    param(
+        [byte[]]$Bytes,
+        [int]$Width,
+        [int]$Height,
+        [int]$Stride = 0,
+        [int]$Step = 4
+    )
+    if ($null -eq $Bytes) { throw '必须给 BGRA 缓冲' }
+    if ($Width -le 0 -or $Height -le 0) { throw "尺寸非法：${Width}x${Height}" }
+    if ($Stride -le 0) { $Stride = $Width * 4 }
+    if ($Stride -lt $Width * 4) { throw "行跨度 $Stride 装不下 $Width 像素（至少 $($Width * 4) B）" }
+    $need = $Stride * ($Height - 1) + $Width * 4
+    if ($Bytes.Length -lt $need) { throw "缓冲区太短：需要 $need B，实际 $($Bytes.Length) B" }
+    if ($Step -lt 1) { throw "采样步长必须 ≥1，收到 $Step" }
+
+    $res = [PixColors]::Count($Bytes, $Width, $Height, $Stride, $Step)
+    return [pscustomobject]@{
+        Width   = $Width
+        Height  = $Height
+        Stride  = $Stride
+        Step    = $Step
+        Samples = $res.Samples
+        Colors  = $res.Colors
+    }
+}
+
 # 面板横带：差异命中行数占比 ≥ Min（默认 0.40）判定面板真的画了一条横带。
 function Test-PanelBand {
     param([int]$RowsHit, [int]$Height, [double]$Min = 0.40)
@@ -551,4 +618,4 @@ function Test-IndicatorRow {
     return $false
 }
 
-Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Measure-BgraLuma, Measure-BgraSurface, Test-PanelBand, Test-IconColumns, Test-IndicatorRow
+Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Measure-BgraLuma, Measure-BgraSurface, Measure-BgraColors, Test-PanelBand, Test-IconColumns, Test-IndicatorRow

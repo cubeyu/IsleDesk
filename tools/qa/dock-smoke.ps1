@@ -24,6 +24,8 @@ Import-Module (Join-Path $PSScriptRoot 'logscan.psm1') -Force
 # 位图口径（BMP 头、图标格能量比、面板取样）与 dock-probe.ps1 共用 pixscan.psm1，
 # 免得同一个位图在两个脚本里得出两个结论。
 Import-Module (Join-Path $PSScriptRoot 'pixscan.psm1') -Force
+# 抓屏 → BGRA 缓冲（LockBits + Marshal.Copy）只有一份实现，在 screenbuf.psm1。
+Import-Module (Join-Path $PSScriptRoot 'screenbuf.psm1') -Force
 Set-Location $repoRoot
 if (-not $Exe) { $Exe = Join-Path $repoRoot 'target\release\isled.exe' }
 if (-not (Test-Path $Exe)) { Write-Host "找不到 $Exe，先 cargo build --release --bin isled"; exit 2 }
@@ -38,12 +40,12 @@ function Test-InteractiveDesktop {
         $g = [System.Drawing.Graphics]::FromImage($b)
         $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
         $g.Dispose()
-        $colors = New-Object 'System.Collections.Generic.HashSet[int]'
-        for ($y = 0; $y -lt 64; $y += 4) {
-            for ($x = 0; $x -lt 64; $x += 4) { [void]$colors.Add($b.GetPixel($x, $y).ToArgb()) }
-        }
+        $buf = Get-BgraBuffer -Bitmap $b
         $b.Dispose()
-        return ($colors.Count -gt 8)
+        # 颜色去重在 pixscan.psm1（C# 一趟数完）：老写法对新位图逐点 GetPixel() 再 ToArgb()，
+        # 16×16 就是 256 次托管调用；判据本身（> 8 种颜色才算交互桌面）没动。
+        $c = Measure-BgraColors -Bytes $buf.Bytes -Width $buf.Width -Height $buf.Height -Stride $buf.Stride -Step 4
+        return ($c.Colors -gt 8)
     } catch {
         return $false
     }

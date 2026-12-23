@@ -419,14 +419,65 @@ try {
     Assert-Throws { Measure-BgraSurface -Bytes $zero -Width 0 -Height 10 } '表面统计宽度 0 直接抛' '尺寸'
     Assert-Throws { Measure-BgraSurface -Bytes $zero -Width 10 -Height 10 -NonBlackGt -1 } '非黑阈值为负直接抛' '非黑阈值'
 
-    # --- 9. fixture 构造器自洽 -------------------------------------------------
+    # --- 9. 颜色去重（dock-smoke 判「这张抓屏是不是纯色桌面」） ----------------
+    $flat = Measure-BgraColors -Bytes (New-BgraBuf -W 64 -H 64 -Paint {
+        param($x, $y) return @(10, 20, 30, 255)
+    }) -Width 64 -Height 64 -Step 4
+    Assert-True ($flat.Colors -eq 1 -and $flat.Samples -eq 256) '纯色 64×64：Step 4 取 256 点、只有 1 种颜色' ("colors={0} n={1}" -f $flat.Colors, $flat.Samples)
+
+    # 老写法是 GetPixel().ToArgb()，ARGB 四个字节全参与比较 —— alpha 不同就是两种颜色。
+    $alphaOut = Measure-BgraColors -Bytes (New-BgraBuf -W 8 -H 8 -Paint {
+        param($x, $y) if ($x -lt 4) { return @(10, 20, 30, 255) } return @(10, 20, 30, 254)
+    }) -Width 8 -Height 8 -Step 1
+    Assert-True ($alphaOut.Colors -eq 2) 'alpha 参与去重：同 RGB 不同 alpha 算两种颜色' ("colors={0}" -f $alphaOut.Colors)
+
+    $checker = Measure-BgraColors -Bytes (New-BgraBuf -W 64 -H 64 -Paint {
+        param($x, $y) if ((([int]($x / 8)) + ([int]($y / 8))) % 2 -eq 0) { return @(0, 0, 0, 255) } return @(255, 255, 255, 255)
+    }) -Width 64 -Height 64 -Step 4
+    Assert-True ($checker.Colors -eq 2) '8px 棋盘 2 色：仍数得对（颜色去重没有隔点别名）' ("colors={0}" -f $checker.Colors)
+
+    $step8 = Measure-BgraColors -Bytes (New-BgraBuf -W 64 -H 64) -Width 64 -Height 64 -Step 8
+    Assert-True ($step8.Samples -eq 64 -and $step8.Step -eq 8) 'Step 8：64×64 取 64 个点' ("n={0}" -f $step8.Samples)
+
+    $padC = Measure-BgraColors -Bytes (New-BgraBuf -W 4 -H 2 -Stride 24 -Paint {
+        param($x, $y) return @(0, 0, 0, 255)
+    }) -Width 4 -Height 2 -Stride 24 -Step 1
+    Assert-True ($padC.Samples -eq 8 -and $padC.Colors -eq 1 -and $padC.Stride -eq 24) '颜色去重也按 Stride 走填充行' ("n={0} stride={1}" -f $padC.Samples, $padC.Stride)
+
+    $c8 = Measure-BgraColors -Bytes (New-BgraBuf -W 8 -H 1 -Paint { param($x, $y) return @($x, 0, 0, 255) }) -Width 8 -Height 1 -Step 1
+    $c9 = Measure-BgraColors -Bytes (New-BgraBuf -W 9 -H 1 -Paint { param($x, $y) return @($x, 0, 0, 255) }) -Width 9 -Height 1 -Step 1
+    Assert-True ((-not ($c8.Colors -gt 8)) -and ($c9.Colors -gt 8)) '「> 8 种颜色才不是纯色桌面」的边界：8 不够、9 够' ("8色={0} 9色={1}" -f $c8.Colors, $c9.Colors)
+
+    # 等价对照：随机 40×30，C# 的去重数与纯 PS 逐点 HashSet 必须一模一样。
+    $rnd = New-Object System.Random 110
+    $randBuf = New-BgraBuf -W 40 -H 30 -Paint {
+        param($x, $y) return @($rnd.Next(0, 6), $rnd.Next(0, 6), $rnd.Next(0, 6), 255)
+    }
+    $gotColors = (Measure-BgraColors -Bytes $randBuf -Width 40 -Height 30 -Step 1).Colors
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    for ($i = 0; $i -lt 40 * 30; $i++) {
+        $o = $i * 4
+        [void]$seen.Add(('{0},{1},{2},{3}' -f $randBuf[$o], $randBuf[$o + 1], $randBuf[$o + 2], $randBuf[$o + 3]))
+    }
+    Assert-True ($gotColors -eq $seen.Count) '随机 40×30：颜色去重与纯 PS 逐点对照一致' ("c#={0} ps={1}" -f $gotColors, $seen.Count)
+
+    $needCol = @('Width', 'Height', 'Stride', 'Step', 'Samples', 'Colors')
+    $missCol = @($needCol | Where-Object { -not $c9.PSObject.Properties.Name.Contains($_) })
+    Assert-True ($missCol.Count -eq 0) 'Measure-BgraColors 的字段契约齐全' ("缺：$($missCol -join ',')")
+
+    Assert-Throws { Measure-BgraColors -Bytes $zero -Width 10 -Height 10 -Step 0 } '颜色去重步长 0 直接抛' '步长'
+    Assert-Throws { Measure-BgraColors -Bytes $zero -Width 10 -Height 10 -Stride 39 } '颜色去重行跨度太窄直接抛' '行跨度'
+    Assert-Throws { Measure-BgraColors -Bytes ([byte[]]::new(100)) -Width 10 -Height 10 } '颜色去重缓冲太短直接抛' '缓冲区太短'
+    Assert-Throws { Measure-BgraColors -Bytes $zero -Width 0 -Height 10 } '颜色去重宽度 0 直接抛' '尺寸'
+
+    # --- 10. fixture 构造器自洽 ------------------------------------------------
     $f = New-Bmp32 -Width 8 -Height 4
     $fh = Read-BmpHeader -Bytes $f
     Assert-True ($f.Length -eq 54 + 8 * 4 * 4 -and $fh.Width -eq 8 -and $fh.Height -eq 4) 'New-Bmp32 的字节数与头字段自洽' ("len={0}" -f $f.Length)
     Assert-True (((Get-LogicalPixel -Bmp $f -W 8 -H 4 -X 0 -Y 0) -join ',') -eq '0,0,0,0') '默认全透明（判据自检要的就是「什么都没画」）'
     Assert-Throws { New-Bmp32 -Width 0 -Height 4 } '尺寸 0 直接抛' '尺寸'
 
-    # --- 10. 两个消费者的字段契约 --------------------------------------------
+    # --- 11. 两个消费者的字段契约 --------------------------------------------
     # dock-probe.ps1 只读 .Summary；dock-smoke.ps1 的 Measure-IconColumns /
     # Measure-SurfaceStats 把下面这些字段原样翻给调用点（打印格式依赖它们）。
     $needAlpha = @('Width', 'Height', 'Opaque', 'Colors', 'MinX', 'MinY', 'MaxX', 'MaxY', 'Summary')
