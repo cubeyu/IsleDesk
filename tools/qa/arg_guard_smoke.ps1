@@ -394,6 +394,46 @@ RcIs 9 'AB7 --park= 也拦'
 HasErr '`--park`（第 6 个参数）带了等号' 'AB7 点名 --park 与位置'
 HasntErr '停车侧只认 left / right' 'AB7 不再走到停车侧解析'
 
+# ---- AC：闭集开关的空值文案要把可取值还回去 ----
+# 第一百二十四批的代价：`--segs=` / `--park=` 被两道「值压根没给」的闸接走之后，
+# 原先那句「（expand / collapse / sweep / blip）」「只认 left / right」一个不剩。
+$ac1 = Join-Path $tmp 'ac1.txt'
+Run (@('script', '--segs=') + $rect + @('--out', $ac1)) | Out-Null
+RcIs 9 'AC1 等号空着的段名照旧退 9'
+HasErr '`--segs` 认的值' 'AC1 补回「认哪些值」那一行'
+HasErr 'expand / collapse / sweep / blip' 'AC1 四个段名一个不少'
+HasErr '逗号' 'AC1 说清多段怎么写'
+HasntErr '段名列表是空的' 'AC1 不走到段名解析，改由闸给清单'
+OutEmpty 'AC1 不许往管道里吐正文'
+if (Test-Path -LiteralPath $ac1) { Bad 'AC1 退 9 却还写出了脚本' } else { Ok 'AC1 退 9 一份脚本都没生成' }
+if ($script:e.Count -eq 4) { Ok 'AC1 正好四行：病因 / 后果 / 可取值 / 退路' }
+else { Bad "AC1 行数是 $($script:e.Count)，应为 4" }
+
+$ac2 = Join-Path $tmp 'ac2.txt'
+Run (@('script', '--park=') + $rect + @('--out', $ac2)) | Out-Null
+RcIs 9 'AC2 等号空着的停车侧退 9'
+HasErr 'left / right' 'AC2 补回两个停车侧'
+HasErr '停车侧只认这两个词' 'AC2 这句只在此处出现，不顶替真正的解析文案'
+
+Run (@('script') + $rect + @('--segs')) | Out-Null
+RcIs 9 'AC3 只剩 --segs 没跟值退 9'
+HasErr '`--segs` 后面没跟值' 'AC3 缺值那句话照旧'
+HasErr 'expand / collapse / sweep / blip' 'AC3 缺值时也给段名清单'
+if ($script:e.Count -eq 2) { Ok 'AC3 两行：缺值 + 可取值' } else { Bad "AC3 行数不是 2（$($script:e.Count)）" }
+
+Run (@('script') + $rect + @('--park')) | Out-Null
+RcIs 9 'AC4 只剩 --park 没跟值退 9'
+HasErr 'left / right' 'AC4 缺值时也给停车侧的两个值'
+
+$ac5 = Join-Path $tmp 'ac5.txt'
+Run @('script', '--rect=', '--out', $ac5) | Out-Null
+RcIs 9 'AC5 非闭集开关照旧退 9'
+HasntErr '认的值' 'AC5 --rect 不许编「认哪些值」'
+$ac6 = Join-Path $tmp 'ac6.txt'
+Run (@('script') + $rect + @('--screen=', '--out', $ac6)) | Out-Null
+RcIs 9 'AC6 --screen= 也归等号空值闸'
+HasntErr '认的值' 'AC6 --screen 也不许编「认哪些值」'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

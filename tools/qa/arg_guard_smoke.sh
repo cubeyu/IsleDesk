@@ -468,6 +468,57 @@ rc_is AB7 9 "AB7 --park= 也拦"
 has AB7 err '`--park`（第 6 个参数）带了等号' "AB7 点名 --park 与位置"
 hasnt AB7 err '停车侧只认 left / right' "AB7 不再走到停车侧解析"
 
+# ---- AC：闭集开关的空值文案要把可取值还回去 ----
+# 第一百二十四批的代价：`--segs=` 原先报「段名列表是空的：至少给一段（expand / collapse /
+# sweep / blip）」，`--park=` 原先报「停车侧只认 left / right，实得 ``」—— 两道闸接走之后
+# 可取值一个不剩，写命令的人得再翻 `usage()`。这一批把这句话接回缺值闸与等号空值闸。
+run AC1 script --segs= --rect 864,0,192,36 --out "$TMP/ac1.txt"
+rc_is AC1 9 "AC1 等号空着的段名照旧退 9"
+has AC1 err '`--segs` 认的值' "AC1 补回「认哪些值」那一行"
+has AC1 err 'expand / collapse / sweep / blip' "AC1 四个段名一个不少"
+has AC1 err '逗号' "AC1 说清多段怎么写"
+hasnt AC1 err '段名列表是空的' "AC1 不走到段名解析，改由闸给清单"
+stdout_empty AC1 "AC1 不许往管道里吐正文"
+if [ -e "$TMP/ac1.txt" ]; then
+  no "AC1 退 9 却还写出了脚本"
+else
+  ok "AC1 退 9 一份脚本都没生成"
+fi
+ac1_lines=$(wc -l <"$TMP/AC1.err" | tr -d ' ')
+if [ "$ac1_lines" = "4" ]; then
+  ok "AC1 正好四行：病因 / 后果 / 可取值 / 退路"
+else
+  no "AC1 行数是 $ac1_lines，应为 4（病因 / 后果 / 可取值 / 退路）"
+fi
+
+run AC2 script --park= --rect 864,0,192,36 --out "$TMP/ac2.txt"
+rc_is AC2 9 "AC2 等号空着的停车侧退 9"
+has AC2 err 'left / right' "AC2 补回两个停车侧"
+has AC2 err '停车侧只认这两个词' "AC2 这句只在此处出现，不顶替真正的解析文案"
+
+# 缺值闸同一句话同一个来源：只剩开关没跟值时也把可取值给出来
+run AC3 script --rect 864,0,192,36 --segs
+rc_is AC3 9 "AC3 只剩 --segs 没跟值退 9"
+has AC3 err '`--segs` 后面没跟值' "AC3 缺值那句话照旧"
+has AC3 err 'expand / collapse / sweep / blip' "AC3 缺值时也给段名清单"
+if [ "$(wc -l <"$TMP/AC3.err" | tr -d ' ')" = "2" ]; then
+  ok "AC3 两行：缺值 + 可取值"
+else
+  no "AC3 行数不是 2（$(wc -l <"$TMP/AC3.err" | tr -d ' ')）"
+fi
+
+run AC4 script --rect 864,0,192,36 --park
+rc_is AC4 9 "AC4 只剩 --park 没跟值退 9"
+has AC4 err 'left / right' "AC4 缺值时也给停车侧的两个值"
+
+# 不是闭集的开关一个字都不许多说：路径 / 矩形没有可枚举的取值，编一句就是误导
+run AC5 script --rect= --out "$TMP/ac5.txt"
+rc_is AC5 9 "AC5 非闭集开关照旧退 9"
+hasnt AC5 err '认的值' "AC5 --rect 不许编「认哪些值」"
+run AC6 script --rect 864,0,192,36 --screen= --out "$TMP/ac6.txt"
+rc_is AC6 9 "AC6 --screen= 也归等号空值闸"
+hasnt AC6 err '认的值' "AC6 --screen 也不许编「认哪些值」"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

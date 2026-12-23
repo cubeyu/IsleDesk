@@ -86,12 +86,21 @@ is_value_flag() {
   case " $LIST " in *" $1 "*) return 0 ;; esac
   return 1
 }
+# 闭集开关的「认哪些值」那一行。真程序把这张表放在 ENUM_VALUES，两道闸共用；
+# 假 exe 这里必须照抄同一句，否则 good 分支先红在它身上（122/123/124 三批同一个坑）。
+enum_line() {
+  case "$1" in
+    --park) echo "\`--park\` 认的值（停车侧只认这两个词）：left / right。" ;;
+    --segs) echo "\`--segs\` 认的值（段名，多个用逗号隔开）：expand / collapse / sweep / blip。" ;;
+  esac
+}
 if [ -n "$last" ] && is_value_flag "$last" && [ "$mode" != "dangignored" ]; then
   if [ "$mode" = "evdirty" ]; then
     ev=$(val --evidence-dir "$@")
     [ -n "$ev" ] && mkdir -p "$ev"
   fi
   echo "\`$last\` 后面没跟值：要么给一个值（\`$last <值>\`，或 \`$last=<值>\`），要么整个去掉。当成「没给」会让这一趟按默认值跑，事后只能从结果倒着猜" >&2
+  [ "$mode" != "enumnone" ] && enum_line "$last" >&2
   [ "$mode" = "dangrc0" ] && exit 0
   exit 9
 fi
@@ -125,6 +134,11 @@ if [ "$mode" != "empignored" ]; then
             *)
               echo "\`$sub\` 的 \`$name\`（第 $((idx + 1)) 个参数）带了等号，等号后面一个字符都没有。" >&2
               echo "等号后面空着不算给了值：它会变成一个空串一路往下走，直到解值或落盘那一刻才炸，报出来的还不是「没给值」。" >&2
+              case "$mode" in
+                enumnone) ;;
+                enumwrong) echo "\`$name\` 认的值：expand / collapse。" >&2 ;;
+                *) enum_line "$name" >&2 ;;
+              esac
               echo "要么把值补在等号后面（\`$name=<值>\`），要么去掉等号、把值放在下一个词（\`$name <值>\`）。" >&2
               ;;
           esac
@@ -546,6 +560,11 @@ expect_red valnoeq 'AA1 给等号退路'
 expect_red empignored 'AB1 等号后面空着当场拦下'
 expect_red empnoeq 'AB1 给补值那条路'
 expect_red empnopos 'AB1 点名是哪个开关、第几个参数'
+# 闭集开关的「认哪些值」那一行：不给、给歪都得红。
+# 注意 enumnone 会同时打红 AC1 与 AC3（两道闸共用一个来源），红在 AC1 那条即可。
+expect_red enumnone 'AC1 补回「认哪些值」那一行'
+expect_red enumnone 'AC3 缺值时也给段名清单'
+expect_red enumwrong 'AC1 四个段名一个不少'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

@@ -157,6 +157,9 @@ fn main() {
             "`{flag}` 后面没跟值：要么给一个值（`{flag} <值>`，或 `{flag}=<值>`），要么整个去掉。\
              当成「没给」会让这一趟按默认值跑，事后只能从结果倒着猜"
         );
+        if let Some(line) = enum_values_line(flag) {
+            eprintln!("{line}");
+        }
         std::process::exit(9);
     }
     // 带了等号、等号后面空着：`arg_value` 读回来的是空串，与「给了个空值」同形 ——
@@ -172,6 +175,9 @@ fn main() {
             "等号后面空着不算给了值：它会变成一个空串一路往下走，直到解值或落盘那一刻才炸，\
              报出来的还不是「没给值」。"
         );
+        if let Some(line) = enum_values_line(flag) {
+            eprintln!("{line}");
+        }
         eprintln!(
             "要么把值补在等号后面（`{flag}=<值>`），要么去掉等号、把值放在下一个词（`{flag} <值>`）。"
         );
@@ -1283,6 +1289,32 @@ const VALUE_FLAGS: &[&str] = &[
     "--windows-out",
 ];
 
+/// 取值是闭集的那几个开关：`(开关, 全部合法值, 一句话说明)`。
+///
+/// 为什么要单列一张表：这些开关原先各自在解值那一步报「实得 `xxx`（只认 …）」，可值是
+/// **空串**的时候压根走不到解值那一步 —— 缺值闸与等号空值闸先把它接走了，而这两道闸
+/// 只说得清「你没给值」，说不清「这个开关认哪些值」。第一百二十四批之后 `--segs=`
+/// 的报错里一个段名都不剩，写命令的人得再去翻 `usage()`。这张表把那句话还给闸。
+///
+/// 只登记「取值是闭集」的开关：路径类、数值类、矩形类没有可枚举的取值，给了也是误导。
+const ENUM_VALUES: &[(&str, &[&str], &str)] = &[
+    ("--park", &["left", "right"], "停车侧只认这两个词"),
+    (
+        "--segs",
+        &["expand", "collapse", "sweep", "blip"],
+        "段名，多个用逗号隔开",
+    ),
+];
+
+/// `--segs` 这类闭集开关的「认哪些值」那一行；不是闭集开关就返回 `None`。
+fn enum_values_line(flag: &str) -> Option<String> {
+    let (_, values, hint) = ENUM_VALUES.iter().find(|(f, _, _)| *f == flag)?;
+    Some(format!(
+        "`{flag}` 认的值（{hint}）：{}。",
+        values.join(" / ")
+    ))
+}
+
 /// 命令行末尾那个「只剩开关、后面没跟值」的开关。`None` 表示没有这种情况。
 ///
 /// 只看最后一个词：`--x --y` 这种中间态在 `arg_value` 那里本来就解不出值，
@@ -1890,6 +1922,48 @@ mod tests {
         let b = argv("script --shape --rect=");
         assert!(unknown_flag(&b, "script").is_some());
         assert_eq!(empty_equals_value(&b), Some(("--rect", 2)));
+    }
+
+    #[test]
+    fn 闭集开关的空值文案要把可取值还回去() {
+        // 第一百二十四批的代价：`--segs=` 原先报「段名列表是空的：至少给一段
+        // （expand / collapse / sweep / blip）」，被等号空值闸接走之后一个段名都不剩。
+        let segs = enum_values_line("--segs").expect("--segs 是闭集开关");
+        for word in ["expand", "collapse", "sweep", "blip"] {
+            assert!(segs.contains(word), "缺了 {word}：{segs}");
+        }
+        assert!(segs.contains("逗号"), "该说清多段怎么写：{segs}");
+        assert!(segs.contains("`--segs` 认的值"), "该点名是哪个开关：{segs}");
+        // 停车侧同源：原先「停车侧只认 left / right，实得 ``」也被接走了
+        let park = enum_values_line("--park").expect("--park 是闭集开关");
+        assert_eq!(
+            park,
+            "`--park` 认的值（停车侧只认这两个词）：left / right。"
+        );
+        // 路径 / 数值 / 矩形没有可枚举的取值，不许替它们编一句
+        for flag in ["--rect", "--out", "--tol", "--screen"] {
+            assert!(enum_values_line(flag).is_none(), "{flag} 不是闭集开关");
+        }
+    }
+
+    #[test]
+    fn 闭集表里的开关都在取值开关清单里() {
+        // `enum_values_line` 只有走得到那两道闸才有用，而那两道闸只认 `VALUE_FLAGS`。
+        // 登记了一个不在清单里的开关，等于写了一张永远用不上的表。
+        for (flag, values, hint) in ENUM_VALUES {
+            assert!(
+                VALUE_FLAGS.contains(flag),
+                "{flag} 不在 VALUE_FLAGS 里，这张表用不上"
+            );
+            assert!(!values.is_empty(), "{flag} 一个值都没登记");
+            assert!(!hint.is_empty(), "{flag} 没说清这些值是什么");
+        }
+        // 表里不许有重复登记
+        let mut seen: Vec<&str> = Vec::new();
+        for (flag, _, _) in ENUM_VALUES {
+            assert!(!seen.contains(flag), "{flag} 登记了两遍");
+            seen.push(flag);
+        }
     }
 
     #[test]
