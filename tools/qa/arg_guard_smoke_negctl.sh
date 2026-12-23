@@ -96,6 +96,46 @@ if [ -n "$last" ] && is_value_flag "$last" && [ "$mode" != "dangignored" ]; then
   exit 9
 fi
 
+# ---- 等号后面空着闸 ----
+# 真程序里这道排在缺值之后、未知开关之前：两者都是「值压根没给」，先把确定的那条说清。
+# VALUE_LIST 与 takes_value_flag 提前到这里，后面「值的位置」那道闸接着用同一份名单。
+VALUE_LIST="--base --beats --beats-out --evidence-dir --hover-log --lead --media-log --media-system --mem-external --out --park --period --product-hover --readout --readout-system --rect --screen --script --script-out --segs --timing --timing-out --tol --transport-log --windows --windows-out"
+takes_value_flag() {
+  case " $VALUE_LIST " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+if [ "$mode" != "empignored" ]; then
+  idx=1
+  while [ "$idx" -lt "${#argv[@]}" ]; do
+    a="${argv[$idx]}"
+    case "$a" in
+      --*=)
+        name="${a%%=*}"
+        if takes_value_flag "$name"; then
+          case "$mode" in
+            empnoeq)
+              echo "\`$sub\` 的 \`$name\`（第 $((idx + 1)) 个参数）带了等号，等号后面一个字符都没有。" >&2
+              echo "等号后面空着不算给了值。" >&2
+              ;;
+            empnopos)
+              echo "\`$sub\` 的 \`$name\` 带了等号，等号后面一个字符都没有。" >&2
+              echo "等号后面空着不算给了值：它会变成一个空串一路往下走，直到解值或落盘那一刻才炸，报出来的还不是「没给值」。" >&2
+              echo "要么把值补在等号后面（\`$name=<值>\`），要么去掉等号、把值放在下一个词（\`$name <值>\`）。" >&2
+              ;;
+            *)
+              echo "\`$sub\` 的 \`$name\`（第 $((idx + 1)) 个参数）带了等号，等号后面一个字符都没有。" >&2
+              echo "等号后面空着不算给了值：它会变成一个空串一路往下走，直到解值或落盘那一刻才炸，报出来的还不是「没给值」。" >&2
+              echo "要么把值补在等号后面（\`$name=<值>\`），要么去掉等号、把值放在下一个词（\`$name <值>\`）。" >&2
+              ;;
+          esac
+          exit 9
+        fi
+        ;;
+    esac
+    idx=$((idx + 1))
+  done
+fi
+
 # ---- 认不出的开关闸 ----
 # 归属那一句要和真程序一样，把每个子命令名各自裹一层反引号
 owners() {
@@ -171,11 +211,7 @@ fi
 # ---- 值的位置上站着另一个开关闸 ----
 # `arg_value` 只认位置，于是 `--rect --segs expand` 里 `--segs` 成了 `--rect` 的值，
 # 后面真正的裸词 `expand` 反倒成了被点名的那个。闸要排在重复闸前面（两个开关挨着时先骂没跟值）。
-VALUE_LIST="--base --beats --beats-out --evidence-dir --hover-log --lead --media-log --media-system --mem-external --out --park --period --product-hover --readout --readout-system --rect --screen --script --script-out --segs --timing --timing-out --tol --transport-log --windows --windows-out"
-takes_value_flag() {
-  case " $VALUE_LIST " in *" $1 "*) return 0 ;; esac
-  return 1
-}
+# （VALUE_LIST 与 takes_value_flag 在「等号后面空着」那道闸前已经定义，两处同一份名单。）
 if [ "$mode" != "valignored" ]; then
   idx=1
   while [ "$idx" -lt "${#argv[@]}" ]; do
@@ -507,6 +543,9 @@ expect_red posnonote 'Z1 说清它大概漏写了开关名'
 expect_red valignored 'AA1 值的位置上站着开关退 9'
 expect_red valnoecho 'AA1 点名是哪个开关、第几个参数'
 expect_red valnoeq 'AA1 给等号退路'
+expect_red empignored 'AB1 等号后面空着当场拦下'
+expect_red empnoeq 'AB1 给补值那条路'
+expect_red empnopos 'AB1 点名是哪个开关、第几个参数'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

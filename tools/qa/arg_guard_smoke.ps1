@@ -339,6 +339,61 @@ Run @('drill', '--i-approve-desktop-takeover', '--rect', '864,0,192,36', '--segs
 RcIs 2 'AA6 Linux 上 drill 先撞平台闸退 2'
 HasntErr '开关不能当值' 'AA6 批准开关后跟开关不算值被占'
 
+# ---- AB：带了等号、等号后面空着，不算给了值 ----
+# `arg_value` 对 `--rect=` 返回空串，与「给了个空值」同形：`--rect=` 要走到解矩形那一刻才炸
+# 「实得 ""」，`--out=` 要走到落盘才炸「写不了 ``」。闸排在缺值之后、未知开关之前。
+$ab1 = Join-Path $tmp 'ab1.txt'
+Run @('script', '--rect=', '--out', $ab1) | Out-Null
+RcIs 9 'AB1 等号后面空着当场拦下'
+HasErr '`--rect`（第 2 个参数）带了等号' 'AB1 点名是哪个开关、第几个参数'
+HasErr '等号后面一个字符都没有' 'AB1 说清是等号后面空着'
+HasErr '等号后面空着不算给了值' 'AB1 说清这不等于给了值'
+HasErr '直到解值或落盘那一刻才炸' 'AB1 说清原先是走到哪一步才炸'
+HasErr '把值补在等号后面（`--rect=<值>`）' 'AB1 给补值那条路'
+HasErr '把值放在下一个词（`--rect <值>`）' 'AB1 给去掉等号那条路'
+HasntErr '矩形要四个数' 'AB1 不许再让空串去撞解矩形'
+HasntErr '写不了' 'AB1 不许等到落盘才报'
+OutEmpty 'AB1 不许往管道里吐正文'
+if (Test-Path -LiteralPath $ab1) { Bad 'AB1 退 9 却还写出了文件' } else { Ok 'AB1 退 9 一个文件都没落' }
+
+Run (@('script', '--out=') + $rect) | Out-Null
+RcIs 9 'AB2 落盘那一处也提前拦'
+HasErr '`--out`（第 2 个参数）带了等号' 'AB2 点名 --out'
+HasntErr '写不了' 'AB2 不许等到落盘才炸'
+HasErr '把值补在等号后面（`--out=<值>`）' 'AB2 退路按 --out 给'
+
+$ab3 = Join-Path $tmp 'ab3.txt'
+Run (@('script', '--segs=') + $rect + @('--out', $ab3)) | Out-Null
+RcIs 9 'AB3 段名等号空着也归这道闸'
+HasErr '`--segs`（第 2 个参数）带了等号' 'AB3 点名 --segs'
+HasntErr '段名列表是空的' 'AB3 不再走到段名解析那一层'
+if (Test-Path -LiteralPath $ab3) { Bad 'AB3 退 9 却还写出了文件' } else { Ok 'AB3 退 9 一个文件都没落' }
+
+$ab4 = Join-Path $tmp 'ab4.txt'
+Run @('script', '--rect=864,0,192,36', '--out', $ab4) | Out-Null
+RcIs 0 'AB4 等号后写了值照旧能用'
+HasntErr '带了等号' 'AB4 不许误报'
+if ((Test-Path -LiteralPath $ab4) -and ((Get-Item -LiteralPath $ab4).Length -gt 0)) { Ok 'AB4 正常写出脚本' }
+else { Bad 'AB4 退 0 却没写出文件' }
+
+Run @('script', '--shape', '--rect=') | Out-Null
+RcIs 9 'AB5 两个毛病都在也退 9'
+HasErr '`--rect`（第 3 个参数）带了等号' 'AB5 先报空值那一条'
+HasntErr '不认识的开关' 'AB5 空值闸排在未知开关之前'
+
+# 布尔开关没有值可缺：带等号不许被这道闸冒名。Linux 上 drill 先撞平台闸退 2
+#（批准判定排在平台闸之后），这一条只钉「不误报」，不替批准闸下结论。
+Run @('drill', '--i-approve-desktop-takeover=', '--rect', '864,0,192,36', '--segs', 'expand', '--screen', '0,0,2560,1440', '--hover-log', (Join-Path $tmp 'ab6.log'), '--evidence-dir', (Join-Path $tmp 'ab6ev'), '--tol', '50') | Out-Null
+RcIs 2 'AB6 平台闸在前，布尔开关带等号照旧退 2'
+HasntErr '带了等号' 'AB6 不许把布尔开关算成缺值'
+HasntErr '开关不能当值' 'AB6 也不归值被占那道'
+
+$ab7 = Join-Path $tmp 'ab7.txt'
+Run (@('script') + $rect + @('--out', $ab7, '--park=')) | Out-Null
+RcIs 9 'AB7 --park= 也拦'
+HasErr '`--park`（第 6 个参数）带了等号' 'AB7 点名 --park 与位置'
+HasntErr '停车侧只认 left / right' 'AB7 不再走到停车侧解析'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

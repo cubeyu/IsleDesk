@@ -401,6 +401,73 @@ run AA6 drill --i-approve-desktop-takeover --rect 864,0,192,36 --segs expand --s
 rc_is AA6 2 "AA6 Linux 上 drill 先撞平台闸退 2"
 hasnt AA6 err '开关不能当值' "AA6 批准开关后跟开关不算值被占"
 
+# ---- AB：带了等号、等号后面空着，不算给了值 ----
+# `arg_value` 对 `--rect=` 返回 `Some("")`，与「给了个空值」同形：`--rect=` 要走到解矩形
+# 那一刻才炸成「实得 ""」，`--out=` 更晚，要落盘才炸成「写不了 ``」。错的是那个空串，
+# 不是「没给值」，看不出该往哪儿改。闸排在缺值之后、未知开关之前。
+run AB1 script --rect= --out "$TMP/ab1.txt"
+rc_is AB1 9 "AB1 等号后面空着当场拦下"
+has AB1 err '`--rect`（第 2 个参数）带了等号' "AB1 点名是哪个开关、第几个参数"
+has AB1 err '等号后面一个字符都没有' "AB1 说清是等号后面空着"
+has AB1 err '等号后面空着不算给了值' "AB1 说清这不等于给了值"
+has AB1 err '直到解值或落盘那一刻才炸' "AB1 说清原先是走到哪一步才炸"
+has AB1 err '把值补在等号后面（`--rect=<值>`）' "AB1 给补值那条路"
+has AB1 err '把值放在下一个词（`--rect <值>`）' "AB1 给去掉等号那条路"
+hasnt AB1 err '矩形要四个数' "AB1 不许再让空串去撞解矩形"
+hasnt AB1 err '写不了' "AB1 不许等到落盘才报"
+stdout_empty AB1 "AB1 不许往管道里吐正文"
+if [ -e "$TMP/ab1.txt" ]; then
+  no "AB1 退 9 却还写出了文件"
+else
+  ok "AB1 退 9 一个文件都没落"
+fi
+
+run AB2 script --out= --rect 864,0,192,36
+rc_is AB2 9 "AB2 落盘那一处也提前拦"
+has AB2 err '`--out`（第 2 个参数）带了等号' "AB2 点名 --out"
+hasnt AB2 err '写不了' "AB2 不许等到落盘才炸"
+has AB2 err '把值补在等号后面（`--out=<值>`）' "AB2 退路按 --out 给"
+
+# 段名本来有自己的空表文案，闸更早 —— 这一条把「谁先说话」钉住，免得以后叠出两份口径。
+run AB3 script --segs= --rect 864,0,192,36 --out "$TMP/ab3.txt"
+rc_is AB3 9 "AB3 段名等号空着也归这道闸"
+has AB3 err '`--segs`（第 2 个参数）带了等号' "AB3 点名 --segs"
+hasnt AB3 err '段名列表是空的' "AB3 不再走到段名解析那一层"
+if [ -e "$TMP/ab3.txt" ]; then
+  no "AB3 退 9 却还写出了文件"
+else
+  ok "AB3 退 9 一个文件都没落"
+fi
+
+# 等号后面真有东西就一个字都不许多说
+run AB4 script --rect=864,0,192,36 --out "$TMP/ab4.txt"
+rc_is AB4 0 "AB4 等号后写了值照旧能用"
+hasnt AB4 err '带了等号' "AB4 不许误报"
+if [ -s "$TMP/ab4.txt" ]; then
+  ok "AB4 正常写出脚本（$(wc -c <"$TMP/ab4.txt" | tr -d ' ') B）"
+else
+  no "AB4 退 0 却没写出文件"
+fi
+
+# 排位：未知开关与空值同时出现，先报「值压根没给」，再报「认不出的开关」
+run AB5 script --shape --rect=
+rc_is AB5 9 "AB5 两个毛病都在也退 9"
+has AB5 err '`--rect`（第 3 个参数）带了等号' "AB5 先报空值那一条"
+hasnt AB5 err '不认识的开关' "AB5 空值闸排在未知开关之前"
+
+# 布尔开关没有值可缺：带等号不许被这道闸冒名。实测 Linux 上 drill 先撞平台闸退 2
+# （批准判定排在平台闸之后），所以这一条只钉「不误报」，不替批准闸下结论。
+run AB6 drill --i-approve-desktop-takeover= --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-log "$TMP/ab6.log" --evidence-dir "$TMP/ab6ev" --tol 50
+rc_is AB6 2 "AB6 平台闸在前，布尔开关带等号照旧退 2"
+hasnt AB6 err '带了等号' "AB6 不许把布尔开关算成缺值"
+hasnt AB6 err '开关不能当值' "AB6 也不归值被占那道"
+
+# 枚举类也走同一道：`--park=` 不再往后走到停车侧解析
+run AB7 script --rect 864,0,192,36 --out "$TMP/ab7.txt" --park=
+rc_is AB7 9 "AB7 --park= 也拦"
+has AB7 err '`--park`（第 6 个参数）带了等号' "AB7 点名 --park 与位置"
+hasnt AB7 err '停车侧只认 left / right' "AB7 不再走到停车侧解析"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

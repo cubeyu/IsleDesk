@@ -61,10 +61,12 @@ fn usage() {
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL /\n\
-         9 用法错（缺参数 / 认不出的开关 / 同一个开关给了两遍 / 多出来的位置参数 / 数值参数不认识或超范围 / 互斥选项同给）\n\
+         9 用法错（缺参数 / 等号后面空着 / 认不出的开关 / 同一个开关给了两遍 / 多出来的位置参数 / 数值参数不认识或超范围 / 互斥选项同给）\n\
          \n\
          认不出的开关不退让：任何子命令收到不在自己名单里的 `--x` 都当场退 9、点名是哪个，\n\
          不会静默当成「这个开关没给」。`--x <值>` 与 `--x=<值>` 两种写法都认。\n\
+         等号后面空着也退 9：`--rect=` 里的空串要走到解矩形、`--out=` 要走到落盘那一刻才炸，\n\
+         报出来的是「实得 \"\"」「写不了 ``」，看着像报错本身坏了，看不出是没给值。\n\
          同一个开关给两遍也退 9：取值开关只读第一份，第二份起会被静默丢掉，不说清就等于改错了也不知道。\n\
          多出来的位置参数也退 9：compose / cursor / collect / drill / script 的值只能挂在开关上，\n\
          裸写的 `864,0,192,36` 没人认领，只会被丢掉。\n\
@@ -157,7 +159,24 @@ fn main() {
         );
         std::process::exit(9);
     }
-    // 认不出的开关：`--segs` 少打一个字母，`arg_value` 照样返回 `None`，与「没给」同形，
+    // 带了等号、等号后面空着：`arg_value` 读回来的是空串，与「给了个空值」同形 ——
+    // `--rect=` 要走到解矩形那一刻才炸成「实得 ""」，`--out=` 更晚，要落盘才炸。
+    // 两处报出来的都不是「没给值」。与上一道同属「值压根没给」，排在未知开关之前。
+    if let Some((flag, at)) = empty_equals_value(&args) {
+        let sub = known_sub(&args).unwrap_or("verify-rig");
+        eprintln!(
+            "`{sub}` 的 `{flag}`（第 {} 个参数）带了等号，等号后面一个字符都没有。",
+            at + 1
+        );
+        eprintln!(
+            "等号后面空着不算给了值：它会变成一个空串一路往下走，直到解值或落盘那一刻才炸，\
+             报出来的还不是「没给值」。"
+        );
+        eprintln!(
+            "要么把值补在等号后面（`{flag}=<值>`），要么去掉等号、把值放在下一个词（`{flag} <值>`）。"
+        );
+        std::process::exit(9);
+    }
     // 整趟按默认值跑还退 0。这一道把它拦在分派之前，七个入口一处兜住。
     if let Some(sub) = known_sub(&args) {
         if let Some((at, bad)) = unknown_flag(&args, sub) {
@@ -1276,6 +1295,24 @@ fn dangling_value_flag(args: &[String]) -> Option<&str> {
         .find(|flag| *flag == last.as_str())
 }
 
+/// 带了等号、等号后面一个字符都没有的开关：`(开关名, 下标)`。`None` 表示没有这种情况。
+///
+/// `arg_value` 对 `--rect=` 返回 `Some("")`，与「给了个空值」同形：`--rect=` 一路走到
+/// 解矩形那一步才炸成「矩形要四个数，实得 ""」，`--out=` 更晚，要落盘那一刻才炸成
+/// 「写不了 ``：No such file or directory」。错的对象是那个空串，不是「没给值」，
+/// 写命令的人看不出该往哪儿改。它与「只剩开关没跟值」同属「值压根没给」，排在最前面。
+///
+/// 只看取值开关：布尔开关带等号（`--i-approve-desktop-takeover=`）不归这一道 ——
+/// 它没有值可缺；批准开关只认原样那一个词，带了等号就等于没带，各子命令自己的闸
+/// 会退 9 打用法（实测 drill 如此）。
+fn empty_equals_value(args: &[String]) -> Option<(&str, usize)> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        let (name, value) = a.split_once('=')?;
+        let flag = VALUE_FLAGS.iter().copied().find(|f| *f == name)?;
+        value.is_empty().then_some((flag, i))
+    })
+}
+
 fn arg_value(args: &[String], key: &str) -> Option<String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1799,6 +1836,60 @@ mod tests {
         let a = argv("script --rect --rect 1000,0,192,36");
         assert_eq!(value_taken_by_flag(&a), Some(("--rect", 1, "--rect")));
         assert!(duplicate_value_flag(&a).is_some(), "重复闸照旧认得出");
+    }
+
+    #[test]
+    fn 等号后面空着当场拦下() {
+        // 三条实测病态：`--rect=` 要走到解矩形才炸「实得 ""」，`--out=` 要走到落盘才炸
+        assert_eq!(
+            empty_equals_value(&argv("script --rect= --out /tmp/x")),
+            Some(("--rect", 1))
+        );
+        assert_eq!(
+            empty_equals_value(&argv("script --out= --rect 864,0,192,36")),
+            Some(("--out", 1)),
+            "落盘那一刻才炸的那一例也拦得住"
+        );
+        // 段名有自己的空表文案，但闸更早，同样当场拦
+        assert_eq!(
+            empty_equals_value(&argv("script --segs= --rect 864,0,192,36 --out /tmp/x")),
+            Some(("--segs", 1))
+        );
+    }
+
+    #[test]
+    fn 等号后面有东西就不归这道闸() {
+        // 正常等号写法 / 空格写法都不许误报
+        assert!(empty_equals_value(&argv("script --rect=864,0,192,36 --out /tmp/x")).is_none());
+        assert!(empty_equals_value(&argv("script --rect 864,0,192,36 --out /tmp/x")).is_none());
+        // 空串就是空：`--park=` 与 `--rect=` 一样拦
+        assert_eq!(
+            empty_equals_value(&argv("script --rect 864,0,192,36 --park=")),
+            Some(("--park", 3))
+        );
+        // 只剩开关没跟值归缺值闸；值与开关之间有等号的归值被占闸
+        assert!(empty_equals_value(&argv("script --rect")).is_none());
+        assert!(empty_equals_value(&argv("script --rect --segs expand")).is_none());
+        // 布尔开关带等号不是缺值
+        assert!(
+            empty_equals_value(&argv("drill --i-approve-desktop-takeover= --rect 1,2,3,4"))
+                .is_none()
+        );
+        // 认不出的开关带等号归未知开关那道，不由这儿冒名
+        assert!(empty_equals_value(&argv("script --rectt= --rect 864,0,192,36")).is_none());
+    }
+
+    #[test]
+    fn 等号空值闸排在缺值之后未知开关之前() {
+        // 只剩开关没跟值：缺值闸先报，报的不是「等号后面空着」
+        let a = argv("script --rect");
+        assert!(dangling_value_flag(&a).is_some());
+        assert!(empty_equals_value(&a).is_none());
+        // 未知开关与空值同时出现：未知闸认得出 `--shape`，空值闸认得出 `--rect=`，
+        // 两个都在 main 里先后排 —— 先报「值压根没给」，再报「认不出的开关」
+        let b = argv("script --shape --rect=");
+        assert!(unknown_flag(&b, "script").is_some());
+        assert_eq!(empty_equals_value(&b), Some(("--rect", 2)));
     }
 
     #[test]
