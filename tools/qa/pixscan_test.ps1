@@ -60,6 +60,25 @@ function Get-LogicalPixel {
     return @($Bmp[$o + 2], $Bmp[$o + 1], $Bmp[$o], $Bmp[$o + 3])
 }
 
+# 造一张整屏快照那样的 BGRA 缓冲（不带 BMP 头，就是 LockBits 拷出来的那坨字节）。
+# $Stride 默认 width*4；想验填充行就在这上面加。$Paint 收到 (x,y) 返回 @(b,g,r,a)。
+function New-BgraBuf {
+    param([int]$W, [int]$H, [int]$Stride = 0, [scriptblock]$Paint = $null)
+    if ($Stride -le 0) { $Stride = $W * 4 }
+    $buf = [byte[]]::new($Stride * $H)
+    if ($null -ne $Paint) {
+        for ($y = 0; $y -lt $H; $y++) {
+            for ($x = 0; $x -lt $W; $x++) {
+                $c = & $Paint $x $y
+                if ($null -eq $c) { continue }
+                $o = $y * $Stride + $x * 4
+                $buf[$o] = [byte]$c[0]; $buf[$o + 1] = [byte]$c[1]; $buf[$o + 2] = [byte]$c[2]; $buf[$o + 3] = [byte]$c[3]
+            }
+        }
+    }
+    return , $buf
+}
+
 try {
     # --- 1. 头解析 -----------------------------------------------------------
     $plain = New-PixFixture -W 64 -H 64
@@ -173,7 +192,75 @@ try {
     $i6t = Measure-IconCells -Bytes $cellsTd
     Assert-True ($i6t.Spans -eq 6) '自顶向下的位图同样数出 6' ("spans={0}" -f $i6t.Spans)
 
-    # --- 5. 三条差分阈值：边界值按「≥」算 ------------------------------------
+    # --- 5. 差分比较（两张整屏快照） -----------------------------------------
+    # 缓冲区一律按 BGRA 平铺（与 LockBits 拿到的字节序一致），$Paint 收到 (x,y) 返回 @(b,g,r,a)。
+    $zero = New-BgraBuf -W 10 -H 10
+    $same = Compare-Bgra -Base $zero -Shot ([byte[]]$zero.Clone()) -Width 10 -Height 10
+    Assert-True ($same.Diff -eq 0 -and $same.Total -eq 100 -and $same.Ratio -eq 0) `
+        '两张一样的缓冲：0 差异、100 个采样点' ("diff={0} total={1}" -f $same.Diff, $same.Total)
+
+    $oneDot = New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y)
+        if ($x -eq 3 -and $y -eq 4) { return @(255, 0, 0, 255) }
+        return $null
+    }
+    $c1 = Compare-Bgra -Base $zero -Shot $oneDot -Width 10 -Height 10
+    Assert-True ($c1.Diff -eq 1 -and $c1.RowDiff[4] -eq 1 -and $c1.ColDiff[3] -eq 1) `
+        '差一个像素：直方图落到对应行列' ("diff={0} rows={1} cols={2}" -f $c1.Diff, $c1.RowDiff.Count, $c1.ColDiff.Count)
+
+    $dotAlpha = New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y)
+        if ($x -eq 3 -and $y -eq 4) { return @(0, 0, 0, 255) }
+        return $null
+    }
+    $cA = Compare-Bgra -Base $zero -Shot $dotAlpha -Width 10 -Height 10
+    Assert-True ($cA.Diff -eq 0) '只变 alpha 不算差异（屏幕截图没有 alpha 通道）' ("diff={0}" -f $cA.Diff)
+
+    # 阈值严格大于：|ΔB|+|ΔG|+|ΔR| = 18 不算，19 才算
+    $d18 = New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(18, 0, 0, 255) } return $null }
+    $d19 = New-BgraBuf -W 4 -H 4 -Paint { param($x, $y) if ($x -eq 0 -and $y -eq 0) { return @(19, 0, 0, 255) } return $null }
+    $z4 = New-BgraBuf -W 4 -H 4
+    Assert-True ((Compare-Bgra -Base $z4 -Shot $d18 -Width 4 -Height 4).Diff -eq 0) '合计差 18 不算差异（阈值是严格大于）'
+    Assert-True ((Compare-Bgra -Base $z4 -Shot $d19 -Width 4 -Height 4).Diff -eq 1) '合计差 19 才算差异'
+
+    $step2 = Compare-Bgra -Base $zero -Shot ([byte[]]$zero.Clone()) -Width 10 -Height 10 -Step 2
+    Assert-True ($step2.Total -eq 25) '隔点取样：10×10 只数 25 个点（与旧循环同一口径）' ("total={0}" -f $step2.Total)
+
+    # 行跨度带填充（真实 LockBits 的 Stride 常常大于 width*4）：第 2 行第 4 列那个像素必须被找到，
+    # 按 width*4 硬算会读错位、把差异算丢。
+    $padded = New-BgraBuf -W 4 -H 2 -Stride 24 -Paint { param($x, $y) if ($x -eq 3 -and $y -eq 1) { return @(200, 0, 0, 255) } return $null }
+    $cp = Compare-Bgra -Base (New-BgraBuf -W 4 -H 2 -Stride 24) -Shot $padded -Width 4 -Height 2 -Stride 24
+    Assert-True ($cp.Diff -eq 1 -and $cp.RowDiff[1] -eq 1 -and $cp.ColDiff[3] -eq 1 -and $cp.Total -eq 8) `
+        '带填充的行跨度按 Stride 走，不按 width*4 硬算' ("diff={0} total={1}" -f $cp.Diff, $cp.Total)
+
+    $clipped = Compare-Bgra -Base $zero -Shot $oneDot -Width 10 -Height 10 -Left -5 -Top -5 -Right 5 -Bottom 5
+    Assert-True ($clipped.Total -eq 25) '矩形越界先裁再数（-5..5 只剩 0..4）' ("total={0}" -f $clipped.Total)
+    $outside = Compare-Bgra -Base $zero -Shot $oneDot -Width 10 -Height 10 -Left 20 -Top 20 -Right 30 -Bottom 30
+    Assert-True ($outside.Total -eq 0 -and $outside.Ratio -eq 0 -and $outside.RowDiff.Count -eq 0) `
+        '矩形全在画面外：0 个采样点、不判绿、直方图为空'
+
+    # 与 Test-IndicatorRow 串起来：同一行 3 个差异像素才算指示点行，2 个不算
+    $threeRow = New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y)
+        if ($y -eq 6 -and ($x -eq 2 -or $x -eq 4 -or $x -eq 6)) { return @(255, 255, 255, 255) }
+        return $null
+    }
+    $c3 = Compare-Bgra -Base $zero -Shot $threeRow -Width 10 -Height 10
+    Assert-True (Test-IndicatorRow -RowDiff $c3.RowDiff -Height 10) '差分直方图直接喂指示点行判据：3 个像素 → 过'
+    $twoRow = New-BgraBuf -W 10 -H 10 -Paint {
+        param($x, $y)
+        if ($y -eq 6 -and ($x -eq 2 -or $x -eq 4)) { return @(255, 255, 255, 255) }
+        return $null
+    }
+    $c2 = Compare-Bgra -Base $zero -Shot $twoRow -Width 10 -Height 10
+    Assert-True (-not (Test-IndicatorRow -RowDiff $c2.RowDiff -Height 10)) '同一行只 2 个差异像素 → 不算指示点行'
+
+    Assert-Throws { Compare-Bgra -Base $zero -Shot ([byte[]]::new(401)) -Width 10 -Height 10 } '两张缓冲长度不一致直接抛' '长度不一致'
+    Assert-Throws { Compare-Bgra -Base $zero -Shot $zero -Width 10 -Height 10 -Stride 39 } '行跨度装不下整行直接抛' '行跨度'
+    Assert-Throws { Compare-Bgra -Base $zero -Shot $zero -Width 10 -Height 10 -Step 0 } '采样步长 0 直接抛' '步长'
+    Assert-Throws { Compare-Bgra -Base $zero -Shot $zero -Width 0 -Height 10 } '宽度 0 直接抛' '尺寸'
+
+    # --- 6. 三条差分阈值：边界值按「≥」算 ------------------------------------
     Assert-True ((Test-PanelBand -RowsHit 40 -Height 100) -and -not (Test-PanelBand -RowsHit 39 -Height 100)) `
         '面板横带阈值 0.40：40/100 过、39/100 不过'
     Assert-True ((Test-PanelBand -RowsHit 1 -Height 0) -eq $false) '高度 0 不判绿'
@@ -189,14 +276,14 @@ try {
     Assert-True (-not (Test-IndicatorRow -RowDiff $rowsTop -Height 100)) '50% 高度的差异不算底部指示点行'
     Assert-True (Test-IndicatorRow -RowDiff @{ 95 = 3 } -Height 100) '窗口右端 95% 仍算在内'
 
-    # --- 6. fixture 构造器自洽 -------------------------------------------------
+    # --- 7. fixture 构造器自洽 -------------------------------------------------
     $f = New-Bmp32 -Width 8 -Height 4
     $fh = Read-BmpHeader -Bytes $f
     Assert-True ($f.Length -eq 54 + 8 * 4 * 4 -and $fh.Width -eq 8 -and $fh.Height -eq 4) 'New-Bmp32 的字节数与头字段自洽' ("len={0}" -f $f.Length)
     Assert-True (((Get-LogicalPixel -Bmp $f -W 8 -H 4 -X 0 -Y 0) -join ',') -eq '0,0,0,0') '默认全透明（判据自检要的就是「什么都没画」）'
     Assert-Throws { New-Bmp32 -Width 0 -Height 4 } '尺寸 0 直接抛' '尺寸'
 
-    # --- 7. 两个消费者的字段契约 ---------------------------------------------
+    # --- 8. 两个消费者的字段契约 ---------------------------------------------
     # dock-probe.ps1 只读 .Summary；dock-smoke.ps1 的 Measure-IconColumns /
     # Measure-SurfaceStats 把下面这些字段原样翻给调用点（打印格式依赖它们）。
     $needAlpha = @('Width', 'Height', 'Opaque', 'Colors', 'MinX', 'MinY', 'MaxX', 'MaxY', 'Summary')

@@ -105,6 +105,25 @@ function Capture-Screen {
     return $b
 }
 
+# 一次性把整张位图拷成 BGRA 字节缓冲，比较交给 pixscan 的 Compare-Bgra。
+# 为什么不逐像素 GetPixel：那条 2 s 判据量的是「程序多久出像素」，而逐像素调用
+# 让探针自己的开销也进了这 2 s（见 pixscan.psm1 里 Compare-Bgra 的注释）。
+function Get-BgraBuffer {
+    param([System.Drawing.Bitmap]$Bitmap)
+    $bits = [System.Drawing.Image]::GetPixelFormatSize($Bitmap.PixelFormat)
+    if ($bits -ne 32) { throw "抓到的位图不是 32bpp（$($Bitmap.PixelFormat)），逐像素比会错位" }
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $Bitmap.Width, $Bitmap.Height)
+    $data = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, $Bitmap.PixelFormat)
+    try {
+        $len = $data.Stride * $Bitmap.Height
+        $buf = [byte[]]::new($len)
+        [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $buf, 0, $len)
+        return [pscustomobject]@{ Bytes = $buf; Stride = $data.Stride; Width = $Bitmap.Width; Height = $Bitmap.Height }
+    } finally {
+        $Bitmap.UnlockBits($data)
+    }
+}
+
 function Get-DockRow($procId, $cls) {
     return [QaNative]::FindWindowByClassAndPid($cls, [uint32]$procId)
 }
@@ -116,6 +135,9 @@ if ($existing) { $existing | Stop-Process -Force; Start-Sleep -Milliseconds 400 
 Write-Host '[1/6] 抓基线（Dock 未运行）'
 $baseline = Capture-Screen
 $baseline.Save((Join-Path $Out 'baseline.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+# 基线只留字节缓冲，位图用完就放掉（整屏 2560×1440 的 Bitmap 占十几兆）
+$baselineBgra = Get-BgraBuffer -Bitmap $baseline
+$baseline.Dispose()
 
 Write-Host "[2/6] 启动 $exePath"
 $errFile = Join-Path $Out 'stderr.txt'
@@ -139,18 +161,15 @@ while (((Get-Date) - $started).TotalSeconds -lt $WaitSec) {
         $shot = Capture-Screen
         $rc = New-Object QaNative+RECT
         [void][QaNative]::GetWindowRect($hwnd, [ref]$rc)
-        $diff = 0; $total = 0
+        # 判据 3 只问「出现了没有」，隔点取样（-Step 2）与旧循环同口径
+        $cmp = $null
         if ($rc.Right -gt $rc.Left -and $rc.Bottom -gt $rc.Top) {
-            for ($y = $rc.Top; $y -lt $rc.Bottom; $y += 2) {
-                for ($x = $rc.Left; $x -lt $rc.Right; $x += 2) {
-                    if ($x -lt 0 -or $y -lt 0 -or $x -ge $shot.Width -or $y -ge $shot.Height) { continue }
-                    $total++
-                    $a = $baseline.GetPixel($x, $y); $b = $shot.GetPixel($x, $y)
-                    if ([math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) -gt 18) { $diff++ }
-                }
-            }
+            $nowBgra = Get-BgraBuffer -Bitmap $shot
+            $cmp = Compare-Bgra -Base $baselineBgra.Bytes -Shot $nowBgra.Bytes `
+                -Width $nowBgra.Width -Height $nowBgra.Height -Stride $nowBgra.Stride `
+                -Left $rc.Left -Top $rc.Top -Right $rc.Right -Bottom $rc.Bottom -Step 2
         }
-        if ($total -gt 0 -and ($diff / $total) -gt 0.02) {
+        if ($null -ne $cmp -and $cmp.Total -gt 0 -and $cmp.Ratio -gt 0.02) {
             $firstPixelMs = [int]((Get-Date) - $started).TotalMilliseconds
             break
         }
@@ -188,21 +207,13 @@ $diffRatio = 0.0
 $rowDiff = @{}
 $colDiff = @{}
 if ($dockW -gt 0 -and $dockH -gt 0) {
-    $diff = 0; $total = 0
-    for ($y = $rc.Top; $y -lt $rc.Bottom; $y++) {
-        for ($x = $rc.Left; $x -lt $rc.Right; $x++) {
-            if ($x -lt 0 -or $y -lt 0 -or $x -ge $shot.Width -or $y -ge $shot.Height) { continue }
-            $total++
-            $a = $baseline.GetPixel($x, $y); $b = $shot.GetPixel($x, $y)
-            if ([math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) -gt 18) {
-                $diff++
-                $ry = $y - $rc.Top; $rx = $x - $rc.Left
-                $rowDiff[$ry] = 1 + [int]$rowDiff[$ry]
-                $colDiff[$rx] = 1 + [int]$colDiff[$rx]
-            }
-        }
-    }
-    if ($total -gt 0) { $diffRatio = $diff / $total }
+    $shotBgra = Get-BgraBuffer -Bitmap $shot
+    $cmp = Compare-Bgra -Base $baselineBgra.Bytes -Shot $shotBgra.Bytes `
+        -Width $shotBgra.Width -Height $shotBgra.Height -Stride $shotBgra.Stride `
+        -Left $rc.Left -Top $rc.Top -Right $rc.Right -Bottom $rc.Bottom
+    $diffRatio = $cmp.Ratio
+    $rowDiff = $cmp.RowDiff
+    $colDiff = $cmp.ColDiff
 }
 
 # 逐行/逐列覆盖：面板横带（差异行数 ≥ 40% 行高）与图标列（差异列数 ≥ 30% 宽度）

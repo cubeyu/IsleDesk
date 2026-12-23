@@ -237,6 +237,120 @@ function New-Bmp32 {
     return , $bytes
 }
 
+# --- 差分：两张整屏快照在某个矩形里差多少 -----------------------------------
+#
+# 为什么不再用 `Bitmap.GetPixel()` 逐个比：`dock-probe.ps1` 第 1 段那条判据是
+# 「启动 ≤2 s 内 dock rect 里出现像素」，而旧写法在同一段里对每像素调两次 GetPixel
+# 再取 .R/.G/.B——尺子本身比被量的东西慢，量出来的 2 s 里有一大截是探针自己。
+# 这里改成一次性 `LockBits` 取字节缓冲，比较落在编译好的 C# 里（纯托管、无 GDI，
+# 所以 Linux 上拿两个字节数组就能测）。
+#
+# 口径与旧代码逐字节对齐：|ΔB|+|ΔG|+|ΔR| > Threshold（严格大于，默认 18），
+# 不看 alpha（屏幕截图没有 alpha 通道），矩形按显示器像素算，行列直方图记「该行/列有几个差异像素」。
+if (-not ('PixDiff' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+
+public sealed class PixDiffResult {
+    public int Diff;
+    public int Total;
+    public int[] Rows;
+    public int[] Cols;
+}
+
+public static class PixDiff {
+    // 矩形按左闭右开裁到 [0,width] × [0,height]；空矩形返回空结果，不抛。
+    public static PixDiffResult Scan(byte[] a, byte[] b, int width, int height, int stride,
+                                     int left, int top, int right, int bottom, int step, int threshold) {
+        var res = new PixDiffResult();
+        if (left < 0) left = 0;
+        if (top < 0) top = 0;
+        if (right > width) right = width;
+        if (bottom > height) bottom = height;
+        if (right <= left || bottom <= top) {
+            res.Rows = new int[0];
+            res.Cols = new int[0];
+            return res;
+        }
+        int rw = right - left;
+        int rh = bottom - top;
+        res.Rows = new int[rh];
+        res.Cols = new int[rw];
+        int total = 0;
+        int diff = 0;
+        for (int y = top; y < bottom; y += step) {
+            int ro = y * stride;
+            int ri = y - top;
+            for (int x = left; x < right; x += step) {
+                int o = ro + x * 4;
+                int d = Math.Abs(a[o] - b[o]) + Math.Abs(a[o + 1] - b[o + 1]) + Math.Abs(a[o + 2] - b[o + 2]);
+                total++;
+                if (d > threshold) {
+                    diff++;
+                    res.Rows[ri]++;
+                    res.Cols[x - left]++;
+                }
+            }
+        }
+        res.Diff = diff;
+        res.Total = total;
+        return res;
+    }
+}
+'@
+}
+
+# 比较两张同尺寸 BGRA 缓冲在矩形里的差异。返回 Diff/Total/Ratio 与行列直方图
+# （RowDiff/ColDiff 是「相对矩形左上角的下标 → 差异像素数」的哈希表，只留非零，
+# 形状与 Test-IndicatorRow 吃的那个一致）。
+function Compare-Bgra {
+    param(
+        [byte[]]$Base,
+        [byte[]]$Shot,
+        [int]$Width,
+        [int]$Height,
+        [int]$Stride = 0,
+        [int]$Left = 0,
+        [int]$Top = 0,
+        [int]$Right = -1,
+        [int]$Bottom = -1,
+        [int]$Step = 1,
+        [int]$Threshold = 18
+    )
+    if ($null -eq $Base -or $null -eq $Shot) { throw '必须给两张 BGRA 缓冲' }
+    if ($Width -le 0 -or $Height -le 0) { throw "尺寸非法：${Width}x${Height}" }
+    if ($Stride -le 0) { $Stride = $Width * 4 }
+    if ($Stride -lt $Width * 4) { throw "行跨度 $Stride 装不下 $Width 像素（至少 $($Width * 4) B）" }
+    $need = $Stride * ($Height - 1) + $Width * 4
+    if ($Base.Length -lt $need -or $Shot.Length -lt $need) {
+        throw "缓冲区太短：需要 $need B，实际 $($Base.Length)/$($Shot.Length) B"
+    }
+    if ($Base.Length -ne $Shot.Length) { throw "两张缓冲长度不一致：$($Base.Length) vs $($Shot.Length)" }
+    if ($Step -lt 1) { throw "采样步长必须 ≥1，收到 $Step" }
+    if ($Threshold -lt 0) { throw "差异阈值必须 ≥0，收到 $Threshold" }
+    $r = if ($Right -lt 0) { $Width } else { $Right }
+    $bt = if ($Bottom -lt 0) { $Height } else { $Bottom }
+
+    $res = [PixDiff]::Scan($Base, $Shot, $Width, $Height, $Stride, $Left, $Top, $r, $bt, $Step, $Threshold)
+    $rowDiff = @{}
+    for ($i = 0; $i -lt $res.Rows.Length; $i++) {
+        if ($res.Rows[$i] -gt 0) { $rowDiff[$i] = $res.Rows[$i] }
+    }
+    $colDiff = @{}
+    for ($i = 0; $i -lt $res.Cols.Length; $i++) {
+        if ($res.Cols[$i] -gt 0) { $colDiff[$i] = $res.Cols[$i] }
+    }
+    $ratio = 0.0
+    if ($res.Total -gt 0) { $ratio = $res.Diff / $res.Total }
+    return [pscustomobject]@{
+        Diff    = $res.Diff
+        Total   = $res.Total
+        Ratio   = $ratio
+        RowDiff = $rowDiff
+        ColDiff = $colDiff
+    }
+}
+
 # 面板横带：差异命中行数占比 ≥ Min（默认 0.40）判定面板真的画了一条横带。
 function Test-PanelBand {
     param([int]$RowsHit, [int]$Height, [double]$Min = 0.40)
@@ -262,4 +376,4 @@ function Test-IndicatorRow {
     return $false
 }
 
-Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Test-PanelBand, Test-IconColumns, Test-IndicatorRow
+Export-ModuleMember -Function Read-BmpHeader, Measure-BmpAlpha, Measure-BmpSurface, Measure-IconCells, New-Bmp32, Compare-Bgra, Test-PanelBand, Test-IconColumns, Test-IndicatorRow
