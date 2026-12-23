@@ -129,19 +129,23 @@ pub fn default_segs() -> String {
 }
 
 /// 解 `expand,collapse` 这种段名列表：顺序保留、不许重复、不许空。
+///
+/// 段名不分大小写：`--segs EXPAND` 与 `--park LEFT` 都收。这一层是人手敲的，敲成大写不该被拒；
+/// 而 `Seg::from_name` 保持严格小写，因为另外几个调用点解的是落盘文件里的段名，
+/// 那份东西由程序写、口径只有一套，放宽了反而让两套写法都能混进证据。
 pub fn parse_segs(text: &str) -> Result<Vec<Seg>, String> {
     let mut out: Vec<Seg> = Vec::new();
     for raw in text.split(',') {
-        let name = raw.trim();
-        if name.is_empty() {
+        let typed = raw.trim();
+        if typed.is_empty() {
             continue;
         }
-        let seg = Seg::from_name(name).ok_or_else(|| {
-            format!("段名 `{name}` 不认识（只认 expand / collapse / sweep / blip）")
+        let seg = Seg::from_name(&typed.to_ascii_lowercase()).ok_or_else(|| {
+            format!("段名 `{typed}` 不认识（只认 expand / collapse / sweep / blip，不分大小写）")
         })?;
         if out.contains(&seg) {
             return Err(format!(
-                "段名 `{name}` 写了两遍：同一段在一份脚本里只能出现一次"
+                "段名 `{typed}` 写了两遍：同一段在一份脚本里只能出现一次"
             ));
         }
         out.push(seg);
@@ -656,6 +660,23 @@ mod tests {
             .contains("不认识"));
         assert!(parse_segs(" ").expect_err("空该拒").contains("空的"));
         assert_eq!(default_segs(), "expand,collapse,sweep,blip");
+    }
+
+    #[test]
+    fn 段名不分大小写但重复照旧拒() {
+        // 命令行是人手敲的，敲成大写不该被拒。
+        assert_eq!(
+            parse_segs("EXPAND, Sweep").expect("大写也解得开"),
+            vec![Seg::Expand, Seg::Sweep]
+        );
+        // 大小写不同也算同一段：`Expand,expand` 是写了两遍，不是两段。
+        assert!(parse_segs("Expand,expand")
+            .expect_err("同一段换个写法仍是重复")
+            .contains("两遍"));
+        // 报错要回显人敲的那一份，不能只报小写化的结果。
+        let err = parse_segs("Hover").expect_err("未知该拒");
+        assert!(err.contains("`Hover`"), "{err}");
+        assert!(err.contains("不分大小写"), "{err}");
     }
 
     #[test]

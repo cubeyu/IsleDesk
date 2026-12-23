@@ -1,0 +1,213 @@
+#!/usr/bin/env pwsh
+# 取值开关的坏输入在 Windows 侧的冒烟：核的是「解不开就得退对码、说对话，不许悄悄按默认值跑」。
+#
+# 与 Linux 侧（arg_guard_smoke.sh）的分工：那边多两条「登记表与 `arg_value` 调用点逐条比对」
+# 的结构断言（要读源码，powershell 里做同一件事只是换种写法，价值不大），这里不重复做。
+#
+# 为什么这批判据在 Windows 上也要钉一遍：`drill` 的桌面分支只在 Windows 上存在，
+# 而这批改的是「进桌面之前就该拒掉的输入」。若 Windows 那一支把缺值当成没给，
+# 会带着错误的默认值一路跑到动桌面那一步 —— 恰恰是最不该发生的一类。
+#
+# 用法：pwsh -NoProfile -File tools/qa/arg_guard_smoke.ps1 [-Exe <verify-rig.exe 路径>]
+# 退出码：0 全过；1 有断言不过。
+
+[CmdletBinding()]
+param(
+  [string]$Exe = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $Exe) { $Exe = Join-Path $root 'target/debug/verify-rig.exe' }
+
+$pass = 0
+$fail = 0
+function Ok([string]$m) { $script:pass++; Write-Host "ok    $m" }
+function Bad([string]$m) { $script:fail++; Write-Host "FAIL  $m" }
+
+if (-not (Test-Path -LiteralPath $Exe)) {
+  Write-Host "失败：找不到 verify-rig：$Exe"
+  Write-Host '先跑 cargo build -p verify-rig（cargo test 不更新 bin）。'
+  exit 1
+}
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("isled-arg-{0}" -f $PID)
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+$errFile = Join-Path $tmp 'err.txt'
+$hover = Join-Path $tmp 'hover.log'
+Set-Content -LiteralPath $hover -Value 't=0 w=192 e=leave' -Encoding utf8
+
+$o = @()
+$e = @()
+$outText = ''
+$errText = ''
+$r = 0
+
+function Run([string[]]$argv) {
+  $script:o = @(& $Exe @argv 2>$script:errFile | ForEach-Object { "$_" })
+  $script:r = $LASTEXITCODE
+  $script:e = @(Get-Content -LiteralPath $script:errFile -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
+  $script:outText = ($script:o -join "`n")
+  $script:errText = ($script:e -join "`n")
+  return $script:r
+}
+
+function RcIs([int]$want, [string]$why) {
+  if ($script:r -eq $want) { Ok "$why（rc=$($script:r)）" }
+  else { Bad "$why（rc=$($script:r)，应为 $want）" }
+}
+
+function RcIn([int[]]$want, [string]$why) {
+  if ($want -contains $script:r) { Ok "$why（rc=$($script:r)）" }
+  else { Bad "$why（rc=$($script:r)，应为 $($want -join ' 或 ')）" }
+}
+
+function HasErr([string]$needle, [string]$why) {
+  if ($script:errText.Contains($needle)) { Ok $why }
+  else { Bad "$why（stderr 里没有「$needle」）" }
+}
+
+function HasntErr([string]$needle, [string]$why) {
+  if ($script:errText.Contains($needle)) { Bad "$why（stderr 里不该有「$needle」）" }
+  else { Ok $why }
+}
+
+function HasOut([string]$needle, [string]$why) {
+  if ($script:outText.Contains($needle)) { Ok $why }
+  else { Bad "$why（stdout 里没有「$needle」）" }
+}
+
+function HasntOut([string]$needle, [string]$why) {
+  if ($script:outText.Contains($needle)) { Bad "$why（stdout 里不该有「$needle」）" }
+  else { Ok $why }
+}
+
+function OutEmpty([string]$why) {
+  if ($script:outText.Trim().Length -eq 0) { Ok $why }
+  else { Bad "$why（stdout 有内容：$($script:o | Select-Object -First 1)）" }
+}
+
+$rect = @('--rect', '864,0,192,36')
+$screen = @('--screen', '0,0,2560,1440')
+
+# ---- A：`--segs` 写在末尾，后面没跟值 ----
+Run (@('script') + $rect + @('--segs')) | Out-Null
+RcIs 9 'A 只剩开关没跟值退 9'
+HasErr '`--segs` 后面没跟值' 'A 点名是哪个开关'
+OutEmpty 'A 不许吐脚本正文'
+HasntErr 'seg=expand' 'A 不许悄悄跑满四段'
+
+# ---- B：`--park` 同理 ----
+Run (@('script') + $rect + @('--park')) | Out-Null
+RcIs 9 'B 只剩开关没跟值退 9'
+HasErr '`--park` 后面没跟值' 'B 点名是 `--park`'
+
+# ---- C：`--screen` 同理，且不许悄悄退回自动取屏 ----
+Run (@('script') + $rect + @('--screen')) | Out-Null
+RcIs 9 'C 只剩开关没跟值退 9'
+HasErr '`--screen` 后面没跟值' 'C 点名是 `--screen`'
+HasntErr '屏从哪来' 'C 不许悄悄去自动取屏'
+
+# ---- D：`--rect` 同理 ----
+Run @('script', '--rect') | Out-Null
+RcIs 9 'D 只剩开关没跟值退 9'
+HasErr '`--rect` 后面没跟值' 'D 点名是 `--rect`'
+
+# ---- E：drill 一侧也由同一处兜住，且不许先建证据目录 ----
+$evE = Join-Path $tmp 'evE'
+Run (@('drill', '--hover-log', $hover) + $rect + @('--evidence-dir', $evE, '--segs')) | Out-Null
+RcIs 9 'E drill 上也算缺值'
+HasErr '`--segs` 后面没跟值' 'E 走的是缺值那条，不是整页用法'
+if (Test-Path -LiteralPath $evE) { Bad 'E 缺值没到动盘那一步，证据目录不该建' }
+else { Ok 'E 证据目录没建' }
+
+# ---- F：不认识的段名 ----
+Run (@('script') + $rect + @('--segs', 'hover')) | Out-Null
+RcIs 2 'F 坏段名退 2'
+HasErr '不认识' 'F 说了段名不认识'
+HasErr '只认 expand / collapse / sweep / blip' 'F 列了认哪些'
+OutEmpty 'F 不许吐脚本正文'
+
+# ---- G：同一段写两遍 ----
+Run (@('script') + $rect + @('--segs', 'expand,expand')) | Out-Null
+RcIs 2 'G 重复段名退 2'
+HasErr '写了两遍' 'G 说了是重复'
+
+# ---- H：只给逗号 ----
+Run (@('script') + $rect + @('--segs', ',,')) | Out-Null
+RcIs 2 'H 空列表退 2'
+HasErr '段名列表是空的' 'H 说了列表是空的'
+
+# ---- I：逗号两侧的空格照旧容忍，顺序保留 ----
+Run (@('script') + $rect + $screen + @('--segs= expand , collapse ')) | Out-Null
+RcIs 0 'I 带空格的段名列表照旧能用'
+HasOut 'seg=expand' 'I 第一段还是 expand'
+HasOut 'seg=collapse' 'I 第二段还是 collapse'
+HasntOut 'seg=sweep' 'I 没给的两段不许自己长出来'
+
+# ---- J：大写照收，但正文里一律写小写 ----
+Run (@('script') + $rect + $screen + @('--segs=EXPAND, sweep')) | Out-Null
+RcIs 0 'J 大写段名也收'
+HasOut 'seg=expand' 'J 正文里写的是规范小写'
+HasntOut 'seg=EXPAND' 'J 正文里不许留大写'
+
+# ---- K：大小写不同也算同一段 ----
+Run (@('script') + $rect + @('--segs', 'Expand,expand')) | Out-Null
+RcIs 2 'K 换个大写写法仍是重复'
+HasErr '写了两遍' 'K 说了是重复'
+
+# ---- L：停车侧拼错 ----
+Run (@('script') + $rect + @('--park', 'leftt')) | Out-Null
+RcIs 2 'L 坏停车侧退 2（与坏段名同一档）'
+HasErr '停车侧只认 left / right' 'L 说了只认哪两个'
+HasntErr '生成失败' 'L 是输入解不开，不是生成失败'
+
+# ---- M：停车侧大写照收 ----
+Run (@('script') + $rect + $screen + @('--park', 'LEFT')) | Out-Null
+RcIs 0 'M 大写停车侧也收'
+
+# ---- N：停车侧给空串 ----
+Run (@('script') + $rect + @('--park', '')) | Out-Null
+RcIs 2 'N 空串退 2'
+HasErr '停车侧只认 left / right' 'N 说了只认哪两个'
+
+# ---- O：`--base` 不是数 ----
+Run (@('script') + $rect + @('--base', 'abc')) | Out-Null
+RcIs 9 'O --base 不是数退 9'
+HasErr '不是非负整数' 'O 说了要非负整数'
+
+# ---- Q / R / S / T：`--tol` 的区间 ----
+$evQ = Join-Path $tmp 'evQ'
+Run (@('drill', '--hover-log', $hover) + $rect + @('--evidence-dir', $evQ, '--tol', '0')) | Out-Null
+RcIs 9 'Q --tol 0 退 9'
+HasErr '出了区间' 'Q 说了出区间'
+
+$evR = Join-Path $tmp 'evR'
+Run (@('drill', '--hover-log', $hover) + $rect + @('--evidence-dir', $evR, '--tol', '1001')) | Out-Null
+RcIs 9 'R --tol 1001 退 9'
+HasErr '出了区间' 'R 说了出区间'
+
+$evS = Join-Path $tmp 'evS'
+Run (@('drill', '--hover-log', $hover) + $rect + @('--evidence-dir', $evS, '--tol', 'abc')) | Out-Null
+RcIs 9 'S --tol 不是数退 9'
+
+# 区间上界本身能收：Windows 上没批准 → 3（进桌面分支第一件事），Linux 上 → 2（不产报表）。
+# 两个都不是 9，钉的是「别把上界判成出界」，不是某一个具体码。
+$evT = Join-Path $tmp 'evT'
+Run (@('drill', '--hover-log', $hover) + $rect + @('--evidence-dir', $evT, '--tol', '1000')) | Out-Null
+RcIn @(2, 3) 'T --tol 1000 收下（不是参数错）'
+HasntErr '出了区间' 'T 不许把区间上界判成出界'
+
+# ---- V：布尔开关与不吃参数的子命令不许被这道闸误伤 ----
+Run (@('script') + $rect + $screen + @('--i-approve-desktop-takeover')) | Out-Null
+RcIs 0 'V1 末尾的布尔开关不触发缺值闸'
+Run @('--list') | Out-Null
+RcIs 0 'V2 --list 照旧能用'
+HasOut 'A 启窗' 'V2 清单打出来了'
+Run @('screen') | Out-Null
+RcIn @(0, 2) 'V3 不吃参数的 screen 照旧按取到 / 取不到区分'
+
+Write-Host ''
+Write-Host "---- $pass pass / $fail fail ----"
+if ($fail -ne 0) { exit 1 }
+exit 0

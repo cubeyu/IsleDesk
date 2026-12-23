@@ -127,6 +127,12 @@ jobs:
           bash tools/qa/frame_line_smoke.sh
           bash tools/qa/frame_line_smoke_negctl.sh
 
+      - name: Argument guard smoke
+        run: |
+          cargo build -q -p verify-rig
+          bash tools/qa/arg_guard_smoke.sh
+          bash tools/qa/arg_guard_smoke_negctl.sh
+
       # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
       - name: C ABI export surface gate
         run: |
@@ -212,6 +218,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
           pwsh -NoProfile -File tools\qa\frame_line_smoke.ps1
           if ($LASTEXITCODE -ne 0) { throw "frame line smoke failed: $LASTEXITCODE" }
+
+      - name: Argument guard smoke
+        shell: pwsh
+        run: |
+          cargo build -p verify-rig
+          if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File tools\qa\arg_guard_smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw "argument guard smoke failed: $LASTEXITCODE" }
 
       # C ABI 层（isle-abi）门禁：默认产物只许暴露五个正式符号，test-hooks 不许漏进去。
       # workspace 门禁 cargo test/clippy --workspace 已经覆盖它的测试，这里再钉死导出面。

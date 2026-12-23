@@ -141,6 +141,15 @@ fn main() {
         list();
         return;
     }
+    // 只剩开关、后面没跟值：当场报缺值，不许当成「这个开关没给」往下跑。
+    // 放在分派之前，六个子命令一处兜住；`--help` / `--list` 已在上头各自处理完，不受影响。
+    if let Some(flag) = dangling_value_flag(&args) {
+        eprintln!(
+            "`{flag}` 后面没跟值：要么给一个值（`{flag} <值>`，或 `{flag}=<值>`），要么整个去掉。\
+             当成「没给」会让这一趟按默认值跑，事后只能从结果倒着猜"
+        );
+        std::process::exit(9);
+    }
     if args.first().map(String::as_str) == Some("compose") {
         std::process::exit(compose_cli(&args));
     }
@@ -615,7 +624,8 @@ fn drill_cli(args: &[String]) -> i32 {
                          「本趟见证最大偏差」调\n\
              \n\
              只有 Windows 能跑：Linux 上会解脚本、校验时间表、打出来，然后退 2。\n\
-             退出码：0 判定全过 / 2 采集或环境解不开 / 3 没批准或未核实 / 4 有判据不过 / 9 缺参数"
+             退出码：0 判定全过 / 2 采集或环境解不开、值解不开（矩形、屏幕、段名、停车侧） /\n\
+                     3 没批准或未核实 / 4 有判据不过 / 9 缺参数、只剩开关没跟值，或数值参数不认识、超范围"
         );
         9
     };
@@ -798,7 +808,7 @@ fn drill_cli(args: &[String]) -> i32 {
                     Ok(p) => Some(p),
                     Err(e) => {
                         eprintln!("--park 有问题：{e}");
-                        return 9;
+                        return 2;
                     }
                 },
             };
@@ -906,7 +916,8 @@ fn script_cli(args: &[String]) -> i32 {
              \n\
              坐标与段内相对毫秒都由矩形与段长算，不用手写绝对毫秒。生成即自检：正文解不回原段数、\n\
              或者编不出时间表，直接报错不出货。\n\
-             退出码：0 生成成功 / 2 输入解不开或自检不过 / 9 缺参数"
+             退出码：0 生成成功 / 2 值解不开（矩形、屏幕、段名、停车侧）或自检不过 /\n\
+                     9 缺参数、只剩开关没跟值，或数值参数不认识、超范围"
         );
         return 9;
     };
@@ -943,7 +954,7 @@ fn script_cli(args: &[String]) -> i32 {
             Ok(p) => Some(p),
             Err(e) => {
                 eprintln!("--park 有问题：{e}");
-                return 9;
+                return 2;
             }
         },
     };
@@ -1163,6 +1174,53 @@ fn drill_desktop(
         }
     }
     2
+}
+
+/// 带值的开关：`--x <值>` 或 `--x=<值>`。这份清单是 `arg_value` 的调用点的全集，
+/// 由 `tools/qa/arg_guard_smoke.sh` 逐条比对源码，加了新开关却忘了登记会当场判红。
+///
+/// 为什么要有这份清单：`arg_value` 找不到值就返回 `None`，与「这个开关没给」长得一模一样。
+/// 于是 `--segs` 写在末尾会被当成没给、悄悄跑满四段；`--screen` 写在末尾会被当成没给、
+/// 悄悄退回自动取屏。两种都只能从报表倒着猜这一趟到底按什么跑的。
+const VALUE_FLAGS: &[&str] = &[
+    "--base",
+    "--beats",
+    "--beats-out",
+    "--evidence-dir",
+    "--hover-log",
+    "--lead",
+    "--media-log",
+    "--media-system",
+    "--mem-external",
+    "--out",
+    "--park",
+    "--period",
+    "--product-hover",
+    "--readout",
+    "--readout-system",
+    "--rect",
+    "--screen",
+    "--script",
+    "--script-out",
+    "--segs",
+    "--timing",
+    "--timing-out",
+    "--tol",
+    "--transport-log",
+    "--windows",
+    "--windows-out",
+];
+
+/// 命令行末尾那个「只剩开关、后面没跟值」的开关。`None` 表示没有这种情况。
+///
+/// 只看最后一个词：`--x --y` 这种中间态在 `arg_value` 那里本来就解不出值，
+/// 不用在这里替它兜。
+fn dangling_value_flag(args: &[String]) -> Option<&str> {
+    let last = args.last()?;
+    VALUE_FLAGS
+        .iter()
+        .copied()
+        .find(|flag| *flag == last.as_str())
 }
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
