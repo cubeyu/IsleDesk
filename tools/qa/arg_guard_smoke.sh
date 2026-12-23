@@ -455,12 +455,21 @@ rc_is AB5 9 "AB5 两个毛病都在也退 9"
 has AB5 err '`--rect`（第 3 个参数）带了等号' "AB5 先报空值那一条"
 hasnt AB5 err '不认识的开关' "AB5 空值闸排在未知开关之前"
 
-# 布尔开关没有值可缺：带等号不许被这道闸冒名。实测 Linux 上 drill 先撞平台闸退 2
-# （批准判定排在平台闸之后），所以这一条只钉「不误报」，不替批准闸下结论。
+# 布尔开关没有值可缺：带等号不许被缺值闸冒名，但也不能一路走到平台闸 / 批准闸上——
+# 那两个说法都是「缺批准」「这一台不是 Windows」，指不到「你写了等号」。
+# 第一百三十二批起它自己有一道前置闸：退 9，点名是那截等号，并回显人敲的那一整词。
 run AB6 drill --i-approve-desktop-takeover= --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-log "$TMP/ab6.log" --evidence-dir "$TMP/ab6ev" --tol 50
-rc_is AB6 2 "AB6 平台闸在前，布尔开关带等号照旧退 2"
-hasnt AB6 err '带了等号' "AB6 不许把布尔开关算成缺值"
-hasnt AB6 err '开关不能当值' "AB6 也不归值被占那道"
+rc_is AB6 9 "AB6 批准开关带等号当场退 9"
+has AB6 err '只认原样那一个词' "AB6 说清它没有值"
+hasnt AB6 err '带了等号，等号后面一个字符都没有' "AB6 不许被缺值闸冒名"
+hasnt AB6 err '拒绝执行' "AB6 不许落到批准闸那句「拒绝执行」上"
+run AB6b drill --i-approve-desktop-takeover=1 --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-log "$TMP/ab6b.log" --evidence-dir "$TMP/ab6bev" --tol 50
+rc_is AB6b 9 "AB6b 带值的写法也退 9"
+has AB6b err '`--i-approve-desktop-takeover=1` 等于没批准' "AB6b 回显人敲的那一整词"
+run AB6c drill --i-approve-desktop-takeover 1 --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-log "$TMP/ab6c.log" --evidence-dir "$TMP/ab6cev" --tol 50
+rc_is AB6c 9 "AB6c 空格写法留下一个没人认领的词，退 9"
+has AB6c err '也不吃值' "AB6c 说清批准开关不吃值"
+hasnt AB6c err '大概漏写了开关名' "AB6c 别把人往「漏写 --rect」上带"
 
 # 枚举类也走同一道：`--park=` 不再往后走到停车侧解析
 run AB7 script --rect 864,0,192,36 --out "$TMP/ab7.txt" --park=

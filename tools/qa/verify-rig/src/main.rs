@@ -87,7 +87,9 @@ fn usage() {
 \
          这一条会在用户桌面上真挪光标，所以缺 `{APPROVE}` 直接退 3；在 Linux 上只解脚本、编时间表，
 \
-         然后退 2（没有 Win32 就没有 SetCursorPos）。\n\
+         然后退 2（没有 Win32 就没有 SetCursorPos）。批准开关没有值，只认原样那一个词：写成
+\
+         `{APPROVE}=1` 不算批准，分派之前就退 9 并说明是那截等号挡的。\n\
          \n\
          drill（③ 的一键演练，只有 Windows 能跑）：把 collect → compose → check h 串成一条。脚本里的
 \
@@ -183,6 +185,22 @@ fn main() {
         );
         std::process::exit(9);
     }
+    // 批准开关带了等号：它没有值，判定是「那一整个词恰好等于这个开关」。带等号就等于没带，
+    // 可报出来的是「缺 `--i-approve-desktop-takeover`」—— 写命令的人明明写了，只会怀疑自己
+    // 复制漏了。拦在分派之前，说清是「那截等号」在挡路。
+    if let Some(at) = approve_with_equals(&args) {
+        eprintln!(
+            "`{APPROVE}`（第 {} 个参数）后面跟了等号：这个开关没有值，只认原样那一个词。",
+            at + 1
+        );
+        eprintln!(
+            "写成 `{}` 等于没批准：各子命令的闸只会回一句「缺 `{APPROVE}`」，\
+             看着像自己漏写了，其实是那截等号把整词撑得对不上了。",
+            args[at]
+        );
+        eprintln!("去掉等号后面那一截，只留 `{APPROVE}`。");
+        std::process::exit(9);
+    }
     // 整趟按默认值跑还退 0。这一道把它拦在分派之前，七个入口一处兜住。
     if let Some(sub) = known_sub(&args) {
         if let Some((at, bad)) = unknown_flag(&args, sub) {
@@ -224,7 +242,11 @@ fn main() {
     // 上一道管「同一个开关给了几次」，这一道管「这个词压根没有开关」。
     if let Some(sub) = known_sub(&args) {
         if let Some((at, bad)) = leftover_positional(&args, sub) {
-            eprintln!("{}", leftover_positional_note(sub, &bad, at));
+            let prev = at
+                .checked_sub(1)
+                .and_then(|i| args.get(i))
+                .map(String::as_str);
+            eprintln!("{}", leftover_positional_note(sub, &bad, at, prev));
             std::process::exit(9);
         }
     }
@@ -1398,14 +1420,28 @@ fn dangling_value_flag(args: &[String]) -> Option<&str> {
 /// 写命令的人看不出该往哪儿改。它与「只剩开关没跟值」同属「值压根没给」，排在最前面。
 ///
 /// 只看取值开关：布尔开关带等号（`--i-approve-desktop-takeover=`）不归这一道 ——
-/// 它没有值可缺；批准开关只认原样那一个词，带了等号就等于没带，各子命令自己的闸
-/// 会退 9 打用法（实测 drill 如此）。
+/// 它没有值可缺，由 [`approve_with_equals`] 单独说清（第一百三十二批）。
 fn empty_equals_value(args: &[String]) -> Option<(&str, usize)> {
     args.iter().enumerate().find_map(|(i, a)| {
         let (name, value) = a.split_once('=')?;
         let flag = VALUE_FLAGS.iter().copied().find(|f| *f == name)?;
         value.is_empty().then_some((flag, i))
     })
+}
+
+/// 批准开关带了等号：`(下标)`。`None` 表示没这么写。
+///
+/// 这个开关没有值，判定就是「那一整个词恰好等于 `{APPROVE}`」。写成
+/// `--i-approve-desktop-takeover=1` 时它既不进 `VALUE_FLAGS`（没有值可缺），
+/// 也不会被 [`unknown_flag`] 认成陌生开关（判的是等号左边那段名字），于是一路走到
+/// 各子命令自己的批准闸，报出来的是「缺 `--i-approve-desktop-takeover`」—— 写命令的人
+/// 明明写了，会去怀疑自己拼错、复制漏了，而不是怀疑那截等号。
+///
+/// 第一百三十二批之前就是这样：Linux 上它退 2「这一台不是 Windows」，Windows 上退 3
+/// 「缺批准」，两个说法都指不到「等号」上。这一道在分派之前把话说明。
+fn approve_with_equals(args: &[String]) -> Option<usize> {
+    args.iter()
+        .position(|a| a.split_once('=').is_some_and(|(name, _)| name == APPROVE))
 }
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
@@ -1498,7 +1534,10 @@ fn leftover_positional(args: &[String], sub: &str) -> Option<(usize, String)> {
 }
 
 /// 把「多出来的位置参数」说清楚：它不是开关，也不是谁的值，值必须挂在开关上。
-fn leftover_positional_note(sub: &str, bad: &str, at: usize) -> String {
+///
+/// `prev` 是它前面那个词：批准开关后面跟了一个词（`… --i-approve-desktop-takeover 1`）时，
+/// 得点明那个开关不吃值 —— 否则这条话只说「`1` 没有归属」，写命令的人会以为少写了开关名。
+fn leftover_positional_note(sub: &str, bad: &str, at: usize, prev: Option<&str>) -> String {
     let (_, known) = SUB_FLAGS
         .iter()
         .find(|(name, _)| *name == sub)
@@ -1508,7 +1547,11 @@ fn leftover_positional_note(sub: &str, bad: &str, at: usize) -> String {
         "`{sub}` 不吃位置参数：第 {} 个参数 `{bad}` 没有归属，会被静默忽略。",
         at + 1
     );
-    if looks_rect(bad) {
+    if prev == Some(APPROVE) {
+        out.push_str(&format!(
+            "\n它前面那个 `{APPROVE}` 也不吃值：这个开关没有值，只认原样那一个词，后面跟的词不会被它收下。"
+        ));
+    } else if looks_rect(bad) {
         out.push_str(&format!(
             "\n它看起来是个矩形，大概漏写了开关名：`--rect {bad}`。"
         ));
@@ -1864,7 +1907,7 @@ mod tests {
         let a = argv("script 864,0,192,36 --rect 1000,0,192,36 --out /tmp/x.txt");
         let (at, bad) = leftover_positional(&a, "script").expect("`864,0,192,36` 没人认领");
         assert_eq!((at, bad.as_str()), (1, "864,0,192,36"));
-        let note = leftover_positional_note("script", &bad, at);
+        let note = leftover_positional_note("script", &bad, at, None);
         assert!(note.contains("第 2 个参数 `864,0,192,36`"), "{note}");
         assert!(note.contains("大概漏写了开关名"), "{note}");
         assert!(note.contains("`--rect 864,0,192,36`"), "{note}");
@@ -1872,6 +1915,36 @@ mod tests {
             note.contains("--base --out --park --rect --screen --segs"),
             "白名单要原样列出来：{note}"
         );
+    }
+
+    #[test]
+    fn 批准开关不吃值也不吃等号() {
+        // 等号写法：分派之前就点名是那截等号在挡路
+        assert_eq!(
+            approve_with_equals(&argv(
+                "drill --i-approve-desktop-takeover=1 --rect 1,2,3,4 --tol 50"
+            )),
+            Some(1)
+        );
+        assert_eq!(
+            approve_with_equals(&argv("check d --i-approve-desktop-takeover=")),
+            Some(2),
+            "等号后面空着也是带了等号"
+        );
+        // 原样一个词、以及别的开关带等号，都不归这一道
+        assert!(
+            approve_with_equals(&argv("drill --i-approve-desktop-takeover --tol=50")).is_none()
+        );
+        assert!(approve_with_equals(&argv("drill --i-approve-desktop-takeovers=1")).is_none());
+
+        // 空格写法：那个词成了没人认领的位置参数，得点明前面那个开关不吃值
+        let a = argv("drill --i-approve-desktop-takeover 1 --rect 1,2,3,4 --segs expand");
+        let (at, bad) = leftover_positional(&a, "drill").expect("`1` 没人认领");
+        assert_eq!((at, bad.as_str()), (2, "1"));
+        let note = leftover_positional_note("drill", &bad, at, Some(APPROVE));
+        assert!(note.contains("不吃值"), "{note}");
+        assert!(note.contains("只认原样那一个词"), "{note}");
+        assert!(!note.contains("大概漏写了开关名"), "别指错方向：{note}");
     }
 
     #[test]

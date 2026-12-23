@@ -395,12 +395,21 @@ RcIs 9 'AB5 两个毛病都在也退 9'
 HasErr '`--rect`（第 3 个参数）带了等号' 'AB5 先报空值那一条'
 HasntErr '不认识的开关' 'AB5 空值闸排在未知开关之前'
 
-# 布尔开关没有值可缺：带等号不许被这道闸冒名。这一条只钉「不误报」——
-# 它一定退在批准/平台那道闸上（Windows 3 / Linux 2），不替那道闸下结论。
+# 布尔开关没有值可缺：带等号不许被缺值闸冒名，也不许一路滑到批准闸 / 平台闸上 ——
+# 那两个说法（「拒绝执行：缺 …」「这一台不是 Windows」）都指不到「你写了等号」。
+# 第一百三十二批起它自己有一道前置闸：退 9，点名那截等号，并回显人敲的一整词。
 Run @('drill', '--i-approve-desktop-takeover=', '--rect', '864,0,192,36', '--segs', 'expand', '--screen', '0,0,2560,1440', '--hover-log', (Join-Path $tmp 'ab6.log'), '--evidence-dir', (Join-Path $tmp 'ab6ev'), '--tol', '50') | Out-Null
-DesktopGate 'AB6 没批准就不跑，布尔开关带等号照旧退'
-HasntErr '带了等号' 'AB6 不许把布尔开关算成缺值'
-HasntErr '开关不能当值' 'AB6 也不归值被占那道'
+RcIs 9 'AB6 批准开关带等号当场退 9'
+HasErr '只认原样那一个词' 'AB6 说清它没有值'
+HasntErr '带了等号，等号后面一个字符都没有' 'AB6 不许被缺值闸冒名'
+HasntErr '拒绝执行' 'AB6 不许落到批准闸那句「拒绝执行」上'
+Run @('drill', '--i-approve-desktop-takeover=1', '--rect', '864,0,192,36', '--segs', 'expand', '--screen', '0,0,2560,1440', '--hover-log', (Join-Path $tmp 'ab6b.log'), '--evidence-dir', (Join-Path $tmp 'ab6bev'), '--tol', '50') | Out-Null
+RcIs 9 'AB6b 带值的写法也退 9'
+HasErr '`--i-approve-desktop-takeover=1` 等于没批准' 'AB6b 回显人敲的那一整词'
+Run @('drill', '--i-approve-desktop-takeover', '1', '--rect', '864,0,192,36', '--segs', 'expand', '--screen', '0,0,2560,1440', '--hover-log', (Join-Path $tmp 'ab6c.log'), '--evidence-dir', (Join-Path $tmp 'ab6cev'), '--tol', '50') | Out-Null
+RcIs 9 'AB6c 空格写法留下一个没人认领的词，退 9'
+HasErr '也不吃值' 'AB6c 说清批准开关不吃值'
+HasntErr '大概漏写了开关名' 'AB6c 别把人往「漏写 --rect」上带'
 
 $ab7 = Join-Path $tmp 'ab7.txt'
 Run (@('script') + $rect + @('--out', $ab7, '--park=')) | Out-Null

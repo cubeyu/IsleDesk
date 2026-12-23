@@ -77,6 +77,22 @@ if [ "$sub" = "--list" ]; then
   exit 0
 fi
 
+# ---- 批准开关带等号 ----
+# 真程序在分派之前就拦：这个开关没有值，判定是「那一整个词恰好等于它」。
+# 坏法 appeqignored 就让它一路滑到平台闸，报出来的是「这一台不是 Windows」——
+# 正是第一百三十二批之前的样子，AB6 必须红在「当场退 9」那条上。
+if [ "$mode" != "appeqignored" ]; then
+  for a in "${argv[@]:1}"; do
+    case "$a" in
+      --i-approve-desktop-takeover=*)
+        echo "\`--i-approve-desktop-takeover\` 后面跟了等号：这个开关没有值，只认原样那一个词。" >&2
+        echo "写成 \`$a\` 等于没批准：各子命令的闸只会回一句「缺 \`--i-approve-desktop-takeover\`」。" >&2
+        exit 9
+        ;;
+    esac
+  done
+fi
+
 # ---- 缺值闸 ----
 LIST="--rect --segs --base --park --screen --out --tol --evidence-dir --hover-log"
 [ "$mode" = "danglist" ] && LIST="--rect --segs --base --park --out --tol --evidence-dir --hover-log"
@@ -331,7 +347,11 @@ if [ "$mode" != "posignored" ]; then
           echo "\`$sub\` 不吃位置参数：第 $((idx + 1)) 个参数 \`$a\` 没有归属，会被静默忽略。" >&2
         else
           echo "\`$sub\` 不吃位置参数：第 $((idx + 1)) 个参数 \`$a\` 没有归属，会被静默忽略。" >&2
-          if is_rect "$a"; then
+          prev=""
+          [ "$idx" -ge 2 ] && eval 'prev=${argv[idx-1]}'
+          if [ "$prev" = "--i-approve-desktop-takeover" ]; then
+            echo "它前面那个 \`--i-approve-desktop-takeover\` 也不吃值：这个开关没有值，只认原样那一个词。" >&2
+          elif is_rect "$a"; then
             echo "它看起来是个矩形，大概漏写了开关名：\`--rect $a\`。" >&2
           fi
           flags=$(known_flags "$sub" | tr ' ' '\n' | grep -v '^--i-approve-desktop-takeover$' | tr '\n' ' ' | sed 's/ *$//')
@@ -727,6 +747,7 @@ expect_red valnoeq 'AA1 给等号退路'
 expect_red empignored 'AB1 等号后面空着当场拦下'
 expect_red empnoeq 'AB1 给补值那条路'
 expect_red empnopos 'AB1 点名是哪个开关、第几个参数'
+expect_red appeqignored 'AB6 批准开关带等号当场退 9'
 # 闭集开关的「认哪些值」那一行：不给、给歪都得红。
 # 注意 enumnone 会同时打红 AC1 与 AC3（两道闸共用一个来源），红在 AC1 那条即可。
 expect_red enumnone 'AC1 补回「认哪些值」那一行'
