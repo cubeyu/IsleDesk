@@ -518,8 +518,13 @@ if has_flag --segs "$@"; then
 fi
 
 if [ "$sub" = "collect" ]; then
+  # 无参数：真程序退 9 并打用法（用法里写着上限是量出来的：1.14 s / 90 MB）。
+  if [ "$#" -le 1 ]; then
+    echo "规模       一张计划最多排 2,000,000 步。这个数是量出来的：排满 2,000,000 步要 1.14 s、峰值 90 MB（约 47 B/步）" >&2
+    exit 9
+  fi
   # 规模上限：真程序在铺网格之前按「段长 ÷ 周期」算步数，超 2,000,000 当场退 2。
-  # 坏法两种：不拦（照排）、拦了但把上限数写错。
+  # 坏法三种：不拦（照排）、拦了但把上限数写错、拦了但点名第一段（第一段自己没超）。
   if [ "$mode" = "scaleno" ]; then
     echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（1 段 / 4000001 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
     exit 2
@@ -539,7 +544,7 @@ if [ "$sub" = "collect" ]; then
   first_grid=0
   first_span=0
   if [ -n "$sp" ] && [ -f "$sp" ] && [ "$pp" -gt 0 ]; then
-    parsed=$(awk -F'[\t ]+' -v period="$pp" '
+    parsed=$(awk -F'[\t ]+' -v period="$pp" -v cap=2000000 -v offmode="$mode" '
       /^#/ || NF == 0 { next }
       {
         seg = ""; t = ""
@@ -556,6 +561,7 @@ if [ "$sub" = "collect" ]; then
       END {
         steps = 0
         need = 0
+        off = ""; og = 0; os = 0; oc = 0
         for (i = 1; i <= n; i++) {
           s = order[i]
           span = mx[s] - mn[s]
@@ -563,8 +569,10 @@ if [ "$sub" = "collect" ]; then
           steps += 2 * grid - 1
           need += 2 * grid + cnt[s]
           if (i == 1) { f = s; fg = grid; fs = span }
+          if (off == "" && need > cap) { off = s; og = grid; os = span; oc = need }
         }
-        printf "%d %d %d %s %d %d\n", n, steps, need, f, fg, fs
+        if (off != "" && offmode == "scalefirst") { off = f; og = fg; os = fs }
+        printf "%d %d %d %s %d %d %s %d %d %d\n", n, steps, need, f, fg, fs, off, og, os, oc
       }' "$sp")
     nsegs=$(echo "$parsed" | cut -d' ' -f1)
     steps_n=$(echo "$parsed" | cut -d' ' -f2)
@@ -572,9 +580,13 @@ if [ "$sub" = "collect" ]; then
     first=$(echo "$parsed" | cut -d' ' -f4)
     first_grid=$(echo "$parsed" | cut -d' ' -f5)
     first_span=$(echo "$parsed" | cut -d' ' -f6)
+    over_seg=$(echo "$parsed" | cut -d' ' -f7)
+    over_grid=$(echo "$parsed" | cut -d' ' -f8)
+    over_span=$(echo "$parsed" | cut -d' ' -f9)
+    over_cum=$(echo "$parsed" | cut -d' ' -f10)
   fi
-  if [ "${need:-0}" -gt 2000000 ]; then
-    echo "编不出时间表：段 \`$first\` 一个人就要 $first_grid 拍（$pp ms 一拍、$first_span ms 一段），整张计划要排 $need 步，超过上限 2000000 步：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；把 \`--period\` 放疏或缩短段长再试" >&2
+  if [ "${over_cum:-0}" -gt 2000000 ]; then
+    echo "编不出时间表：段 \`$over_seg\` 一个人就要 $over_grid 拍（$pp ms 一拍、$over_span ms 一段），整张计划要排 $over_cum 步，超过上限 2000000 步：整张计划先在内存里排完才开跑，再多就不是量宽、而是量内存了；把 \`--period\` 放疏或缩短段长再试" >&2
     exit 2
   fi
   echo "这一台不是 Windows：没有 SetCursorPos，驱动不了真光标。计划已解出并校验过（${nsegs:-2} 段 / ${steps_n:-100} 步）；要采就去隔离的那台 Windows 上跑，离线那一半用 \`cursor\`。" >&2
@@ -582,6 +594,11 @@ if [ "$sub" = "collect" ]; then
 fi
 
 if [ "$sub" = "drill" ]; then
+  # 无参数：真程序退 9 并打用法（用法里写着现场生成到底排多少步）。
+  if [ "$#" -le 1 ]; then
+    echo "规模        现场生成只有四段：25 ms 周期 359 步、5 ms 周期 1,756 步（实测）；给了 \`--script\` 就按那份的段长 ÷ \`--period\` 排" >&2
+    exit 9
+  fi
   ev=$(val --evidence-dir "$@")
   if [ -n "$ev" ]; then
     mkdir -p "$ev" && printf 'T0=864 +0 move\n' >"$ev/script.txt"
@@ -723,6 +740,7 @@ expect_red leadwide 'AE1 点名区间 125…60000（周期 25 时）'
 # 规模上限：不拦（照排 400 万步）、上限数写错，两种都得红在预期那条。
 expect_red scaleno 'AF1 说了超上限'
 expect_red scalebig 'AF1 把上限数写出来'
+expect_red scalefirst 'AF5 点名把它推过去的那一段'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后

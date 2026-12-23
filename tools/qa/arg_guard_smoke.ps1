@@ -567,6 +567,40 @@ RcIs 2 'AF4 10 万毫秒配 5 ms 周期也在限内'
 HasntErr '超过上限' 'AF4 小脚本不许被上限误伤'
 HasErr '40001 步' 'AF4 照常解出时间表'
 
+# 累计超限：第一段自己没超（1,899,998 步），第二段把合计推过线（2,100,002 步）。
+$cumA = Join-Path $tmp 'cum129a.txt'
+Set-Content -LiteralPath $cumA -Value @(
+  "seg=expand`tbase=1000`tt=0`tx=624`ty=18",
+  "seg=expand`tt=4749985`tx=864`ty=18"
+) -Encoding utf8
+$cumB = Join-Path $tmp 'cum129b.txt'
+Set-Content -LiteralPath $cumB -Value @(
+  "seg=sweep`tbase=4751000`tt=0`tx=624`ty=18",
+  "seg=sweep`tt=500000`tx=864`ty=18"
+) -Encoding utf8
+$cum = Join-Path $tmp 'cum129.txt'
+Get-Content -LiteralPath $cumA, $cumB | Set-Content -LiteralPath $cum -Encoding utf8
+$sw = [Diagnostics.Stopwatch]::StartNew()
+Run @('collect', '--script', $cum, '--beats-out', (Join-Path $tmp 'af5b.txt'), '--windows-out', (Join-Path $tmp 'af5w.txt'), '--period', '5') | Out-Null
+$sw.Stop()
+RcIs 2 'AF5 两段各自在限内、合计超了也拒（退 2）'
+HasErr '段 `sweep`' 'AF5 点名把它推过去的那一段'
+HasErr '2100002 步' 'AF5 报的是累计步数，不是单段'
+HasntErr 'panicked' 'AF5 不许 panic'
+if ($sw.ElapsedMilliseconds -lt 800) {
+  Ok "AF5 拒之前一步都没排（$($sw.ElapsedMilliseconds) ms）"
+} else {
+  Bad "AF5 拒得太晚（$($sw.ElapsedMilliseconds) ms）：像是先把第一段的 190 万步排进内存再拒"
+}
+
+Run @('collect') | Out-Null
+RcIs 9 'AF6 collect 不带参数退 9 并打用法'
+HasErr '排满 2,000,000 步要 1.14 s、峰值 90 MB' 'AF6 用法里写明上限是量出来的'
+
+Run @('drill') | Out-Null
+RcIs 9 'AF7 drill 不带参数退 9 并打用法'
+HasErr '25 ms 周期 359 步、5 ms 周期 1,756 步' 'AF7 用法里写明现场生成到底排多少步'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

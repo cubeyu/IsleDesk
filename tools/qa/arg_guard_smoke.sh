@@ -628,6 +628,31 @@ rc_is AF4 2 "AF4 10 万毫秒配 5 ms 周期也在限内"
 hasnt AF4 err '超过上限' "AF4 小脚本不许被上限误伤"
 has AF4 err '40001 步' "AF4 照常解出时间表"
 
+# 累计超限：第一段自己没超（4,749,985 ms ÷ 5 ms = 949,998 拍、1,899,998 步），第二段把合计
+# 推过线（2,100,002 步）。第一百二十九批把算账拆成单独一趟：前面几段再大也一步都不先排。
+# 再钉两行用法里的数字：上限是量出来的（1.14 s / 90 MB），现场生成只有 359 / 1,756 步。
+printf 'seg=expand\tbase=1000\tt=0\tx=624\ty=18\nseg=expand\tt=4749985\tx=864\ty=18\n' >"$TMP/cum129a.txt"
+printf 'seg=sweep\tbase=4751000\tt=0\tx=624\ty=18\nseg=sweep\tt=500000\tx=864\ty=18\n' >"$TMP/cum129b.txt"
+cat "$TMP/cum129a.txt" "$TMP/cum129b.txt" >"$TMP/cum129.txt"
+t0=$(date +%s%N)
+run AF5 collect --script "$TMP/cum129.txt" --beats-out "$TMP/af5b.txt" --windows-out "$TMP/af5w.txt" --period 5
+af5_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+rc_is AF5 2 "AF5 两段各自在限内、合计超了也拒（退 2）"
+has AF5 err '段 `sweep`' "AF5 点名把它推过去的那一段"
+has AF5 err '2100002 步' "AF5 报的是累计步数，不是单段"
+hasnt AF5 err 'panicked' "AF5 不许 panic"
+if [ "$af5_ms" -lt 800 ]; then
+  ok "AF5 拒之前一步都没排（$af5_ms ms；排满第一段要 570 ms 上下）"
+else
+  no "AF5 拒得太晚（$af5_ms ms）：像是先把第一段的 190 万步排进内存再拒"
+fi
+run AF6 collect
+rc_is AF6 9 "AF6 collect 不带参数退 9 并打用法"
+has AF6 err '排满 2,000,000 步要 1.14 s、峰值 90 MB' "AF6 用法里写明上限是量出来的"
+run AF7 drill
+rc_is AF7 9 "AF7 drill 不带参数退 9 并打用法"
+has AF7 err '25 ms 周期 359 步、5 ms 周期 1,756 步' "AF7 用法里写明现场生成到底排多少步"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

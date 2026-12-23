@@ -58,10 +58,17 @@ pub const LATE_ABORT_MS: u64 = 50;
 /// 一张计划最多排多少步。
 ///
 /// 一步就是一个动作（挪光标或量宽），整张计划先在内存里排完才开跑，所以规模只跟
-/// 「段长 ÷ 周期」走：脚本里 `t=` 写多长就排多少，没人挡。实测 1000 万毫秒配 5 ms 周期
-/// 是 400 万步、2.4 s，2000 万毫秒是 800 万步、4.8 s（近似线性），照此外推 10 亿毫秒
-/// 就是 4 亿步 —— 先吃光内存，再谈「采不上」。上限放在 200 万步：5 ms 周期折合约 5000 s
-/// 墙钟，比任何一次真跑需要的都大得多，又不至于把内存排爆（200 万步约 64 MB）。
+/// 「段长 ÷ 周期」走：脚本里 `t=` 写多长就排多少，没人挡。第一百二十八批实测（改之前）
+/// 1000 万毫秒配 5 ms 周期是 400 万步、2.4 s，2000 万毫秒是 800 万步、4.8 s；照此外推
+/// 10 亿毫秒就是 4 亿步 —— 先吃光内存，再谈「采不上」。
+///
+/// 上限 200 万步的依据是**量出来的**（第一百二十九批，Linux、`--period 5`、读
+/// `/proc/<pid>/status` 的 `VmHWM`）：401 步 32 ms / 1,280 kB、499,995 步 276 ms /
+/// 24,064 kB、999,995 步 568 ms / 46,848 kB、1,999,995 步 1,142 ms / 92,160 kB。
+/// 一步约 0.57 µs、约 47 B（`Step` 本身 32 B，峰值里还有稳定排序那趟的临时缓冲），
+/// 所以排满是 1.14 s、峰值 90 MB —— 第一百二十八批注释里写的「约 64 MB」是照 32 B/步
+/// 乘出来的，偏小四成，以本段为准。5 ms 周期折合约 5000 s 墙钟，比任何一次真跑需要的
+/// 都大得多（`drill --period 5` 现场生成只有 1,756 步），又不至于把内存排爆。
 pub const MAX_STEPS: u64 = 2_000_000;
 
 /// 规模超限时的那句话：点名哪一段、它一个人要多少拍、整张计划加起来多少步。
@@ -203,15 +210,17 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
         }
     }
 
-    let mut steps: Vec<Step> = Vec::new();
+    // 规模先算、再铺网格：采样网格一铺开就是「段长 ÷ 周期」拍，脚本里 `t=` 写多长就排
+    // 多少。等到排进 `steps` 才发现太大，内存已经吃进去了（4 亿步先 OOM）。
+    // 一拍最多带两步（挪光标一次 + 量宽一次），再加上折点，按上限估。
+    // 这一趟只算账、不铺网格：前面几段再大也不会先占住内存，超限时一个 `Step` 都没分配。
+    // 算出来的总数是上界，顺手拿来一次留够容量，省掉反复扩容。但峰值并不因此下降 ——
+    // 第一百二十九批实测 200 万步峰值 92,032 kB，不留容量时是 92,160 kB，两者持平：
+    // 大头是下面那趟稳定排序自己的临时缓冲（len/2 个 `Step`，约 30 MB），加上表本身 62 MB。
     let mut planned: u64 = 0;
     for path in paths {
         let (start, span) = (path.start_ms(), path.span_ms());
-        let step = u64::from(period_ms);
-        // 规模先算、再铺网格：采样网格一铺开就是「段长 ÷ 周期」拍，脚本里 `t=` 写多长就排
-        // 多少。等到排进 `steps` 才发现太大，内存已经吃进去了（4 亿步先 OOM）。
-        // 一拍最多带两步（挪光标一次 + 量宽一次），再加上折点，按上限估。
-        let n_grid = (span - start) / step + 1;
+        let n_grid = (span - start) / u64::from(period_ms) + 1;
         let need = n_grid
             .saturating_mul(2)
             .saturating_add(path.points.len() as u64);
@@ -225,6 +234,12 @@ pub fn plan(paths: &[Path], period_ms: u32) -> Result<Plan, String> {
                 planned,
             ));
         }
+    }
+
+    let mut steps: Vec<Step> = Vec::with_capacity(planned as usize);
+    for path in paths {
+        let (start, span) = (path.start_ms(), path.span_ms());
+        let step = u64::from(period_ms);
         let mut when: BTreeSet<u64> = path.points.iter().map(|p| p.at_ms).collect();
         // 采样网格从 `start` 起、按周期走。以前的写法是 `start + k * period`，`span` 一旦
         // 接近 64 位上沿就会溢出（debug 下 panic）；这里改成相对 `start` 的增量，加不动就停。
@@ -781,6 +796,23 @@ mod tests {
         assert!(err.contains("段 `expand`"), "要点名哪一段：{err}");
         assert!(err.contains("2000001 拍"), "要说它一个人要多少拍：{err}");
         assert!(err.contains("`--period` 放疏或缩短段长"), "要给退路：{err}");
+    }
+
+    #[test]
+    fn 前面几段大但各自在限内_累计超了也当场拒() {
+        // 第一段 4,749,985 ms ÷ 5 ms = 949,998 拍、要 1,899,998 步 —— 它一个人没超上限；
+        // 第二段再要 200,004 步，累计 2,100,002 步。超的是合计，点名的是把它推过去的那一段。
+        // 算账这一趟不铺网格，所以头一段那 190 万步一步都没分配就拒了（第一百二十九批前的
+        // 写法是先铺前一段、再在第二段上发现超限，拒绝时手上已经占着 60 MB）。
+        let first = path(Seg::Expand, 1_000, &[(0, 624, 18), (4_749_985, 864, 18)]);
+        let second = path(Seg::Sweep, 4_751_000, &[(0, 624, 18), (500_000, 864, 18)]);
+        let err = plan(&[first, second], 5).expect_err("累计超上限该拒");
+        assert!(
+            err.contains("段 `sweep`"),
+            "要点名把它推过去的那一段：{err}"
+        );
+        assert!(err.contains("100001 拍"), "要说这一段自己多少拍：{err}");
+        assert!(err.contains("2100002 步"), "报的必须是累计步数：{err}");
     }
 
     #[test]
