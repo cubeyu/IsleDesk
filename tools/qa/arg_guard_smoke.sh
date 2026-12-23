@@ -329,6 +329,38 @@ run Y6 drill --rect 864,0,192,36 --segs expand --screen 0,0,2560,1440 --hover-lo
 rc_is Y6 2 "Y6 满参数、Linux 先撞平台闸退 2"
 hasnt Y6 err '给了两遍' "Y6 不许把互不相同的开关当成重复"
 
+# ---- Z：多出来的位置参数，没人认领就得当场退 ----
+# `arg_value` 只往开关后面找值，裸写在命令里的 `864,0,192,36` 一句不提就丢了：
+# `script 864,… --rect 1000,…` 会按 1000 生成、退 0，写命令的人以为自己改的是 864。
+run Z1 script 864,0,192,36 --rect 1000,0,192,36 --out "$TMP/z1.txt"
+rc_is Z1 9 "Z1 多出来的位置参数退 9"
+has Z1 err '不吃位置参数：第 2 个参数 `864,0,192,36` 没有归属' "Z1 点名第几个、并原样回显"
+has Z1 err '大概漏写了开关名：`--rect 864,0,192,36`' "Z1 说清它大概漏写了开关名"
+has Z1 err '它认：--base --out --park --rect --screen --segs' "Z1 列出它认的开关"
+if [ -e "$TMP/z1.txt" ]; then
+  no "Z1 退 9 却仍写出了一份脚本"
+else
+  ok "Z1 一份脚本都没生成"
+fi
+stdout_empty Z1 "Z1 不许往管道里吐正文"
+
+run Z2 script --rect 1000,0,192,36 864,0,192,36 --out "$TMP/z2.txt"
+rc_is Z2 9 "Z2 裸词写在后面也拦"
+has Z2 err '第 4 个参数 `864,0,192,36`' "Z2 位置按真下标数，不按开关序号"
+
+run Z3 script --rect=864,0,192,36 "$TMP/z3.txt"
+rc_is Z3 9 "Z3 等号写法自带值，后面的裸词没人认领"
+has Z3 err '第 3 个参数' "Z3 等号写法不占下一个词"
+
+run Z4 compose --beats b --hover-log h --windows w "$TMP/out.txt"
+rc_is Z4 9 "Z4 非矩形的裸词也拦"
+has Z4 err '第 8 个参数' "Z4 点名是第几个"
+hasnt Z4 err '大概漏写了开关名' "Z4 不像矩形就不乱猜"
+
+run Z5 check q
+rc_is Z5 9 "Z5 check 的项名照旧走自己那道"
+hasnt Z5 err '不吃位置参数' "Z5 位置闸不替 check 背锅"
+
 # ---- X：白名单必须等于「这个子命令真吃的开关」，两个方向都比 ----
 # 只比 Rust 单测能覆盖的那一半不够：白名单里多写一个开关，等于给那个开关重新开了
 # 「静默忽略」的后门，而单测看不出某个子命令到底读不读它。这里按函数体逐个子命令核。

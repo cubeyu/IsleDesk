@@ -61,11 +61,13 @@ fn usage() {
            --timing 路径        H 项对账用：③ 的时序采样文件（`seg=…` 分段 + `t=… w=…` 拍 + `t=… e=…` 见证）\n\
          \n\
          退出码：0 全 PASS / 3 有 UNVERIFIED（没测到）/ 4 有 FAIL /\n\
-         9 用法错（缺参数 / 认不出的开关 / 同一个开关给了两遍 / 数值参数不认识或超范围 / 互斥选项同给）\n\
+         9 用法错（缺参数 / 认不出的开关 / 同一个开关给了两遍 / 多出来的位置参数 / 数值参数不认识或超范围 / 互斥选项同给）\n\
          \n\
          认不出的开关不退让：任何子命令收到不在自己名单里的 `--x` 都当场退 9、点名是哪个，\n\
          不会静默当成「这个开关没给」。`--x <值>` 与 `--x=<值>` 两种写法都认。\n\
          同一个开关给两遍也退 9：取值开关只读第一份，第二份起会被静默丢掉，不说清就等于改错了也不知道。\n\
+         多出来的位置参数也退 9：compose / cursor / collect / drill / script 的值只能挂在开关上，\n\
+         裸写的 `864,0,192,36` 没人认领，只会被丢掉。\n\
          \n\
          cursor（③ 的指针那一半）：把脚本化的指针路径（`seg=… base=… t=… x=… y=…`）按岛体矩形\n\
          逐毫秒算一遍 —— 这一段按几何该看见哪几个 enter / leave。给了 `--product-hover` 就与产品\n\
@@ -178,6 +180,14 @@ fn main() {
             flag_value_at(&args, second)
         );
         std::process::exit(9);
+    }
+    // 多出来的位置参数：`arg_value` 只往开关后面找值，前面没人认领的词一句不提就丢了。
+    // 上一道管「同一个开关给了几次」，这一道管「这个词压根没有开关」。
+    if let Some(sub) = known_sub(&args) {
+        if let Some((at, bad)) = leftover_positional(&args, sub) {
+            eprintln!("{}", leftover_positional_note(sub, &bad, at));
+            std::process::exit(9);
+        }
     }
     if args.first().map(String::as_str) == Some("compose") {
         std::process::exit(compose_cli(&args));
@@ -1296,6 +1306,63 @@ fn flag_value_at(args: &[String], at: usize) -> String {
         .unwrap_or_else(|| "（后面没跟值）".to_string())
 }
 
+/// 完全不收位置参数的子命令：`check` 吃项名（`check d …`）、`screen` 自己拦，两边都不归这里管。
+const NO_POSITIONAL: &[&str] = &["collect", "compose", "cursor", "drill", "script"];
+
+/// 多出来的位置参数：`(它在 args 里的下标, 原文)`。
+///
+/// `arg_value` 只在开关后面找值，从不问「这个词是谁的」。于是
+/// `script 864,0,192,36 --rect 1000,0,192,36` 会把前半截无声丢掉、按 1000 生成、还退 0 ——
+/// 写命令的人以为自己改成了 1000，而真正想改的那份 864 从来没进过账。
+fn leftover_positional(args: &[String], sub: &str) -> Option<(usize, String)> {
+    if !NO_POSITIONAL.contains(&sub) {
+        return None;
+    }
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a.starts_with("--") {
+            // 等号写法自带值，不占下一个词；空格写法吃掉下一个词，哪怕它长得像开关
+            // （那种情况由 `unknown_flag_note` 指路）。
+            let takes_next = a.split_once('=').is_none() && VALUE_FLAGS.contains(&a);
+            i += if takes_next { 2 } else { 1 };
+            continue;
+        }
+        return Some((i, a.to_string()));
+    }
+    None
+}
+
+/// 把「多出来的位置参数」说清楚：它不是开关，也不是谁的值，值必须挂在开关上。
+fn leftover_positional_note(sub: &str, bad: &str, at: usize) -> String {
+    let (_, known) = SUB_FLAGS
+        .iter()
+        .find(|(name, _)| *name == sub)
+        .copied()
+        .unwrap_or((sub, &[]));
+    let mut out = format!(
+        "`{sub}` 不吃位置参数：第 {} 个参数 `{bad}` 没有归属，会被静默忽略。",
+        at + 1
+    );
+    if looks_rect(bad) {
+        out.push_str(&format!(
+            "\n它看起来是个矩形，大概漏写了开关名：`--rect {bad}`。"
+        ));
+    }
+    let flags: Vec<&str> = known.iter().copied().filter(|f| *f != APPROVE).collect();
+    out.push_str(&format!(
+        "\n`{sub}` 的值只能跟在开关后面，它认：{}。",
+        flags.join(" ")
+    ));
+    out
+}
+
+/// 四个逗号分隔的整数（`x,y,w,h`）。只用来挑更贴边的指路话，不参与任何校验。
+fn looks_rect(s: &str) -> bool {
+    let parts: Vec<&str> = s.split(',').collect();
+    parts.len() == 4 && parts.iter().all(|p| p.parse::<i64>().is_ok())
+}
+
 /// 每个子命令自己认哪些开关。表里没有的 `--x` 一律当场拒，不许静默忽略。
 ///
 /// 为什么非得逐个子命令登记：`arg_value` 对任何拼错的开关都只会返回 `None`，与
@@ -1626,5 +1693,50 @@ mod tests {
         assert_eq!(edit_distance("--zzzzzzz", "--rect"), 7);
         assert_eq!(nearest(&["--segs", "--screen"], "--segn"), Some("--segs"));
         assert_eq!(nearest(&["--segs", "--screen"], "--zzzzzzz"), None);
+    }
+
+    #[test]
+    fn 多出来的位置参数当场拦下并指路() {
+        let a = argv("script 864,0,192,36 --rect 1000,0,192,36 --out /tmp/x.txt");
+        let (at, bad) = leftover_positional(&a, "script").expect("`864,0,192,36` 没人认领");
+        assert_eq!((at, bad.as_str()), (1, "864,0,192,36"));
+        let note = leftover_positional_note("script", &bad, at);
+        assert!(note.contains("第 2 个参数 `864,0,192,36`"), "{note}");
+        assert!(note.contains("大概漏写了开关名"), "{note}");
+        assert!(note.contains("`--rect 864,0,192,36`"), "{note}");
+        assert!(
+            note.contains("--base --out --park --rect --screen --segs"),
+            "白名单要原样列出来：{note}"
+        );
+    }
+
+    #[test]
+    fn 开关的值不算位置参数() {
+        assert!(
+            leftover_positional(&argv("script --rect 1,2,3,4 --out /tmp/x"), "script").is_none()
+        );
+        // 等号写法自带值，不占下一个词 —— 后面的词才是没人认领的那个
+        let a = argv("script --rect=1,2,3,4 /tmp/x");
+        assert_eq!(leftover_positional(&a, "script").map(|(i, _)| i), Some(2));
+        let b = argv("drill --i-approve-desktop-takeover --rect 1,2,3,4 --segs expand --tol 50");
+        assert!(leftover_positional(&b, "drill").is_none(), "批准开关不吞值");
+    }
+
+    #[test]
+    fn check_的项名不归位置闸管() {
+        assert!(!NO_POSITIONAL.contains(&"check"));
+        assert!(!NO_POSITIONAL.contains(&"screen"));
+        let a = argv("check d --readout /tmp/r --mem-external 61.5");
+        assert!(leftover_positional(&a, "check").is_none());
+        assert_eq!(NO_POSITIONAL.len(), 5);
+    }
+
+    #[test]
+    fn 只有四个整数才认成矩形() {
+        assert!(looks_rect("864,0,192,36"));
+        assert!(looks_rect("-100,0,192,36"));
+        assert!(!looks_rect("864,0,192"));
+        assert!(!looks_rect("a,b,c,d"));
+        assert!(!looks_rect("/tmp/x.txt"));
     }
 }

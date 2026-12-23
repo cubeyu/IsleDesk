@@ -274,6 +274,34 @@ RcIs 0 'Y5 各给一遍照旧能用'
 if ((Test-Path -LiteralPath $y5) -and ((Get-Item -LiteralPath $y5).Length -gt 0)) { Ok 'Y5 正常写出脚本' }
 else { Bad 'Y5 退 0 却没写出文件' }
 
+# ---- Z：多出来的位置参数，没人认领就得当场退 ----
+# `arg_value` 只往开关后面找值，裸写的 `864,0,192,36` 没人认领、被丢掉、还退 0。
+$z1 = Join-Path $tmp 'z1.txt'
+Run @('script', '864,0,192,36', '--rect', '1000,0,192,36', '--out', $z1) | Out-Null
+RcIs 9 'Z1 多出来的位置参数退 9'
+HasErr '不吃位置参数：第 2 个参数 `864,0,192,36` 没有归属' 'Z1 点名第几个、并原样回显'
+HasErr '大概漏写了开关名：`--rect 864,0,192,36`' 'Z1 说清它大概漏写了开关名'
+HasErr '它认：--base --out --park --rect --screen --segs' 'Z1 列出它认的开关'
+if (Test-Path -LiteralPath $z1) { Bad 'Z1 退 9 却仍写出了一份脚本' } else { Ok 'Z1 一份脚本都没生成' }
+OutEmpty 'Z1 不许往管道里吐正文'
+
+Run @('script', '--rect', '1000,0,192,36', '864,0,192,36') | Out-Null
+RcIs 9 'Z2 裸词写在后面也拦'
+HasErr '第 4 个参数 `864,0,192,36`' 'Z2 位置按真下标数，不按开关序号'
+
+Run @('script', '--rect=864,0,192,36', (Join-Path $tmp 'z3.txt')) | Out-Null
+RcIs 9 'Z3 等号写法自带值，后面的裸词没人认领'
+HasErr '第 3 个参数' 'Z3 等号写法不占下一个词'
+
+Run @('compose', '--beats', 'b', '--hover-log', 'h', '--windows', 'w', (Join-Path $tmp 'out.txt')) | Out-Null
+RcIs 9 'Z4 非矩形的裸词也拦'
+HasErr '第 8 个参数' 'Z4 点名是第几个'
+HasntErr '大概漏写了开关名' 'Z4 不像矩形就不乱猜'
+
+Run @('check', 'q') | Out-Null
+RcIs 9 'Z5 check 的项名照旧走自己那道'
+HasntErr '不吃位置参数' 'Z5 位置闸不替 check 背锅'
+
 Write-Host ''
 Write-Host "---- $pass pass / $fail fail ----"
 if ($fail -ne 0) { exit 1 }

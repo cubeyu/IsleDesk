@@ -205,11 +205,75 @@ if [ "$mode" != "dupignored" ]; then
   done
 fi
 
+# ---- 多出来的位置参数闸 ----
+# 只拦完全不收位置参数的五个：check 吃项名、screen 自己拦，两边都不归这道管。
+takes_value_flag() {
+  case " $VALUE_LIST " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+is_rect() {
+  local s="$1" p
+  [ "$(printf '%s' "$s" | awk -F, '{print NF}')" = "4" ] || return 1
+  for p in $(printf '%s' "$s" | tr ',' ' '); do
+    case "$p" in ''|*[!0-9-]*) return 1 ;; esac
+  done
+  return 0
+}
+if [ "$mode" != "posignored" ]; then
+  case " collect compose cursor drill script " in
+    *" $sub "*)
+      idx=1
+      while [ "$idx" -lt "${#argv[@]}" ]; do
+        a="${argv[$idx]}"
+        case "$a" in
+          --*)
+            takes=0
+            if takes_value_flag "${a%%=*}"; then
+              case "$a" in
+                *=*) [ "$mode" = "posnoeq" ] && takes=1 ;;
+                *) takes=1 ;;
+              esac
+            fi
+            idx=$((idx + takes + 1))
+            continue
+            ;;
+        esac
+        if [ "$mode" = "posnonote" ]; then
+          echo "\`$sub\` 不吃位置参数：第 $((idx + 1)) 个参数 \`$a\` 没有归属，会被静默忽略。" >&2
+        else
+          echo "\`$sub\` 不吃位置参数：第 $((idx + 1)) 个参数 \`$a\` 没有归属，会被静默忽略。" >&2
+          if is_rect "$a"; then
+            echo "它看起来是个矩形，大概漏写了开关名：\`--rect $a\`。" >&2
+          fi
+          flags=$(known_flags "$sub" | tr ' ' '\n' | grep -v '^--i-approve-desktop-takeover$' | tr '\n' ' ' | sed 's/ *$//')
+          echo "\`$sub\` 的值只能跟在开关后面，它认：$flags。" >&2
+        fi
+        exit 9
+      done
+      ;;
+  esac
+fi
+
 if [ "$sub" = "screen" ]; then
   echo "没取到屏矩形" >&2
   exit 2
 fi
+
 if [ "$sub" = "check" ]; then
+  # 项名照旧只认 a b c d m t h all：与真程序一致，Z5 才能分清「位置闸」与「项名校验」。
+  items=""
+  for a in "${argv[@]:1}"; do
+    case "$a" in --*) break ;; *) items="$items $a" ;; esac
+  done
+  for it in $(printf '%s' "$items" | tr ',' ' '); do
+    case " a b c d m t h all " in
+      *" $it "*) ;;
+      *)
+        echo "不认识的项 \`$it\`（只认 a / b / c / d / m / t / h / all）" >&2
+        exit 9
+        ;;
+    esac
+  done
   echo "这一项只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。" >&2
   exit 2
 fi
@@ -387,6 +451,9 @@ expect_red baseok 'O --base 不是数退 9'
 expect_red stdoutnoise 'F 不许吐脚本正文'
 expect_red dupignored 'Y1 同一个开关给两遍退 9'
 expect_red dupnoeq 'Y1 说清被用的是哪份'
+expect_red posignored 'Z1 多出来的位置参数退 9'
+expect_red posnoeq 'Z3 等号写法不占下一个词'
+expect_red posnonote 'Z1 说清它大概漏写了开关名'
 
 # 变异体一：screen 的白名单里塞一个它从不读的开关（「多写」那个方向）
 # 按正则整条替换，不看 rustfmt 怎么折行 —— 上一版写死了单行格式，被 rustfmt 拆行后
