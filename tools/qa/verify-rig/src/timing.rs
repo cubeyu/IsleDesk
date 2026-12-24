@@ -26,6 +26,7 @@
 //! 数字**：悬停门槛 200 ms、离开门槛 120 ms 来自 tokens；展开预算 500 ms、收回预算 400 ms
 //! 来自 `judge::HOVER_EXPAND_BUDGET_MS` / `HOVER_COLLAPSE_BUDGET_MS`。
 
+use crate::collect;
 use crate::judge::{self, Verdict};
 use isle_core::island_hover::{self, Event};
 use isle_core::tokens::motion;
@@ -310,6 +311,14 @@ pub fn collapse_start_seen(samples: &[(u32, u32)]) -> bool {
     }
 }
 
+/// 「重采时怎么调」那句话：点名 `drill`，因为 `--period` / `--lead` 只在它那儿。
+///
+/// 这些判据多半是 `check h` / `check c` 读一份已经采好的日志时给出的。日志读不了采样，
+/// 只叫人「调 `--period`」会让读日志的人去找一条自己没有的开关。
+pub fn redo_hint(what: &str) -> String {
+    format!("重采时用 `drill {what}`（`check` 没有这个开关）")
+}
+
 /// ③-1 展开：预算内到满宽。
 ///
 /// 预算按**实际采样间隔**算，不是只看默认余量：`--period` 允许 5…1000 ms，采到 200 ms
@@ -331,7 +340,8 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
             Verdict::unverified(format!(
                 "{ms} ms 到宽 {ISLAND_EXPAND_W} 之前一拍都没有窄过（第一拍 t={t0} ms 就已经是 {w0} px）：\
                  这一段里没有「窄 → 宽」的过程，这个时刻不是量出来的 —— \
-                 采样要在指针进入前起手（`--lead` 给够），别在窗口已经展开之后再采"
+                 采样要在指针进入前起手，别在窗口已经展开之后再采：{}",
+                redo_hint("--lead 给够")
             ))
         }
         Some(ms) => match judge::reach_outcome(ms, judge::HOVER_EXPAND_SPEC_MS, cadence) {
@@ -339,10 +349,11 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
             (judge::Reach::Grey, slack) => Verdict::unverified(format!(
                 "{ms} ms 才到宽 {ISLAND_EXPAND_W}：这一趟采样间隔 {cadence} ms（=误差上限），\
                  规格 {} ms + 默认余量 {} ms 到 {} ms 这一格里分不清是产品慢还是拍得粗 —— \
-                 把 `--period` 降到 ≤ {slack} ms 重采",
+                 采样间隔要压到 ≤ {slack} ms：{}",
                 judge::HOVER_EXPAND_SPEC_MS,
                 judge::HOVER_SAMPLE_SLACK_MS,
                 judge::HOVER_EXPAND_SPEC_MS + slack,
+                redo_hint(&format!("--period {slack}")),
                 cadence = cadence.unwrap_or(0)
             )),
             (judge::Reach::BeyondResolution, slack) => Verdict::Fail {
@@ -374,7 +385,8 @@ pub fn collapse_track_verdict(track: &Track) -> Verdict {
             Verdict::unverified(format!(
                 "{ms} ms 收回宽 {ISLAND_REST_W} 之前一拍都没有宽过（第一拍 t={t0} ms 就已经是 {w0} px）：\
                  这一段里没有「宽 → 窄」的过程，这个时刻不是量出来的 —— \
-                 采样要在指针离开前起手（`--lead` 给够），别在窗口已经收回之后再采"
+                 采样要在指针离开前起手，别在窗口已经收回之后再采：{}",
+                redo_hint("--lead 给够")
             ))
         }
         Some(ms) => match judge::reach_outcome(ms, judge::HOVER_COLLAPSE_SPEC_MS, cadence) {
@@ -382,10 +394,11 @@ pub fn collapse_track_verdict(track: &Track) -> Verdict {
             (judge::Reach::Grey, slack) => Verdict::unverified(format!(
                 "{ms} ms 才收回宽 {ISLAND_REST_W}：这一趟采样间隔 {cadence} ms（=误差上限），\
                  规格 {} ms + 默认余量 {} ms 到 {} ms 这一格里分不清是产品慢还是拍得粗 —— \
-                 把 `--period` 降到 ≤ {slack} ms 重采",
+                 采样间隔要压到 ≤ {slack} ms：{}",
                 judge::HOVER_COLLAPSE_SPEC_MS,
                 judge::HOVER_SAMPLE_SLACK_MS,
                 judge::HOVER_COLLAPSE_SPEC_MS + slack,
+                redo_hint(&format!("--period {slack}")),
                 cadence = cadence.unwrap_or(0)
             )),
             (judge::Reach::BeyondResolution, slack) => Verdict::Fail {
@@ -555,13 +568,22 @@ pub fn zero_note(why: &ZeroWhy, from: u32, to: u32, cadence: Option<u32>) -> Str
             "窗两端是同一时刻 t={from} ms（两支见证落在同一点）：先核见证本身，\
              调 `--period` 解决不了"
         ),
+        ZeroWhy::Coarse if span <= collect::MIN_PERIOD_MS => format!(
+            "窗只有 {span} ms，不比最小采样周期 {} ms 更宽：`--period` 最小也只能给到 {} ms，\
+             一拍未必落得进这个窗 —— 这条判据靠宽度采样判不准，先核见证本身（这窗是不是真这么窄）",
+            collect::MIN_PERIOD_MS,
+            collect::MIN_PERIOD_MS
+        ),
         ZeroWhy::Coarse => format!(
-            "窗 {span} ms 比拍距中位 {} 还细：整段划过可以整个落在两拍之间 —— \
-             把 `--period` 调到小于 {span} ms 再采",
+            "窗 {span} ms 比拍距中位 {} 还细：整段划过可以整个落在两拍之间 —— 采样间隔要比窗细：{}",
             match cadence {
                 Some(c) => format!("{c} ms"),
                 None => "（量不出）".to_string(),
-            }
+            },
+            redo_hint(&format!(
+                "--period {}",
+                (span / 2).max(collect::MIN_PERIOD_MS)
+            ))
         ),
     }
 }
@@ -1457,7 +1479,16 @@ mod tests {
             seen: vec![Seen::Leave(0), Seen::Enter(30)],
         };
         match blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
-            Verdict::Unverified { why } => assert!(why.contains("小于 30 ms"), "{why}"),
+            Verdict::Unverified { why } => {
+                assert!(
+                    why.contains("`drill --period 15`"),
+                    "要给出比窗细的具体周期：{why}"
+                );
+                assert!(
+                    why.contains("`check` 没有这个开关"),
+                    "要点名这条开关在谁那儿：{why}"
+                );
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -1544,6 +1575,54 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn 窗比最小周期还细时不叫人调周期() {
+        // 窗 10…13 只有 3 ms，比最小周期 5 ms 还窄：调到最细也未必有一拍落进来。
+        let samples = vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W)];
+        assert_eq!(zero_why(&samples, 10, 13), ZeroWhy::Coarse);
+        match window_guard(&samples, 10, 13, "停留窗").expect("窗里没拍要拦") {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("最小采样周期 5 ms"), "{why}");
+                assert!(why.contains("先核见证本身"), "{why}");
+                assert!(
+                    !why.contains("drill"),
+                    "周期已经到底，再叫人重采是白跑一趟：{why}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 叫人重采时点名开关在哪条命令上() {
+        let src = include_str!("timing.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let mut offenders = Vec::new();
+        for (i, line) in prod.lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("//") {
+                continue;
+            }
+            let names_flag = line.contains("--period") || line.contains("--lead");
+            let prescribes = line.contains("重采") || line.contains("再采");
+            if names_flag && prescribes && !line.contains("drill") && !line.contains("redo_hint") {
+                offenders.push(format!("{}: {t}", i + 1));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "这些行叫人重采，却没说清开关在哪条命令上：\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    #[test]
+    fn 重采提示点名drill命令() {
+        let hint = redo_hint("--lead 给够");
+        assert!(hint.contains("`drill --lead 给够`"), "{hint}");
+        assert!(hint.contains("`check` 没有这个开关"), "{hint}");
     }
 
     #[test]
