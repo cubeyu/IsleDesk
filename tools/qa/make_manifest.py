@@ -46,10 +46,16 @@ def gb(*a):
     return subprocess.check_output(["git", "-C", REPO, *a])
 
 
-def msg_of(msgfile):
+def msg_of(msgfile, ref=None):
+    """不给 msgfile 时取提交信息：给了 ref 取那个 ref 的，没给取 HEAD 的。
+
+    单步清单里 HEAD 通常就是要推的那个分支，所以取 HEAD 没错；但 `--chain` 一次推几步，
+    HEAD 只是最后一步 —— 早先这里对所有步都取 HEAD，于是两步清单里的代码提交被写成了
+    台账提交的标题（第一百三十九批实际踩到，远端 b899447 的标题因此是 docs(...)）。
+    """
     if msgfile:
         return open(msgfile, encoding="utf-8").read().strip()
-    return g("log", "-1", "--pretty=%B")      # 不给 msgfile 就取 HEAD 的提交信息
+    return g("log", "-1", "--pretty=%B", ref or "HEAD")
 
 
 def step_of(prev, branch, base_main, message):
@@ -115,7 +121,7 @@ def chain(base, out, specs):
         if rc != 0:
             raise SystemExit(f"第 {i} 步的 {branch} 不是第 {i - 1} 步 {prev_name} 的后代："
                              "多步清单要按提交顺序排，否则 base_tree 串不成链")
-        steps.append(step_of(prev, branch, base, msg_of(msgfile or None)))
+        steps.append(step_of(prev, branch, base, msg_of(msgfile or None, branch)))
         prev, prev_name = branch, branch
     write(out, base, steps)
 

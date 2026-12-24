@@ -58,9 +58,9 @@ pub fn needs_desktop_with(
 ///
 /// 折行宽取 100 列：`cmd.exe` 默认 80 列会自己折，但 100 是 PowerShell / Windows Terminal /
 /// Linux 终端共同装得下的宽度，且留出「一条证据折成两三行」的余量。
-const TABLE_COLS: usize = 100;
+pub const TABLE_COLS: usize = 100;
 /// 项名列宽（`A 启窗` 这类 6 列 + 两列余量）。
-const NAME_COLS: usize = 8;
+pub const NAME_COLS: usize = 8;
 /// 结论列宽（`UNVERIFIED` 是 10 列）。
 const VERDICT_COLS: usize = 12;
 /// 证据行前缀 `        · `，10 列。
@@ -133,7 +133,7 @@ pub fn text_cols(s: &str) -> usize {
 }
 
 /// 补到恰好 `cols` 列；本来就够宽就原样返回，不截断（截断会吃掉「为什么未核实」的理由）。
-fn pad_cols(s: &str, cols: usize) -> String {
+pub fn pad_cols(s: &str, cols: usize) -> String {
     let w = text_cols(s);
     if w >= cols {
         return s.to_string();

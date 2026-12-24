@@ -12,13 +12,65 @@
 
 use std::path::PathBuf;
 
+use verify_rig::report::{pad_cols, text_cols, wrap_cols, NAME_COLS, TABLE_COLS};
+
 #[cfg(windows)]
 mod run;
 
 const APPROVE: &str = "--i-approve-desktop-takeover";
 
+/// 一行显示宽超了 `cols` 就按显示列折开，续行沿用这一行原有的前导空格。
+///
+/// 用法正文里那段「用法：」是手写对齐的（续行靠 37 个空格怼到参数列），不能整段重排；
+/// 但正文段落是自然语言，控制台按 80/120 列硬折会从中间断词、续行顶格，看着像另起一段。
+/// 所以只对「本来就超宽」的行动手：够窄的行一个字节都不碰。
+fn wrap_block(text: &str, cols: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if text_cols(line) <= cols {
+            out.push(line.to_string());
+            continue;
+        }
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        let body = &line[indent..];
+        // 缩进再深也不许把可用宽度压没（一行两三个字），所以缩进封顶到半宽。
+        // 首行也用封顶后的缩进：原缩进 90 列的行硬留 90 列，折出来还是 140 列。
+        let hang = indent.min(cols / 2);
+        let avail = (cols - hang).max(20);
+        for part in wrap_cols(body, avail) {
+            out.push(format!("{}{}", " ".repeat(hang), part));
+        }
+    }
+    out
+}
+
+/// 一条验收说明的成品行：标签补到 `NAME_COLS` 列、后接「：」，说明按显示列折到 `TABLE_COLS`，
+/// 续行缩进到说明起始那一列（不然第二行顶到最左，一条像两条）。
+fn entry_lines(tag: &str, body: &str) -> Vec<String> {
+    let mut head = pad_cols(tag, NAME_COLS);
+    head.push('：');
+    let hang = text_cols(&head);
+    let avail = (TABLE_COLS - hang).max(20);
+    let mut out: Vec<String> = Vec::new();
+    for (i, part) in wrap_cols(body, avail).iter().enumerate() {
+        if i == 0 {
+            out.push(format!("{head}{part}"));
+        } else {
+            out.push(format!("{}{}", " ".repeat(hang), part));
+        }
+    }
+    out
+}
+
 fn usage() {
-    println!(
+    for line in wrap_block(&usage_text(), TABLE_COLS) {
+        println!("{line}");
+    }
+}
+
+/// 用法正文。**不要**在这里手数空格对齐：超宽的行交给 [`wrap_block`]。
+fn usage_text() -> String {
+    format!(
         "verify-rig —— IsleDesk 实机验收台（A 启窗 / B 玻璃活性 / C 悬停时序 / D 读数对账）\n\
          \n\
          ⚠️ 此程序会接管桌面四表面：抓窗口帧、向窗口投 WM_MOUSEMOVE、读系统读数。\n\
@@ -109,37 +161,59 @@ fn usage() {
          \n\
          未验：a / b / c / m 一次、d 的现场读一次都没在 Windows 上跑过（无隔离桌面），见 docs/进度.md 第二十五批；
          t / h 已在本机能跑的地方真跑过（构造的日志分别出 PASS / FAIL / 未核实），但没吃过真机数据。"
-    );
+    )
+}
+
+/// 七条判据的标签与说明。标签补列与折行都交 [`entry_lines`]。
+fn list_entries() -> [(&'static str, &'static str); 7] {
+    [
+        (
+            "A 启窗",
+            "四表面窗口（IsleDeskBarSurface / Island / Dock / Stage）都在、isled.exe 进程在",
+        ),
+        (
+            "B 活性",
+            "同一窗口两帧的像素差 —— changed_px >= 1419 且 max_delta >= 64（阈值见 judge.rs）",
+        ),
+        (
+            "M 媒体",
+            "岛屏上两行 / 状态词 / 进度比 对系统侧同一时刻读数；四项逐项比，行龄 <= 3.5 s；\
+             屏上那一侧读 --media-log（缺省 ISLED_MEDIA_LOG）里 t <= 快照时刻的最后一条完整行，\
+             系统那一侧现场读 GSMTC，或读 --media-system 给的快照行（给了就只读文件，任何平台能跑）",
+        ),
+        (
+            "C 时序",
+            "WM_MOUSEMOVE 直投后按 25 ms 采宽，<= 500 ms 到 480 px 算过；收回需真 WM_MOUSELEAVE，未核实",
+        ),
+        (
+            "T 传输",
+            "岛上三枚按钮按下去播放器动没动 —— 取 --transport-log 里最后一次 accepted 的指令（t），\
+             与 --media-log 里点前最后一行比：点后 2 s 内状态词 / 曲目变了、或进度退回才算控制住；\
+             进度往前走不算（那只是时间在过）。两份缺省取 ISLED_TRANSPORT_LOG / ISLED_MEDIA_LOG",
+        ),
+        (
+            "H 时序",
+            "③ 的四条 —— 展开到位 / 收回到位 / 快速划过不展开 / 短暂划出不收起。\
+             输入是 --timing 给的采样文件：`seg=expand|collapse|sweep|blip` 分段，段内 `t=… w=…` 是 \
+             25 ms 一拍宽度，`t=… e=enter|leave` 是岛自己看见指针进出的见证（没有见证的「宽度没变」\
+             判未核实 — 指针可能压根没进去）。不碰桌面，任何平台能跑",
+        ),
+        (
+            "D 读数",
+            "① 内存 —— 本机读数与本机 --mem-external 值比，|差| <= 3.0 pp；\
+             ② 顶栏三读数 —— 电量 / 音量 / Wi-Fi 对系统侧同一时刻读数，屏上那一侧读 --readout\
+             （缺省 ISLED_READOUT_LOG）里的最后一行，行龄按互比的时刻算 <= 2 s；\
+             系统那一侧现场读，或读 --readout-system 给的快照行（给了就只读文件，任何平台能跑）",
+        ),
+    ]
 }
 
 fn list() {
-    println!(
-        "A 启窗   ：四表面窗口（IsleDeskBarSurface / Island / Dock / Stage）都在、isled.exe 进程在"
-    );
-    println!("B 活性   ：同一窗口两帧的像素差 —— changed_px >= 1419 且 max_delta >= 64（阈值见 judge.rs）");
-    println!(
-        "M 媒体   ：岛屏上两行 / 状态词 / 进度比 对系统侧同一时刻读数；四项逐项比，行龄 <= 3.5 s；\
-         屏上那一侧读 --media-log（缺省 ISLED_MEDIA_LOG）里 t <= 快照时刻的最后一条完整行，\
-         系统那一侧现场读 GSMTC，或读 --media-system 给的快照行（给了就只读文件，任何平台能跑）"
-    );
-    println!("C 时序   ：WM_MOUSEMOVE 直投后按 25 ms 采宽，<= 500 ms 到 480 px 算过；收回需真 WM_MOUSELEAVE，未核实");
-    println!(
-        "T 传输   ：岛上三枚按钮按下去播放器动没动 —— 取 --transport-log 里最后一次 accepted 的指令（t），\
-         与 --media-log 里点前最后一行比：点后 2 s 内状态词 / 曲目变了、或进度退回才算控制住；\
-         进度往前走不算（那只是时间在过）。两份缺省取 ISLED_TRANSPORT_LOG / ISLED_MEDIA_LOG"
-    );
-    println!(
-        "H 时序   ：③ 的四条 —— 展开到位 / 收回到位 / 快速划过不展开 / 短暂划出不收起。\
-         输入是 --timing 给的采样文件：`seg=expand|collapse|sweep|blip` 分段，段内 `t=… w=…` 是\
-         25 ms 一拍宽度，`t=… e=enter|leave` 是岛自己看见指针进出的见证（没有见证的「宽度没变」\
-         判未核实 — 指针可能压根没进去）。不碰桌面，任何平台能跑"
-    );
-    println!(
-        "D 读数   ：① 内存 —— 本机读数与本机 --mem-external 值比，|差| <= 3.0 pp；\
-         ② 顶栏三读数 —— 电量 / 音量 / Wi-Fi 对系统侧同一时刻读数，屏上那一侧读 --readout\
-         （缺省 ISLED_READOUT_LOG）里的最后一行，行龄按互比的时刻算 <= 2 s；\
-         系统那一侧现场读，或读 --readout-system 给的快照行（给了就只读文件，任何平台能跑）"
-    );
+    for (tag, body) in list_entries() {
+        for line in entry_lines(tag, body) {
+            println!("{line}");
+        }
+    }
 }
 
 fn main() {
@@ -1750,6 +1824,104 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// 去空白比对：折行只许动空格与换行，一个字都不许丢。
+    fn squash(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn 够窄的用法行一个字节都不动() {
+        let text = "第一行\n  缩进的第二行\n\n  短\n";
+        let out = wrap_block(text, 100);
+        assert_eq!(out, vec!["第一行", "  缩进的第二行", "", "  短"]);
+    }
+
+    #[test]
+    fn 超宽行按显示列折且续行沿用缩进() {
+        // 30 个汉字 = 60 列，前面 20 个空格 → 一行 80 列，塞进 60 列就得折
+        let body = "一二三四五六七八九十".repeat(3);
+        let text = format!("{}{}", " ".repeat(20), body);
+        let out = wrap_block(&text, 60);
+        assert!(out.len() > 1, "该折成多行：{out:?}");
+        for line in &out {
+            assert!(
+                text_cols(line) <= 60,
+                "超宽了：{} 列 {line:?}",
+                text_cols(line)
+            );
+        }
+        assert!(out[0].starts_with(&" ".repeat(20)), "首行缩进要留住");
+        assert!(
+            out[1].starts_with(&" ".repeat(20)),
+            "续行要沿用同一个缩进，不然看着像另起一段：{:?}",
+            out[1]
+        );
+        assert_eq!(squash(&out.concat()), squash(&text), "一个字都不许丢");
+    }
+
+    #[test]
+    fn 缩进深到把可用宽度压没时也不肯折成一两个字一行() {
+        let text = format!("{}{}", " ".repeat(90), "甲".repeat(40));
+        let out = wrap_block(&text, 100);
+        for line in &out {
+            assert!(text_cols(line) <= 100, "{} 列", text_cols(line));
+        }
+        // 可用列至少留 20，所以每行至少 10 个汉字
+        assert!(out.iter().all(|l| squash(l).len() >= 10), "{out:?}");
+    }
+
+    #[test]
+    fn 用法正文没有一行超宽() {
+        let text = usage_text();
+        let out = wrap_block(&text, TABLE_COLS);
+        for line in &out {
+            assert!(
+                text_cols(line) <= TABLE_COLS,
+                "第 {} 列：{line:?}",
+                text_cols(line)
+            );
+        }
+        assert_eq!(
+            squash(&out.concat()),
+            squash(&text),
+            "折行只许动空白，正文一个字都不许丢"
+        );
+    }
+
+    #[test]
+    fn 七条判据都在表宽以内且标签补到同一列() {
+        let entries = list_entries();
+        assert_eq!(entries.len(), 7);
+        for (tag, body) in entries {
+            let lines = entry_lines(tag, body);
+            for line in &lines {
+                assert!(
+                    text_cols(line) <= TABLE_COLS,
+                    "{tag} 超宽：{} 列 {line:?}",
+                    text_cols(line)
+                );
+            }
+            let head = &lines[0];
+            let colon = head.find('：').expect("首行要有全角冒号");
+            assert_eq!(
+                text_cols(&head[..colon]),
+                NAME_COLS,
+                "{tag} 的说明没落在第 {NAME_COLS} 列：{head:?}"
+            );
+            assert_eq!(
+                squash(&lines.concat()),
+                squash(&format!("{tag}：{body}")),
+                "{tag} 折行丢了字"
+            );
+            for line in &lines[1..] {
+                assert!(
+                    line.starts_with(&" ".repeat(NAME_COLS + 2)),
+                    "{tag} 续行缩进不对：{line:?}"
+                );
+            }
+        }
     }
 
     #[test]
