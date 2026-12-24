@@ -226,8 +226,20 @@ impl Track {
 ///
 /// 严格到「多一个键就报错」：这份文件是判定的唯一输入，容错等于让拼错的行静默变成
 /// 「这一段没采到」，而 `未核实` 与 `笔误` 在报表上看起来一样。
+///
+/// 段内 `t=` 必须**不递减**（`seg=` 开新段才重新计时），拍与见证各算各的一路。判官按行序
+/// 读：`first_at_least` 取的是行序上第一拍到宽，`cadence_ms` 用相邻两拍相减量拍距 ——
+/// 时刻倒退时前者取错那一拍、后者被 `saturating_sub` 抹成 0，于是「拍距 0 ms」这种尺子
+/// 在报表上看着跟真的一样。`drill` 对拍文件已经按同一理由拒收（`readback`），采样文件
+/// 这边不能松。为什么按类分开算：`e=` 与 `w=` 两块谁写在前面都不影响判定（各走各的迭代器），
+/// 手写的采样文件常把见证攒在一处，按行序硬管会误伤合法文件。
+///
+/// 同刻并列合法：`compose` 在相同时刻先写见证、再写那一拍的宽度。
 pub fn tracks(text: &str) -> Result<Vec<Track>, String> {
     let mut out: Vec<Track> = Vec::new();
+    // 段内「最后一拍 / 最后一行见证」：`(时刻, 行号)`，遇 `seg=` 清空。
+    let mut last_beat: Option<(u32, usize)> = None;
+    let mut last_seen: Option<(u32, usize)> = None;
     for (idx, raw) in text.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         let line = line.trim();
@@ -250,6 +262,8 @@ pub fn tracks(text: &str) -> Result<Vec<Track>, String> {
                     kind: Some(seg),
                     ..Track::default()
                 });
+                last_beat = None;
+                last_seen = None;
             }
             [("t", t), ("w", w)] => {
                 let t: u32 = t
@@ -258,6 +272,8 @@ pub fn tracks(text: &str) -> Result<Vec<Track>, String> {
                 let w: u32 = w
                     .parse()
                     .map_err(|_| format!("第 {n} 行宽度 `{w}` 不是非负整数"))?;
+                mono_check(last_beat, n, t, "拍")?;
+                last_beat = Some((t, n));
                 let cur = out
                     .last_mut()
                     .ok_or_else(|| format!("第 {n} 行采样落在任何 `seg=` 之前"))?;
@@ -272,6 +288,8 @@ pub fn tracks(text: &str) -> Result<Vec<Track>, String> {
                     "leave" => Seen::Leave(t),
                     other => return Err(format!("第 {n} 行见证 `{other}` 只认 enter / leave")),
                 };
+                mono_check(last_seen, n, t, "见证")?;
+                last_seen = Some((t, n));
                 let cur = out
                     .last_mut()
                     .ok_or_else(|| format!("第 {n} 行见证落在任何 `seg=` 之前"))?;
@@ -281,6 +299,26 @@ pub fn tracks(text: &str) -> Result<Vec<Track>, String> {
         }
     }
     Ok(out)
+}
+
+/// 段内时刻倒退就退回一句能对着文件改的报错。
+///
+/// 只认「同类行里这一行比上一行早」：同刻并列是合法的（`compose` 在相同时刻先写见证再写
+/// 那一拍），跨段的 `t=0` 也合法（`seg=` 处把两个游标都清空了），`e=` 与 `w=` 两块谁写在
+/// 前面同样合法（各走各的迭代器），所以这里唯一的判据就是**同类行内部按行序不递减**。
+fn mono_check(last: Option<(u32, usize)>, n: usize, t: u32, what: &str) -> Result<(), String> {
+    let Some((prev, prev_line)) = last else {
+        return Ok(());
+    };
+    if t >= prev {
+        return Ok(());
+    }
+    Err(format!(
+        "第 {n} 行{what}的时刻 {t} 早于第 {prev_line} 行的 {prev}：同一段里{what}的 `t=` 必须不递减。\
+         判官按行序读这份文件 —— 到宽 / 收回取的是「行序上第一拍」，拍距用相邻两拍相减量，\
+         时刻倒退会让这两样都取错那一拍，报出来的数字看着跟真的一样。\
+         把两段日志拼在一起时先按时刻排好；或者用 `compose` 重新合成。"
+    ))
 }
 
 /// 现场采宽为什么收手。
@@ -1616,6 +1654,46 @@ mod tests {
         assert_eq!(t[0].seg(), Some(Seg::Expand));
         assert_eq!(t[0].samples, vec![(0, 192), (25, 480)]);
         assert_eq!(t[0].span(), Some((0, 25)));
+    }
+
+    #[test]
+    fn 段内时刻倒退拒收并点名两行() {
+        let e = tracks("seg=expand\nt=0\tw=192\nt=50\tw=241\nt=25\tw=300\n").unwrap_err();
+        assert!(e.contains("第 4 行拍的时刻 25"), "{e}");
+        assert!(e.contains("第 3 行"), "{e}");
+        assert!(e.contains("不递减"), "{e}");
+        // 倒退的那一拍不许被静默收下：拒收是整份文件不成立，不是「丢掉这一行」。
+        assert!(tracks("seg=expand\nt=50\tw=241\nt=25\tw=300\n").is_err());
+    }
+
+    #[test]
+    fn 见证自己那一路倒退也拒收() {
+        // 拍与见证各走各的行序：见证之间倒退同样会让 `sweep_window` 取错那一对。
+        let e = tracks("seg=sweep\nt=180\te=leave\nt=120\te=enter\n").unwrap_err();
+        assert!(e.contains("第 3 行见证的时刻 120"), "{e}");
+        assert!(e.contains("第 2 行"), "{e}");
+    }
+
+    #[test]
+    fn 见证写在前拍写在后不算倒退() {
+        // 手写的采样文件常把见证攒在段首（单测里的 `text_of` 就是这么写），
+        // 两类行各自有序就够：判定侧各走各的迭代器，跨类先后不影响结论。
+        let t = tracks("seg=sweep\nt=120\te=enter\nt=180\te=leave\nt=0\tw=192\nt=25\tw=241\n")
+            .expect("见证成块写在前面本来就合法");
+        assert_eq!(t[0].samples, vec![(0, 192), (25, 241)]);
+        assert_eq!(t[0].seen, vec![Seen::Enter(120), Seen::Leave(180)]);
+    }
+
+    #[test]
+    fn 同刻并列与跨段重新计时都合法() {
+        // compose 在相同时刻先写见证再写那一拍的宽度。
+        let t = tracks("seg=sweep\nt=100\te=enter\nt=100\tw=192\nt=180\te=leave\n").unwrap();
+        assert_eq!(t[0].samples, vec![(100, 192)]);
+        assert_eq!(t[0].seen, vec![Seen::Enter(100), Seen::Leave(180)]);
+        // `seg=` 开新段，段内从 0 重新计时，不算倒退。
+        let t = tracks("seg=expand\nt=0\tw=192\nt=300\tw=480\nseg=collapse\nt=0\tw=480\n").unwrap();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[1].samples, vec![(0, 480)]);
     }
 
     #[test]
