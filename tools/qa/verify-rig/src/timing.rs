@@ -290,21 +290,108 @@ pub fn run_guard(run: &WidthRun) -> Option<Verdict> {
 }
 
 /// ③-1 展开：预算内到满宽。
+///
+/// 预算按**实际采样间隔**算，不是只看默认余量：`--period` 允许 5…1000 ms，采到 200 ms
+/// 一拍时「到宽时刻」只能精确到 ±200 ms，固定 60 ms 的余量盖不住 —— 那时报「产品慢了」
+/// 是拿采样分辨率当产品缺陷。灰区判未核实，点名重采。
 pub fn expand_track_verdict(track: &Track) -> Verdict {
-    judge::expand_verdict(
-        &track.samples,
-        ISLAND_EXPAND_W,
-        judge::HOVER_EXPAND_BUDGET_MS,
-    )
+    let cadence = cadence_ms(&track.samples);
+    match judge::first_at_least(&track.samples, ISLAND_EXPAND_W) {
+        None => Verdict::unverified(format!(
+            "{} 次采样里没有一次到宽 {}（窗口没展开 / 采样停了）",
+            track.samples.len(),
+            ISLAND_EXPAND_W
+        )),
+        Some(ms) => match judge::reach_outcome(ms, judge::HOVER_EXPAND_SPEC_MS, cadence) {
+            (judge::Reach::WithinSpec, _) => Verdict::Pass,
+            (judge::Reach::Grey, slack) => Verdict::unverified(format!(
+                "{ms} ms 才到宽 {ISLAND_EXPAND_W}：这一趟采样间隔 {cadence} ms（=误差上限），\
+                 规格 {} ms + 默认余量 {} ms 到 {} ms 这一格里分不清是产品慢还是拍得粗 —— \
+                 把 `--period` 降到 ≤ {slack} ms 重采",
+                judge::HOVER_EXPAND_SPEC_MS,
+                judge::HOVER_SAMPLE_SLACK_MS,
+                judge::HOVER_EXPAND_SPEC_MS + slack,
+                cadence = cadence.unwrap_or(0)
+            )),
+            (judge::Reach::BeyondResolution, slack) => Verdict::Fail {
+                expected: format!(
+                    "<= {} ms 到宽 {ISLAND_EXPAND_W}（规格 {} + 采样间隔 {slack}）",
+                    judge::HOVER_EXPAND_SPEC_MS + slack,
+                    judge::HOVER_EXPAND_SPEC_MS
+                ),
+                actual: format!("{ms} ms 才到"),
+            },
+        },
+    }
 }
 
-/// ③-2 收回：预算内回静息宽。
+/// ③-2 收回：预算内回静息宽。余量口径与展开同一条（见 [`expand_track_verdict`]）。
 pub fn collapse_track_verdict(track: &Track) -> Verdict {
-    judge::collapse_verdict(
-        &track.samples,
-        ISLAND_REST_W,
-        judge::HOVER_COLLAPSE_BUDGET_MS,
-    )
+    let cadence = cadence_ms(&track.samples);
+    match judge::first_at_most(&track.samples, ISLAND_REST_W) {
+        None => Verdict::unverified(format!(
+            "{} 次采样里没有一次收到宽 {}",
+            track.samples.len(),
+            ISLAND_REST_W
+        )),
+        Some(ms) => match judge::reach_outcome(ms, judge::HOVER_COLLAPSE_SPEC_MS, cadence) {
+            (judge::Reach::WithinSpec, _) => Verdict::Pass,
+            (judge::Reach::Grey, slack) => Verdict::unverified(format!(
+                "{ms} ms 才收回宽 {ISLAND_REST_W}：这一趟采样间隔 {cadence} ms（=误差上限），\
+                 规格 {} ms + 默认余量 {} ms 到 {} ms 这一格里分不清是产品慢还是拍得粗 —— \
+                 把 `--period` 降到 ≤ {slack} ms 重采",
+                judge::HOVER_COLLAPSE_SPEC_MS,
+                judge::HOVER_SAMPLE_SLACK_MS,
+                judge::HOVER_COLLAPSE_SPEC_MS + slack,
+                cadence = cadence.unwrap_or(0)
+            )),
+            (judge::Reach::BeyondResolution, slack) => Verdict::Fail {
+                expected: format!(
+                    "<= {} ms 收回宽 {ISLAND_REST_W}（规格 {} + 采样间隔 {slack}）",
+                    judge::HOVER_COLLAPSE_SPEC_MS + slack,
+                    judge::HOVER_COLLAPSE_SPEC_MS
+                ),
+                actual: format!("{ms} ms 才收"),
+            },
+        },
+    }
+}
+
+/// 这一串拍的采样间隔（毫秒）：相邻两拍差值的中位数，少于两拍 → `None`。
+///
+/// 用中位数而不是均值或最大值：合成时窗口外的拍会被丢掉，段首段尾偶尔有一条长缺口，
+/// 均值与最大值都会被它带跑，而判据要的是「典型的拍距」。
+pub fn cadence_ms(samples: &[(u32, u32)]) -> Option<u32> {
+    if samples.len() < 2 {
+        return None;
+    }
+    let mut gaps: Vec<u32> = samples
+        .windows(2)
+        .map(|w| w[1].0.saturating_sub(w[0].0))
+        .collect();
+    gaps.sort_unstable();
+    let mid = gaps.len() / 2;
+    Some(if gaps.len() % 2 == 0 {
+        (gaps[mid - 1] + gaps[mid]) / 2
+    } else {
+        gaps[mid]
+    })
+}
+
+/// 证据行里那句「这一趟拍得多粗」。粗到超过默认余量时必须点名，否则报表上看不出
+/// 那个「到宽时刻」只有 ±一拍的分辨率。
+pub fn cadence_note(cadence: Option<u32>) -> String {
+    match cadence {
+        None => "拍距：不足两拍，量不出间隔".to_string(),
+        Some(c) if c <= judge::HOVER_SAMPLE_SLACK_MS => format!(
+            "拍距中位 {c} ms（默认余量 {} ms 够用，到宽时刻精确到 ±{c} ms）",
+            judge::HOVER_SAMPLE_SLACK_MS
+        ),
+        Some(c) => format!(
+            "拍距中位 {c} ms，比默认余量 {} ms 粗：到宽 / 收回时刻只能精确到 ±{c} ms",
+            judge::HOVER_SAMPLE_SLACK_MS
+        ),
+    }
 }
 
 /// ③-3 快速划过：进来到离开不足悬停门槛时，宽度一次都不许越过静息宽 + 容差。
@@ -433,9 +520,10 @@ pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
                     })
                     .collect();
                 evidence.push(format!(
-                    "{} 段：{} 拍（{span}），见证 [{}]",
+                    "{} 段：{} 拍（{span}），{}，见证 [{}]",
                     kind.label(),
                     track.samples.len(),
+                    cadence_note(cadence_ms(&track.samples)),
                     seen.join(" ")
                 ));
                 let v = match kind {
@@ -760,6 +848,80 @@ mod tests {
             seen: Vec::new(),
         });
         assert!(matches!(v, Verdict::Fail { .. }), "{v:?}");
+    }
+
+    #[test]
+    fn 拍距取相邻间隔的中位数() {
+        // 均匀 25 ms：中位就是 25
+        let even: Vec<(u32, u32)> = (0..=4).map(|i| (i * 25, 192)).collect();
+        assert_eq!(cadence_ms(&even), Some(25));
+        // 段尾一条长缺口不该把拍距带跑：25 / 25 / 250 → 25
+        let gap: Vec<(u32, u32)> = vec![(0, 192), (25, 192), (50, 192), (300, 192)];
+        assert_eq!(cadence_ms(&gap), Some(25));
+        // 一拍量不出间隔
+        assert_eq!(cadence_ms(&[(0, 192)]), None);
+        assert_eq!(cadence_ms(&[]), None);
+    }
+
+    #[test]
+    fn 采样比余量粗时灰区判未核实而不是产品慢() {
+        // 200 ms 一拍：到宽时刻 660 ms。按固定 60 ms 余量（预算 600）旧口径判红，
+        // 可这条曲线的分辨率只有 ±200 ms —— 660 这个数分不清产品慢与拍得粗。
+        let samples: Vec<(u32, u32)> = vec![(0, 192), (200, 300), (400, 400), (660, 480)];
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples,
+            seen: Vec::new(),
+        });
+        match v {
+            Verdict::Unverified { .. } => {}
+            other => panic!("应为未核实，实得 {other:?}"),
+        }
+        let why = judge::detail(&v);
+        assert!(why.contains("200"), "要点名拍距：{why}");
+        assert!(why.contains("--period"), "要给出重采办法：{why}");
+    }
+
+    #[test]
+    fn 采样粗到误差上限都兜不住仍判红() {
+        // 200 ms 一拍、800 ms 才到宽：规格 540 + 拍距 200 = 740，连误差上限都超了
+        let samples: Vec<(u32, u32)> = vec![(0, 192), (200, 300), (400, 420), (800, 480)];
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples,
+            seen: Vec::new(),
+        });
+        match v {
+            Verdict::Fail { expected, actual } => {
+                assert!(
+                    expected.contains("740"),
+                    "期望要写出实际用的上限：{expected}"
+                );
+                assert!(actual.contains("800"), "{actual}");
+            }
+            other => panic!("应为 Fail，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 收回同样按拍距定分辨率() {
+        // 200 ms 一拍、660 ms 才收回：规格 460 + 默认余量 60 = 520 超了，
+        // 但规范 460 + 拍距 200 = 660 以内 → 灰区判未核实
+        let samples: Vec<(u32, u32)> = vec![(0, 480), (200, 400), (400, 260), (660, 192)];
+        let v = collapse_track_verdict(&Track {
+            kind: Some(Seg::Collapse),
+            samples,
+            seen: Vec::new(),
+        });
+        assert!(matches!(v, Verdict::Unverified { .. }), "{v:?}");
+    }
+
+    #[test]
+    fn 拍距那句在细采样时说够用粗采样时点名() {
+        assert!(cadence_note(Some(25)).contains("够用"));
+        let coarse = cadence_note(Some(200));
+        assert!(coarse.contains("200") && coarse.contains("粗"), "{coarse}");
+        assert!(cadence_note(None).contains("不足两拍"));
     }
 
     #[test]

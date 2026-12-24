@@ -31,20 +31,25 @@ pub const MEM_TOLERANCE_PP: f64 = 3.0;
 /// 采样与定时器抖动的余量（毫秒）：25 ms 一拍，跨两拍 + 一点点系统定时器延迟。
 pub const HOVER_SAMPLE_SLACK_MS: u32 = 60;
 
-/// 岛「进入 → 到满宽」的时间预算：**悬停门槛 + 展开时长 + 余量**。
+/// 岛「进入 → 到满宽」的物理规格：**悬停门槛 + 展开时长**，不含采样余量。
 ///
 /// 原来的 500 ms 只算了动画（旧实测 344 ms 是悬停门槛引入前量的），于是采样从「指针进入」
 /// 起算时，健康产品也要 200 + 340 = 540 ms 才到满宽 —— 预算比物理下限还小，判据永远判不过。
 /// 这个错是 `timing` 的 golden（拿产品自己的状态机按 25 ms 拍出宽度）跑出来的，不是推导出来的。
-pub const HOVER_EXPAND_BUDGET_MS: u32 = isle_core::tokens::motion::ISLAND_HOVER_DELAY_MS as u32
-    + isle_core::tokens::motion::ISLAND_EXPAND_MS as u32
-    + HOVER_SAMPLE_SLACK_MS;
+pub const HOVER_EXPAND_SPEC_MS: u32 = isle_core::tokens::motion::ISLAND_HOVER_DELAY_MS as u32
+    + isle_core::tokens::motion::ISLAND_EXPAND_MS as u32;
 
-/// 岛「离开 → 回静息宽」的时间预算：离开门槛 + 收起时长 + 余量。同理，原来的 400 ms 漏了
+/// 岛「离开 → 回静息宽」的物理规格：离开门槛 + 收起时长。同理，原来的 400 ms 漏了
 /// 120 ms 的离开门槛（120 + 340 = 460 > 400）。
-pub const HOVER_COLLAPSE_BUDGET_MS: u32 = isle_core::tokens::motion::ISLAND_LEAVE_DELAY_MS as u32
-    + isle_core::tokens::motion::ISLAND_EXPAND_MS as u32
-    + HOVER_SAMPLE_SLACK_MS;
+pub const HOVER_COLLAPSE_SPEC_MS: u32 = isle_core::tokens::motion::ISLAND_LEAVE_DELAY_MS as u32
+    + isle_core::tokens::motion::ISLAND_EXPAND_MS as u32;
+
+/// 展开预算：规格 + 默认余量。默认余量只够盖住 25 ms 那一档采样，采得更粗时看
+/// [`reach_outcome`]（它按实际采样间隔放宽，并在灰区判未核实）。
+pub const HOVER_EXPAND_BUDGET_MS: u32 = HOVER_EXPAND_SPEC_MS + HOVER_SAMPLE_SLACK_MS;
+
+/// 收回预算：规格 + 默认余量。
+pub const HOVER_COLLAPSE_BUDGET_MS: u32 = HOVER_COLLAPSE_SPEC_MS + HOVER_SAMPLE_SLACK_MS;
 
 /// 一条判定的说明文本。打印表与证据行共用同一份，别让两处各写一遍措辞。
 pub fn detail(v: &Verdict) -> String {
@@ -317,6 +322,37 @@ pub fn first_at_least(series: &[(u32, u32)], target: u32) -> Option<u32> {
 /// 宽高时间序列里，第一次达到 `<= target` 的时刻（毫秒）。
 pub fn first_at_most(series: &[(u32, u32)], target: u32) -> Option<u32> {
     series.iter().find(|(_, w)| *w <= target).map(|(ms, _)| *ms)
+}
+
+/// 观测到的时刻落在哪一段。采样误差上限就是一拍，所以「超了规格」这件事要分三段说。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// 落在「规格 + 默认余量」以内：粗采样也不改变结论。
+    WithinSpec,
+    /// 超了默认余量、还在「规格 + 实际采样间隔」以内：分不清是产品慢还是拍得粗。
+    Grey,
+    /// 连「规格 + 实际采样间隔」都超了：误差上限兜不住，判红。
+    BeyondResolution,
+}
+
+/// 给定观测时刻、规格与采样间隔，判它落在哪一段。
+///
+/// 观测时刻 = 真时刻 + 采样误差，而误差上限就是一拍（相邻两拍间隔的中位数）。固定余量
+/// [`HOVER_SAMPLE_SLACK_MS`] 只够盖住 25 ms 那一档；`--period` 允许给到 1000 ms，那时
+/// 「600 ms 才到宽」可能只是网格粗 —— 直接判红等于拿采样分辨率当产品缺陷。
+///
+/// 返回 `(落在哪一段, 这一趟实际采用的余量)`。余量取 `max(默认余量, 采样间隔)`：采得比默认
+/// 还细时不多放宽，比默认粗时按实际间隔放宽；间隔取不到（少于两拍）就只按默认余量算。
+pub fn reach_outcome(observed: u32, spec_ms: u32, cadence_ms: Option<u32>) -> (Reach, u32) {
+    let slack = cadence_ms.unwrap_or(0).max(HOVER_SAMPLE_SLACK_MS);
+    let reach = if observed <= spec_ms + HOVER_SAMPLE_SLACK_MS {
+        Reach::WithinSpec
+    } else if observed > spec_ms.saturating_add(slack) {
+        Reach::BeyondResolution
+    } else {
+        Reach::Grey
+    };
+    (reach, slack)
 }
 
 /// 展开判定：在预算内第一次到满宽即 Pass；超预算 Fail；序列为空 `Unverified`。
@@ -1056,6 +1092,47 @@ mod tests {
         ));
         assert_eq!(first_at_least(&[], 480), None);
         assert_eq!(first_at_most(&[], 192), None);
+    }
+
+    #[test]
+    fn 分辨率的余量取默认与拍距里大的那个() {
+        let spec = HOVER_EXPAND_SPEC_MS; // 540
+                                         // 默认 25 ms 采样：余量就是默认 60，与旧口径完全一致
+        assert_eq!(
+            reach_outcome(spec + 60, spec, Some(25)),
+            (Reach::WithinSpec, 60)
+        );
+        assert_eq!(
+            reach_outcome(spec + 61, spec, Some(25)),
+            (Reach::BeyondResolution, 60)
+        );
+        // 200 ms 采样：余量按拍距放宽到 200，600…740 这一格是灰区
+        assert_eq!(
+            reach_outcome(spec + 60, spec, Some(200)),
+            (Reach::WithinSpec, 200)
+        );
+        assert_eq!(
+            reach_outcome(spec + 120, spec, Some(200)),
+            (Reach::Grey, 200)
+        );
+        assert_eq!(
+            reach_outcome(spec + 200, spec, Some(200)),
+            (Reach::Grey, 200)
+        );
+        assert_eq!(
+            reach_outcome(spec + 201, spec, Some(200)),
+            (Reach::BeyondResolution, 200)
+        );
+        // 量不出拍距（少于两拍）就只按默认余量，不凭空放宽
+        assert_eq!(
+            reach_outcome(spec + 120, spec, None),
+            (Reach::BeyondResolution, 60)
+        );
+        // 采得比默认还细：不多放宽
+        assert_eq!(
+            reach_outcome(spec + 61, spec, Some(5)),
+            (Reach::BeyondResolution, 60)
+        );
     }
 
     #[test]
