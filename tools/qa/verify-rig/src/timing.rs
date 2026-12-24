@@ -289,11 +289,35 @@ pub fn run_guard(run: &WidthRun) -> Option<Verdict> {
     None
 }
 
+/// 展开那一段里，到宽**之前**有没有一拍比满宽窄 —— 也就是看没看见它从窄的那头起来。
+///
+/// 计时是从第一拍起算的。第一拍就已经满宽时，这段里根本没有「窄 → 宽」的过程，
+/// 那个「0 ms 到宽」不是量出来的，不能当通过：采样起手晚了（或指针本来就在窗口里）。
+pub fn expand_start_seen(samples: &[(u32, u32)]) -> bool {
+    match judge::first_at_least(samples, ISLAND_EXPAND_W) {
+        None => false,
+        Some(at) => samples
+            .iter()
+            .any(|(ms, w)| *ms < at && *w < ISLAND_EXPAND_W),
+    }
+}
+
+/// 收回那一段里，收到静息宽**之前**有没有一拍比静息宽 —— 同上，看没看见它从宽的那头掉下来。
+pub fn collapse_start_seen(samples: &[(u32, u32)]) -> bool {
+    match judge::first_at_most(samples, ISLAND_REST_W) {
+        None => false,
+        Some(at) => samples.iter().any(|(ms, w)| *ms < at && *w > ISLAND_REST_W),
+    }
+}
+
 /// ③-1 展开：预算内到满宽。
 ///
 /// 预算按**实际采样间隔**算，不是只看默认余量：`--period` 允许 5…1000 ms，采到 200 ms
 /// 一拍时「到宽时刻」只能精确到 ±200 ms，固定 60 ms 的余量盖不住 —— 那时报「产品慢了」
 /// 是拿采样分辨率当产品缺陷。灰区判未核实，点名重采。
+///
+/// 到宽之前一拍都没有窄过（第一拍就已满宽）时，这段里没有过程可量 —— 判未核实，
+/// 不许把「0 ms 到宽」当通过（见 [`expand_start_seen`]）。
 pub fn expand_track_verdict(track: &Track) -> Verdict {
     let cadence = cadence_ms(&track.samples);
     match judge::first_at_least(&track.samples, ISLAND_EXPAND_W) {
@@ -302,6 +326,14 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
             track.samples.len(),
             ISLAND_EXPAND_W
         )),
+        Some(ms) if !expand_start_seen(&track.samples) => {
+            let (t0, w0) = track.samples.first().copied().unwrap_or((0, 0));
+            Verdict::unverified(format!(
+                "{ms} ms 到宽 {ISLAND_EXPAND_W} 之前一拍都没有窄过（第一拍 t={t0} ms 就已经是 {w0} px）：\
+                 这一段里没有「窄 → 宽」的过程，这个时刻不是量出来的 —— \
+                 采样要在指针进入前起手（`--lead` 给够），别在窗口已经展开之后再采"
+            ))
+        }
         Some(ms) => match judge::reach_outcome(ms, judge::HOVER_EXPAND_SPEC_MS, cadence) {
             (judge::Reach::WithinSpec, _) => Verdict::Pass,
             (judge::Reach::Grey, slack) => Verdict::unverified(format!(
@@ -326,6 +358,9 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
 }
 
 /// ③-2 收回：预算内回静息宽。余量口径与展开同一条（见 [`expand_track_verdict`]）。
+///
+/// 收到静息宽之前一拍都没有宽过（第一拍就已静息）时同样判未核实：
+/// 那一段里没有「宽 → 窄」的过程（见 [`collapse_start_seen`]）。
 pub fn collapse_track_verdict(track: &Track) -> Verdict {
     let cadence = cadence_ms(&track.samples);
     match judge::first_at_most(&track.samples, ISLAND_REST_W) {
@@ -334,6 +369,14 @@ pub fn collapse_track_verdict(track: &Track) -> Verdict {
             track.samples.len(),
             ISLAND_REST_W
         )),
+        Some(ms) if !collapse_start_seen(&track.samples) => {
+            let (t0, w0) = track.samples.first().copied().unwrap_or((0, 0));
+            Verdict::unverified(format!(
+                "{ms} ms 收回宽 {ISLAND_REST_W} 之前一拍都没有宽过（第一拍 t={t0} ms 就已经是 {w0} px）：\
+                 这一段里没有「宽 → 窄」的过程，这个时刻不是量出来的 —— \
+                 采样要在指针离开前起手（`--lead` 给够），别在窗口已经收回之后再采"
+            ))
+        }
         Some(ms) => match judge::reach_outcome(ms, judge::HOVER_COLLAPSE_SPEC_MS, cadence) {
             (judge::Reach::WithinSpec, _) => Verdict::Pass,
             (judge::Reach::Grey, slack) => Verdict::unverified(format!(
@@ -1004,6 +1047,94 @@ mod tests {
             seen: Vec::new(),
         });
         assert!(matches!(v, Verdict::Fail { .. }), "{v:?}");
+    }
+
+    #[test]
+    fn 第一拍就满宽时展开判未核实而不是零毫秒通过() {
+        let samples = vec![
+            (0, ISLAND_EXPAND_W),
+            (25, ISLAND_EXPAND_W),
+            (50, ISLAND_EXPAND_W),
+        ];
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples,
+            seen: Vec::new(),
+        });
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("起手"), "要点名采样起手晚了：{why}");
+                assert!(why.contains("0 ms"), "要写出观测到的时刻：{why}");
+            }
+            other => panic!("这一段没有过程，不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 第一拍就静息时收回判未核实() {
+        let samples = vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W), (50, ISLAND_REST_W)];
+        let v = collapse_track_verdict(&Track {
+            kind: Some(Seg::Collapse),
+            samples,
+            seen: Vec::new(),
+        });
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("宽 → 窄"), "要点明没有这个过程：{why}");
+                assert!(why.contains("离开前起手"), "要给出重采办法：{why}");
+            }
+            other => panic!("这一段没有过程，不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 起点窄的那一拍在就照常判过() {
+        let samples = vec![(0, ISLAND_REST_W), (25, 300), (50, ISLAND_EXPAND_W)];
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples,
+            seen: Vec::new(),
+        });
+        assert!(v.is_pass(), "{v:?}");
+    }
+
+    #[test]
+    fn 起点宽的那一拍在就照常判过() {
+        let samples = vec![(0, ISLAND_EXPAND_W), (25, 300), (50, ISLAND_REST_W)];
+        let v = collapse_track_verdict(&Track {
+            kind: Some(Seg::Collapse),
+            samples,
+            seen: Vec::new(),
+        });
+        assert!(v.is_pass(), "{v:?}");
+    }
+
+    #[test]
+    fn 起点缺失时连超预算也不判红() {
+        // 900 ms 到宽看着像超预算，可第一拍就已满宽 —— 那个时刻不是量出来的，不能判红。
+        let samples = vec![(0, ISLAND_EXPAND_W), (900, ISLAND_EXPAND_W)];
+        let v = expand_track_verdict(&Track {
+            kind: Some(Seg::Expand),
+            samples,
+            seen: Vec::new(),
+        });
+        assert!(matches!(v, Verdict::Unverified { .. }), "{v:?}");
+    }
+
+    #[test]
+    fn 空段与单拍满宽都算没有起点() {
+        assert!(!expand_start_seen(&[]));
+        assert!(!collapse_start_seen(&[]));
+        assert!(!expand_start_seen(&[(0, ISLAND_EXPAND_W)]));
+        assert!(!collapse_start_seen(&[(0, ISLAND_REST_W)]));
+        assert!(expand_start_seen(&[
+            (0, ISLAND_REST_W),
+            (25, ISLAND_EXPAND_W)
+        ]));
+        assert!(collapse_start_seen(&[
+            (0, ISLAND_EXPAND_W),
+            (25, ISLAND_REST_W)
+        ]));
     }
 
     #[test]
