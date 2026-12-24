@@ -171,6 +171,15 @@ fn trim_start_spaces(s: &mut String) {
     }
 }
 
+/// 收一行：行尾空白先摘掉再推出去。
+///
+/// 只在断点处 Trim 会漏：溢出的那个字符本身就是空白时，那一行是整行推出去的，
+/// 行尾就留下一个空格（折出来的行看着多一列）。每个 push 点都走这里。
+fn push_line(out: &mut Vec<String>, cur: &mut String) {
+    trim_end_spaces(cur);
+    out.push(std::mem::take(cur));
+}
+
 /// 行尾那一段 ASCII 单词从第几个字节起。整行都是一个词时返回 `None`
 /// （再也没有断点，只能按字断，否则行会空转）。
 fn ascii_run_start(cur: &str) -> Option<usize> {
@@ -283,7 +292,7 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
         if w + cw > cols && !cur.is_empty() {
             // 撞线的正好是空格（含全角空格）：本行已经写到列宽，就在这儿收行，不必退回去找上一个空格
             if is_space(c) {
-                out.push(std::mem::take(&mut cur));
+                push_line(&mut out, &mut cur);
                 w = 0;
                 continue;
             }
@@ -297,8 +306,7 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
                 let cut = char_cut(&cur, c, cols);
                 let tail: String = cur[cut..].to_string();
                 cur.truncate(cut);
-                trim_end_spaces(&mut cur);
-                out.push(std::mem::take(&mut cur));
+                push_line(&mut out, &mut cur);
                 cur = tail;
                 trim_start_spaces(&mut cur);
             } else {
@@ -316,19 +324,18 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
                         let keep = keep_from.unwrap_or(pos + 1);
                         let tail: String = cur[keep..].to_string();
                         cur.truncate(pos);
-                        trim_end_spaces(&mut cur);
-                        out.push(std::mem::take(&mut cur));
+                        push_line(&mut out, &mut cur);
                         cur = tail;
                         trim_start_spaces(&mut cur);
                     }
-                    None => out.push(std::mem::take(&mut cur)),
+                    None => push_line(&mut out, &mut cur),
                 }
             }
             w = text_cols(&cur);
             // 空格留在行尾没有意义，折到行首也不行
             if is_space(c) {
                 if w >= cols {
-                    out.push(std::mem::take(&mut cur));
+                    push_line(&mut out, &mut cur);
                     w = 0;
                 }
                 continue;
@@ -1970,6 +1977,76 @@ mod tests {
             assert!(
                 total <= TABLE_COLS,
                 "带缩进 {total} 列，超过表宽 {TABLE_COLS}"
+            );
+        }
+    }
+
+    #[test]
+    fn 空格撞线收行不留行尾空白() {
+        // 溢出的那个字符正好是空白：这一行是「整行推出」的，只按断点 Trim 会漏
+        let parts = wrap_cols("，-_9试结试测._，面 \u{3000}-_桌试", 20);
+        assert_eq!(parts[0], "，-_9试结试测._，面", "行尾留了空格：{parts:?}");
+        assert_eq!(text_cols(&parts[0]), 19, "摘掉空格后该是 19 列");
+        for p in &parts {
+            assert!(
+                !p.starts_with(is_space) && !p.ends_with(is_space),
+                "行首或行尾吃到空白：{parts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 最后一行也不留行尾空白() {
+        // 原串以两个空格结尾：最后一行不能带着空格收尾（终端里看不见，复制出来就是脏数据）
+        let parts = wrap_cols("测测桌面_屿a-面岛-a，_，测试b结  ", 4);
+        assert_eq!(parts.last().unwrap(), "b结", "末行带了空格：{parts:?}");
+        let joined: String = parts.concat();
+        assert_eq!(
+            joined.chars().filter(|c| !is_space(*c)).collect::<String>(),
+            "测测桌面_屿a-面岛-a，_，测试b结",
+            "折行不许丢字"
+        );
+    }
+
+    #[test]
+    fn 折行不变量随机扫一遍() {
+        // 三条不变量：行首行尾不吃空白、不超宽（单个宽字符允许占 2 列）、只吃空白不丢字。
+        // 用确定性 LCG 造样本，失败时打印的那一串能原样复现。
+        let pool: Vec<char> = "ab_9 .-/　，。（）"
+            .chars()
+            .chain("岛屿桌面中文测试结论".chars())
+            .collect();
+        let mut seed: u64 = 0x1597;
+        let next = |seed: &mut u64| {
+            *seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (*seed >> 33) as usize
+        };
+        for _ in 0..4000 {
+            let len = 2 + next(&mut seed) % 24;
+            let s: String = (0..len)
+                .map(|_| pool[next(&mut seed) % pool.len()])
+                .collect();
+            let cols = 2 + next(&mut seed) % 20;
+            let parts = wrap_cols(&s, cols);
+            for p in &parts {
+                assert!(
+                    !p.starts_with(is_space) && !p.ends_with(is_space),
+                    "行首或行尾吃到空白：cols={cols} src={s:?} parts={parts:?}"
+                );
+                assert!(
+                    text_cols(p) <= cols.max(2),
+                    "这一行 {} 列，超了 {}：cols={cols} src={s:?} parts={parts:?}",
+                    text_cols(p),
+                    cols.max(2)
+                );
+            }
+            let joined: String = parts.concat();
+            assert_eq!(
+                joined.chars().filter(|c| !is_space(*c)).collect::<String>(),
+                s.chars().filter(|c| !is_space(*c)).collect::<String>(),
+                "折行丢了非空白字符：cols={cols} src={s:?} parts={parts:?}"
             );
         }
     }
