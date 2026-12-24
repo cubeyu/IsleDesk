@@ -13,6 +13,7 @@
 use std::path::PathBuf;
 
 use verify_rig::report::{pad_cols, text_cols, wrap_cols, NAME_COLS, TABLE_COLS};
+use verify_rig::{say, sayf};
 
 #[cfg(windows)]
 mod run;
@@ -64,7 +65,7 @@ fn entry_lines(tag: &str, body: &str) -> Vec<String> {
 
 fn usage() {
     for line in wrap_block(&usage_text(), TABLE_COLS) {
-        println!("{line}");
+        say!("{line}");
     }
 }
 
@@ -211,7 +212,7 @@ fn list_entries() -> [(&'static str, &'static str); 7] {
 fn list() {
     for (tag, body) in list_entries() {
         for line in entry_lines(tag, body) {
-            println!("{line}");
+            say!("{line}");
         }
     }
 }
@@ -508,14 +509,14 @@ fn compose_cli(args: &[String]) -> i32 {
         eprintln!("写不了 `{out}`：{e}");
         return 2;
     }
-    println!(
+    say!(
         "OK 写出 {out}：拍 {} / 见证 {} / 窗口 {}",
         beats.len(),
         seen.len(),
         windows.len()
     );
     for note in &composed.notes {
-        println!("  附注：{note}");
+        say!("  附注：{note}");
     }
     0
 }
@@ -589,7 +590,7 @@ fn cursor_cli(args: &[String]) -> i32 {
     let mut total = verify_rig::cursor::CrossCheck::default();
     for path in &paths {
         let cur = verify_rig::cursor::crossings(path, rect);
-        println!(
+        say!(
             "段 {}（base {}，{} → {} ms）：几何见证 {} 条{}",
             path.seg.name(),
             path.base_ms,
@@ -616,7 +617,7 @@ fn cursor_cli(args: &[String]) -> i32 {
                 path.span_ms(),
             );
             let cc = verify_rig::cursor::cross_check(&cur, &rel, tol);
-            println!("  对账：{}（段外产品行 {dropped} 条丢弃）", cc.summary());
+            say!("  对账：{}（段外产品行 {dropped} 条丢弃）", cc.summary());
             total.agreed += cc.agreed;
             total.max_skew_ms = total.max_skew_ms.max(cc.max_skew_ms);
             total.only_cursor.extend(cc.only_cursor);
@@ -624,10 +625,10 @@ fn cursor_cli(args: &[String]) -> i32 {
         }
     }
     if product.is_none() {
-        println!("OK 只算了几何见证；要对账请给 --product-hover（产品 ISLED_HOVER_LOG）");
+        say!("OK 只算了几何见证；要对账请给 --product-hover（产品 ISLED_HOVER_LOG）");
         return 0;
     }
-    println!("合计：{}", total.summary());
+    say!("合计：{}", total.summary());
     if total.clean() {
         0
     } else {
@@ -743,9 +744,9 @@ fn collect_cli(args: &[String]) -> i32 {
             return 2;
         }
     };
-    println!("计划：{}", plan.summary());
+    say!("计划：{}", plan.summary());
     for w in &plan.windows {
-        println!("  段 {}：{}…{}", w.seg.name(), w.from_ms, w.to_ms);
+        say!("  段 {}：{}…{}", w.seg.name(), w.from_ms, w.to_ms);
     }
     collect_desktop(&plan, &beats_out, &windows_out, args)
 }
@@ -793,9 +794,9 @@ fn collect_desktop(
             return 2;
         }
     }
-    println!("{}", got.summary.line());
-    println!("拍文件 `{beats_out}` / 窗口文件 `{windows_out}`");
-    println!(
+    say!("{}", got.summary.line());
+    say!("拍文件 `{beats_out}` / 窗口文件 `{windows_out}`");
+    say!(
         "下一步：verify-rig compose --beats {beats_out} --hover-log <ISLED_HOVER_LOG 文件> \
          --windows {windows_out} --out <采样文件>，再 verify-rig check h --timing <采样文件>"
     );
@@ -1021,10 +1022,10 @@ fn drill_cli(args: &[String]) -> i32 {
                 match pick.rect() {
                     // 取到了：告诉人这是自动来的，不想用它校验就给一个显式的。
                     Some(_) => {
-                        println!("自动取屏：{}；不想用它校验就显式给 `--screen`", pick.note())
+                        say!("自动取屏：{}；不想用它校验就显式给 `--screen`", pick.note())
                     }
                     // 取不到：note 里已经写了「要校验就手给 `--screen`」，别再说第二遍。
-                    None => println!("自动取屏：{}", pick.note()),
+                    None => say!("自动取屏：{}", pick.note()),
                 }
             }
             let segs = match segs_arg {
@@ -1081,12 +1082,12 @@ fn drill_cli(args: &[String]) -> i32 {
                 eprintln!("写不了 `{out}`：{e}");
                 return 2;
             }
-            println!("现场生成的脚本写到 `{out}`（{} B）", generated.text.len());
+            say!("现场生成的脚本写到 `{out}`（{} B）", generated.text.len());
         }
-        println!("现场生成脚本：{}", generated.summary());
+        say!("现场生成脚本：{}", generated.summary());
         if let Some(rect) = island {
             for line in generated.expect(rect) {
-                println!("  按几何该看见 {line}");
+                say!("  按几何该看见 {line}");
             }
         }
     } else if script_out.is_some() {
@@ -1253,13 +1254,13 @@ fn script_cli(args: &[String]) -> i32 {
                 eprintln!("写不了 `{out}`：{e}");
                 return 2;
             }
-            println!("写 {out}（{} B）", script.text.len());
+            say!("写 {out}（{} B）", script.text.len());
             for n in notes {
-                println!("{n}");
+                say!("{n}");
             }
         }
         None => {
-            print!("{}", script.text);
+            sayf!("{}", script.text);
             for n in notes {
                 eprintln!("{n}");
             }
@@ -1284,7 +1285,7 @@ fn screen_cli(args: &[String]) -> i32 {
     }
     let p = verify_rig::screen::probe();
     for line in verify_rig::screen::report(&p) {
-        println!("{line}");
+        say!("{line}");
     }
     match p.rect {
         Some(_) => 0,
@@ -1325,14 +1326,14 @@ fn drill_desktop(
     };
     let mut probe = verify_rig::collect::DesktopProbe::new(hwnd);
     let drilled = verify_rig::drill::run(inputs, &mut probe);
-    print!("{}", drilled.report());
+    sayf!("{}", drilled.report());
     if let Some(dir) = evidence {
         // 一个目录装全：真机跑完整个目录拷回来，不必再按命令行的路径去猜哪份是哪份。
         match verify_rig::drill::write_evidence(std::path::Path::new(dir), script_text, &drilled) {
             Ok(wrote) => {
                 let bytes: u64 = wrote.iter().map(|(_, b)| *b).sum();
                 let names: Vec<&str> = wrote.iter().map(|(n, _)| n.as_str()).collect();
-                println!(
+                say!(
                     "证据目录 `{dir}`：{} 件 / 共 {bytes} B（{}）",
                     wrote.len(),
                     names.join(" ")
@@ -1358,7 +1359,7 @@ fn drill_desktop(
             }
         }
         if drilled.has_timing() {
-            println!("拍 `{beats_out}` / 窗口 `{windows_out}` / 采样 `{timing_out}`");
+            say!("拍 `{beats_out}` / 窗口 `{windows_out}` / 采样 `{timing_out}`");
         }
     }
     match drilled.first_trouble {

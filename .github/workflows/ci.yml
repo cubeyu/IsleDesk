@@ -133,6 +133,13 @@ jobs:
           bash tools/qa/arg_guard_smoke.sh
           bash tools/qa/arg_guard_smoke_negctl.sh
 
+      # 下游把管道关掉（`| head`）时不许报 panic：`println!` 写失败会退 101。
+      - name: Pipe truncation smoke
+        run: |
+          cargo build -q -p verify-rig
+          bash tools/qa/pipe_smoke.sh
+          bash tools/qa/pipe_smoke_negctl.sh
+
       # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
       - name: C ABI export surface gate
         run: |

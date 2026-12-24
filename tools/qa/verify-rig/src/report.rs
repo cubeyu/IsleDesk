@@ -67,7 +67,7 @@ const VERDICT_COLS: usize = 12;
 const EVIDENCE_INDENT: usize = 10;
 
 pub fn print_table(reports: &[Report]) {
-    println!(
+    say!(
         "{}{}说明",
         pad_cols("项", NAME_COLS),
         pad_cols("结论", VERDICT_COLS)
@@ -78,22 +78,22 @@ pub fn print_table(reports: &[Report]) {
             TABLE_COLS.saturating_sub(NAME_COLS + VERDICT_COLS),
         );
         let first = parts.remove(0);
-        println!(
+        say!(
             "{}{}{first}",
             pad_cols(&r.name, NAME_COLS),
             pad_cols(r.verdict.label(), VERDICT_COLS),
         );
         let hang = " ".repeat(NAME_COLS + VERDICT_COLS);
         for line in parts {
-            println!("{hang}{line}");
+            say!("{hang}{line}");
         }
         for line in &r.evidence {
             let mut parts = wrap_cols(line, TABLE_COLS.saturating_sub(EVIDENCE_INDENT));
             let first = parts.remove(0);
-            println!("{}· {first}", " ".repeat(EVIDENCE_INDENT - 2));
+            say!("{}· {first}", " ".repeat(EVIDENCE_INDENT - 2));
             let hang = " ".repeat(EVIDENCE_INDENT);
             for line in parts {
-                println!("{hang}{line}");
+                say!("{hang}{line}");
             }
         }
     }
@@ -260,7 +260,7 @@ pub fn write_log(dir: &Path, reports: &[Report]) {
     }
     if let Ok(mut f) = std::fs::File::create(&path) {
         let _ = f.write_all(out.as_bytes());
-        println!("\n证据写到 {}", path.display());
+        say!("\n证据写到 {}", path.display());
     } else {
         eprintln!("\n证据日志写不进去：{}", path.display());
     }

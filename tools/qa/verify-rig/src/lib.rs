@@ -32,6 +32,34 @@
 //! `isle-core` 是本 crate 的**跨平台**依赖（第二十一批起）：读数行的解与三枚文本的类型都在
 //! 那边，判定复用同一份解析器；`isle-win32` 仍只在 Windows 上用。
 
+/// 往 stdout 打一行，**写不进去就当没事**。
+///
+/// 为什么不用 `println`：它写失败就 `panic!`，于是最普通的用法 ——
+/// `verify-rig --help | head -8`、`check h --timing | head` —— 会在下游关掉管道之后
+/// 以 rc=**101** 收场（`failed printing to stdout: Broken pipe`）。147、148 两批的现场
+/// 记录里都留着这一条，看起来像程序崩了，其实只是筛行。这里的契约是：下游不要了就不写，
+/// 退出码仍由判定结果决定。
+///
+/// 代价：真正的写失败（磁盘满、stdout 指到坏文件）也不会报 —— 这是本 crate 里唯一
+/// 靠退出码之外的通道说话的场合（报表与判定），宁可不报也不假崩。
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::io::stdout().write_all(format!($($arg)*).as_bytes());
+        let _ = ::std::io::stdout().write_all(b"\n");
+    }};
+}
+
+/// 同 [`say`]，但不换行（`print` 的替身）。
+#[macro_export]
+macro_rules! sayf {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::io::stdout().write_all(format!($($arg)*).as_bytes());
+    }};
+}
+
 pub mod collect;
 pub mod compose;
 pub mod cursor;
@@ -71,3 +99,38 @@ pub use judge::{
     ICON_MIN_R, MEM_TOLERANCE_PP, READOUT_MAX_AGE_MS, THUMB_CELL_MIN_DELTA, THUMB_COLS,
     THUMB_MIN_DIFFERING, THUMB_ROWS, VOLUME_TOLERANCE_PP,
 };
+
+#[cfg(test)]
+mod tests {
+    /// 往 stdout 写字一律走 [`say`] / [`sayf`]，**不许再出现 `println!`**。
+    ///
+    /// 理由：`println!` 写失败就 panic，`--help | head`、`check h --timing | head` 这类
+    /// 最常见的用法会以 rc=101 收场。第一百四十九批把三个文件里的打印点全换掉了，
+    /// 这条闸防的是「下次又写回 `println!`」—— 这种事一旦发生，冒烟只在 Linux 上拦得住，
+    /// Windows 侧还没有对应的管道用例。
+    ///
+    /// 只扫生产段（第一个 `#[cfg(test)]` 之前，本模块自己的那条字符串也不算）：
+    /// 单测里打调试信息不影响 CLI 的退出码。
+    #[test]
+    fn 往stdout写字不许用println宏() {
+        let files = [
+            ("main.rs", include_str!("main.rs")),
+            ("report.rs", include_str!("report.rs")),
+        ];
+        for (name, text) in files {
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(text);
+            for (i, line) in prod.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                // `eprintln!` 里含 `println!` 这一串字，不能一起判。
+                if line.contains("println!") && !line.contains("eprintln!") {
+                    panic!(
+                        "{name}:{} 里出现 `println!`（写失败会 panic；改用 say!）：{line}",
+                        i + 1
+                    );
+                }
+            }
+        }
+    }
+}
