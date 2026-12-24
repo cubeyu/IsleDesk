@@ -751,6 +751,11 @@ pub fn check_readout_against(
 /// `t=… e=enter|leave` 见证），判定在 [`crate::timing`] 里是纯函数。缺文件、缺段、缺见证
 /// 一律未核实 —— 「宽度没变」既可能是「没展开」（对），也可能是「指针没进去」（假绿）。
 pub fn check_timing(timing_path: Option<&Path>) -> Report {
+    check_timing_with(timing_path, None)
+}
+
+/// 带尺子覆盖值的版本：`dpi` 是 `check h --dpi` 给的数，优先于采样文件头。
+pub fn check_timing_with(timing_path: Option<&Path>, dpi: Option<u32>) -> Report {
     let mut evidence = Vec::new();
     let (text, ok) = match timing_path {
         None => {
@@ -781,7 +786,7 @@ pub fn check_timing(timing_path: Option<&Path>) -> Report {
             evidence,
         };
     }
-    let (verdict, mut more) = crate::timing::timing_verdict(&text);
+    let (verdict, mut more) = crate::timing::timing_verdict_with(&text, dpi);
     evidence.append(&mut more);
     evidence.push(format!("③ 时序：{} {}", verdict.label(), detail(&verdict)));
     Report {
@@ -805,6 +810,8 @@ pub struct LogPaths {
     pub media_system: Option<PathBuf>,
     /// `--timing`：③ 的 25 ms 采样文件
     pub timing: Option<PathBuf>,
+    /// `--dpi`：③ 采样那一台的真实 dpi（采样文件没写头时补尺子用，给了就压过文件头）
+    pub dpi: Option<u32>,
     /// `--readout` / `ISLED_READOUT_LOG`：④ 的屏上侧
     pub readout: Option<PathBuf>,
     /// `--readout-system`：④ 的系统侧快照（`isled.exe --dump-readout` 写的）
@@ -835,7 +842,7 @@ pub fn run_log_checks(
                     paths.transport.as_deref(),
                     paths.media.as_deref(),
                 )),
-                "h" => reports.push(check_timing(paths.timing.as_deref())),
+                "h" => reports.push(check_timing_with(paths.timing.as_deref(), paths.dpi)),
                 "m" => reports.push(check_media(
                     paths.media.as_deref(),
                     paths.media_system.as_deref(),

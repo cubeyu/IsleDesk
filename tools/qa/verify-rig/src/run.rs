@@ -60,6 +60,8 @@ pub struct Args {
     pub transport_log: Option<PathBuf>,
     /// ③ 时序采样文件（`--timing`）。
     pub timing: Option<PathBuf>,
+    /// ③ 采样那一台的真实 dpi（`--dpi`）：采样文件没写头时补尺子，给了就压过文件头。
+    pub dpi: Option<u32>,
     /// ④ 的系统侧读数快照（`--readout-system`，`isled.exe --dump-readout` 写的）。
     pub readout_system: Option<PathBuf>,
 }
@@ -79,7 +81,7 @@ pub fn go(args: Args) -> i32 {
             "d" => reports.push(check_d(&args)),
             "m" => reports.push(check_media(&args)),
             "t" => reports.push(check_transport(&args)),
-            "h" => reports.push(report::check_timing(args.timing.as_deref())),
+            "h" => reports.push(report::check_timing_with(args.timing.as_deref(), args.dpi)),
             "all" => {
                 reports.push(check_a(&args));
                 reports.push(check_b(&args));
@@ -87,7 +89,7 @@ pub fn go(args: Args) -> i32 {
                 reports.push(check_d(&args));
                 reports.push(check_media(&args));
                 reports.push(check_transport(&args));
-                reports.push(report::check_timing(args.timing.as_deref()));
+                reports.push(report::check_timing_with(args.timing.as_deref(), args.dpi));
             }
             other => {
                 eprintln!("不认识的项 `{other}`（只认 a / b / c / d / m / t / h / all）");

@@ -82,6 +82,7 @@ fn usage_text() -> String {
            verify-rig check <a|b|c|d|m|t|h|all> {APPROVE} [--evidence-dir DIR] [--mem-external PCT]\n\
                                      [--readout 路径] [--readout-system 路径] [--media-log 路径]\n\
                                      [--media-system 路径] [--transport-log 路径] [--timing 路径]\n\
+                                     [--dpi 120]（③ 采样那一台的真实 dpi，采样文件没写头时补尺子）\n\
            verify-rig compose --beats <拍文件> --hover-log <ISLED_HOVER_LOG 文件> --windows <窗口文件> --out <采样文件>\n\
                                      （四个参数缺一不可；先声明窗口，再合成）\n\
            verify-rig cursor --script <路径文件> --rect <x,y,w,h> [--product-hover <见证文件>] [--tol 50]\n\
@@ -375,6 +376,21 @@ fn main() {
     let media_system = arg_value(&args, "--media-system").map(PathBuf::from);
     let readout_system = arg_value(&args, "--readout-system").map(PathBuf::from);
     let timing_log = arg_value(&args, "--timing").map(PathBuf::from);
+    // `--dpi`：采样那一台的真实 dpi，不是缩放百分比（100% = 96、150% = 144）。
+    // 采样文件没写头时（`compose` 在非 Windows 上写不出头）靠它补尺子，给了就压过文件头。
+    let dpi = match arg_value(&args, "--dpi") {
+        None => None,
+        Some(v) => match v.parse::<u32>() {
+            Ok(n) => Some(n),
+            Err(e) => {
+                eprintln!(
+                    "--dpi `{v}` 不是非负整数：{e}\n\
+                     这里要的是采样那一台的真实 dpi（96 / 120 / 144 / 168 / 192 …），不是缩放百分比。"
+                );
+                std::process::exit(9);
+            }
+        },
+    };
 
     // 只有真要桌面的项才拦批准开关：`t` 读两个文件就出结论，把它也拦下来等于让一条
     // 能跑的验收永远没有执行机会。
@@ -412,6 +428,7 @@ fn main() {
             media_log,
             transport_log,
             timing: timing_log,
+            dpi,
             readout_system,
         });
         std::process::exit(code);
@@ -423,7 +440,7 @@ fn main() {
                 "这一项只有 Windows 上才有取证能力（抓帧 / 枚举窗口 / 读系统读数）。\n\
                  只读日志的项在任何平台都能跑：
                  `verify-rig check t --transport-log <路径> --media-log <路径>`、
-                 `verify-rig check h --timing <路径>`、
+                 `verify-rig check h --timing <路径> [--dpi <n>]`、
                  `verify-rig check m --media-log <路径> --media-system <快照路径>`、
                  `verify-rig check d --readout <读数行> --readout-system <快照路径> [--mem-external <百分点>]`。"
             );
@@ -434,6 +451,7 @@ fn main() {
             media: media_log,
             media_system,
             timing: timing_log,
+            dpi,
             readout: readout_log,
             readout_system,
         };
@@ -1470,6 +1488,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--base",
     "--beats",
     "--beats-out",
+    "--dpi",
     "--evidence-dir",
     "--hover-log",
     "--lead",
@@ -1705,6 +1724,7 @@ const SUB_FLAGS: &[(&str, &[&str])] = &[
         "check",
         &[
             APPROVE,
+            "--dpi",
             "--evidence-dir",
             "--media-log",
             "--media-system",

@@ -811,55 +811,114 @@ pub fn header_dpi_plausible(dpi: u32) -> bool {
     (DPI_PLAUSIBLE_MIN..=DPI_PLAUSIBLE_MAX).contains(&dpi)
 }
 
+/// 采样文件里那条 `# dpi=` 头（整行原文，未解析）。没写头 → `None`。
+///
+/// 抽出来是因为现在有两条来路要看它：把它当尺子（[`widths_from_header`]）、命令行另给了一个
+/// dpi 时核对头写的是不是另一个数（[`widths_with_override`]）。
+fn header_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| {
+        line.strip_prefix('#')
+            .map(|rest| rest.trim().starts_with("dpi="))
+            .unwrap_or(false)
+    })
+}
+
+/// 头里那个数解析成 `u32`；头没写、或写的不是正整数 → `None`。
+fn header_dpi_value(text: &str) -> Option<u32> {
+    header_line(text)?
+        .strip_prefix('#')?
+        .trim()
+        .strip_prefix("dpi=")?
+        .trim()
+        .parse::<u32>()
+        .ok()
+}
+
 /// 从采样文本里取尺子：`(Widths, 一句写进证据的说明)`。
 ///
 /// 四种来路都要说清，不许静默按基准判：文件声明了哪个 dpi、声明了但读不懂、声明了但不像真机
 /// 会有的值、压根没写。
 pub fn widths_from_header(text: &str) -> (Widths, String) {
     let base = Widths::base();
-    for raw in text.lines() {
-        let line = raw.trim();
-        let Some(rest) = line.strip_prefix('#') else {
-            continue;
-        };
-        let Some(v) = rest.trim().strip_prefix("dpi=") else {
-            continue;
-        };
-        return match v.trim().parse::<u32>() {
-            Ok(dpi) if dpi > 0 && header_dpi_plausible(dpi) => {
-                let w = Widths::for_dpi(dpi);
-                (
-                    w,
-                    format!(
-                        "尺子：采样文件声明 dpi={dpi} → 静息 {} / 展开 {} px",
-                        w.rest, w.expand
-                    ),
-                )
-            }
-            Ok(dpi) if dpi > 0 => (
-                base,
-                format!(
-                    "尺子：采样文件的 dpi 头写着 {dpi}，不在 Windows 可能有的 \
-                     {DPI_PLAUSIBLE_MIN}–{DPI_PLAUSIBLE_MAX} 之间（100%–500% 缩放），\
-                     这个数不当尺子：按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
-                    base.rest, base.expand
-                ),
+    let Some(line) = header_line(text) else {
+        return (
+            base,
+            format!(
+                "尺子：采样文件没写 dpi 头（老文件或手写），按 144 基准 {} / {} px 判",
+                base.rest, base.expand
             ),
-            _ => (
-                base,
+        );
+    };
+    let v = line
+        .strip_prefix('#')
+        .map(str::trim)
+        .and_then(|rest| rest.strip_prefix("dpi="))
+        .unwrap_or("")
+        .trim();
+    match v.parse::<u32>() {
+        Ok(dpi) if dpi > 0 && header_dpi_plausible(dpi) => {
+            let w = Widths::for_dpi(dpi);
+            (
+                w,
                 format!(
-                    "尺子：采样文件的 dpi 头 `{line}` 读不懂（要 `# dpi=<正整数>`），\
-                     按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
-                    base.rest, base.expand
+                    "尺子：采样文件声明 dpi={dpi} → 静息 {} / 展开 {} px",
+                    w.rest, w.expand
                 ),
+            )
+        }
+        Ok(dpi) if dpi > 0 => (
+            base,
+            format!(
+                "尺子：采样文件的 dpi 头写着 {dpi}，不在 Windows 可能有的 \
+                 {DPI_PLAUSIBLE_MIN}–{DPI_PLAUSIBLE_MAX} 之间（100%–500% 缩放），\
+                 这个数不当尺子：按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
+                base.rest, base.expand
             ),
-        };
+        ),
+        _ => (
+            base,
+            format!(
+                "尺子：采样文件的 dpi 头 `{line}` 读不懂（要 `# dpi=<正整数>`），\
+                 按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
+                base.rest, base.expand
+            ),
+        ),
     }
+}
+
+/// 尺子的第三条来路：命令行直接给 dpi（`check h --dpi <n>`），优先于文件头。
+///
+/// 为什么需要它：`compose` 只在 Windows 上写得进 `# dpi=` 头（`probe_dpi()` 在非 Windows 上
+/// 恒 `None`），所以「在 Linux 上把一台 96 dpi 机器采回来的拍合成采样文件」这条路产出的文件
+/// 没有头，判定只能退回 144 基准 —— 宽口径直接错，报表却只会说「按 144 基准判」，没有补救
+/// 手段。命令行给的数优先于头，并且和头一样过 96–480 的合理性闸：给了个不像真机 dpi 的数，
+/// 同样不许静默按它算。
+pub fn widths_with_override(text: &str, dpi: Option<u32>) -> (Widths, String) {
+    let Some(dpi) = dpi else {
+        return widths_from_header(text);
+    };
+    let base = Widths::base();
+    if dpi == 0 || !header_dpi_plausible(dpi) {
+        return (
+            base,
+            format!(
+                "尺子：命令行给的 dpi={dpi}，不在 Windows 可能有的 \
+                 {DPI_PLAUSIBLE_MIN}–{DPI_PLAUSIBLE_MAX} 之间（100%–500% 缩放），\
+                 这个数不当尺子：按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
+                base.rest, base.expand
+            ),
+        );
+    }
+    let w = Widths::for_dpi(dpi);
+    let note = match header_dpi_value(text) {
+        Some(h) if h != dpi => format!("（文件头写的是 {h}，按命令行判）"),
+        _ => String::new(),
+    };
     (
-        base,
+        w,
         format!(
-            "尺子：采样文件没写 dpi 头（老文件或手写），按 144 基准 {} / {} px 判",
-            base.rest, base.expand
+            "尺子：命令行 --dpi={dpi} → 静息 {} / 展开 {} px{note}",
+            w.rest, w.expand
         ),
     )
 }
@@ -893,6 +952,13 @@ pub fn over_wide(tracks: &[Track], widths: Widths) -> Option<(u32, u32)> {
 /// 宽口径取 `# dpi=` 头换算出的 [`Widths`]（见 [`widths_from_header`]）：同一份采样在 96 dpi
 /// 那台上就是 128 / 320 px，拿 192 / 480 判会把「产品正常」判成「没展开」。
 pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
+    timing_verdict_with(text, None)
+}
+
+/// 带尺子来路的版本：`dpi` 是命令行给的覆盖值（`check h --dpi`），优先于文件头。
+///
+/// 覆盖值也过 96–480 的合理性闸 —— 命令行同样是「人给的一个数」，不因为它是命令行给的就更可信。
+pub fn timing_verdict_with(text: &str, dpi: Option<u32>) -> (Verdict, Vec<String>) {
     let parsed = match tracks(text) {
         Ok(t) => t,
         Err(e) => {
@@ -902,8 +968,13 @@ pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
             )
         }
     };
-    let (widths, ruler) = widths_from_header(text);
+    let (widths, ruler) = widths_with_override(text, dpi);
     let mut evidence = vec![ruler];
+    let src_note = if dpi.is_some() {
+        "命令行给的 dpi"
+    } else {
+        "这份文件的 dpi 头"
+    };
     // 尺子先自校：头是可控的（手改 / 另一台写的），数据不是。数据比尺子宽一成以上，说明
     // 这份采样的 dpi 头与采样本身对不上，四段按哪一份口径判都是错的，直接停在这里。
     if let Some((seen, limit)) = over_wide(&parsed, widths) {
@@ -913,8 +984,8 @@ pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
         ));
         return (
             Verdict::unverified(format!(
-                "采样里最宽的一拍是 {seen} px，但按这份文件的 dpi 头，岛展开只有 {} px（上限 {limit}）\
-                 —— dpi 头与采样不是同一台：头手改过、或采集与合成不在同一台机器上。\
+                "采样里最宽的一拍是 {seen} px，但按{src_note}，岛展开只有 {} px（上限 {limit}）\
+                 —— 尺子与采样不是同一台：尺子手改过、或采集与合成不在同一台机器上。\
                  先把头改回采集那一台的真实 dpi，再用 drill 重采一遍",
                 widths.expand
             )),
@@ -2078,6 +2149,79 @@ mod tests {
         for dpi in [DPI_PLAUSIBLE_MIN - 1, DPI_PLAUSIBLE_MAX + 1] {
             assert!(!header_dpi_plausible(dpi), "{dpi} 不该受理");
         }
+    }
+
+    #[test]
+    fn 命令行的_dpi_压过文件头() {
+        let text = format!("{}seg=expand\nt=0\tw=128\n", dpi_head(144));
+        let (w, note) = widths_with_override(&text, Some(96));
+        assert_eq!(
+            (w.rest, w.expand),
+            (128, 320),
+            "命令行给 96 就该按 128 / 320 判"
+        );
+        assert!(note.contains("--dpi=96"), "{note}");
+        assert!(
+            note.contains("文件头写的是 144"),
+            "两份尺子不一样，要说清是哪一份用上了：{note}"
+        );
+    }
+
+    #[test]
+    fn 命令行与头写的一样就不提头() {
+        let (w, note) = widths_with_override(&dpi_head(96), Some(96));
+        assert_eq!((w.rest, w.expand), (128, 320));
+        assert!(!note.contains("文件头写的是"), "{note}");
+    }
+
+    #[test]
+    fn 命令行给的_dpi_不像真机也不当尺子() {
+        for dpi in [0u32, 7, 100_000] {
+            let (w, note) = widths_with_override(&dpi_head(144), Some(dpi));
+            assert_eq!(
+                (w.rest, w.expand),
+                (ISLAND_REST_W, ISLAND_EXPAND_W),
+                "{dpi}"
+            );
+            assert!(
+                note.contains(&format!("命令行给的 dpi={dpi}")),
+                "{dpi} → {note}"
+            );
+            assert!(note.contains("不当尺子"), "{dpi} → {note}");
+            assert!(note.contains("96–480"), "{dpi} → {note}");
+        }
+    }
+
+    #[test]
+    fn 没给覆盖值时尺子照旧读头() {
+        let (w, note) = widths_with_override(&dpi_head(96), None);
+        let (w2, note2) = widths_from_header(&dpi_head(96));
+        assert_eq!((w.rest, w.expand), (w2.rest, w2.expand));
+        assert_eq!(note, note2);
+    }
+
+    #[test]
+    fn 覆盖值让没写头的_96_dpi_采样不再按_480_判() {
+        // 这份采样是 96 dpi 那台采的（岛展开到 320），但文件没写头 —— `compose` 在非 Windows
+        // 上 `probe_dpi()` 恒 `None`，写不出头。默认按 144 基准会把「正常展开」判成「没展开」，
+        // 命令行给 96 才是这一台的尺子。
+        let text = "seg=expand\nt=0\tw=128\nt=25\tw=200\nt=50\tw=320\nt=75\tw=320\n";
+        let (plain, ev) = timing_verdict(text);
+        assert!(!plain.is_pass(), "按 144 基准判这份采样不该过：{ev:?}");
+        assert!(
+            ev.iter().any(|l| l.contains("没写 dpi 头")),
+            "要说清尺子是哪来的：{ev:?}"
+        );
+        let (_, ev2) = timing_verdict_with(text, Some(96));
+        assert!(
+            ev2.iter().any(|l| l.contains("命令行 --dpi=96")),
+            "证据里要写明尺子来自命令行：{ev2:?}"
+        );
+        // 四段里只给了 expand，其余三段仍判未核实 —— 所以整份不是 Pass，但展开那一段必须过。
+        assert!(
+            ev2.iter().any(|l| l.starts_with("展开：PASS")),
+            "展开段该按 320 判过：{ev2:?}"
+        );
     }
 
     #[test]
