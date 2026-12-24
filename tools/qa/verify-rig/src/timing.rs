@@ -394,20 +394,73 @@ pub fn cadence_note(cadence: Option<u32>) -> String {
     }
 }
 
-/// ③-3 快速划过：进来到离开不足悬停门槛时，宽度一次都不许越过静息宽 + 容差。
+/// ③-3 那段「停留窗」：这一路里第一对「先进后出」的两个时刻。
 ///
-/// 三种情形判**未核实**而不是通过：
-/// - 没有 `enter` / `leave` 见证（指针可能压根没送进窗口，宽度「没变」是假绿）；
-/// - 停留时间已经到门槛（本来就该展开，这条判据不适用）；
-/// - 采样不足两拍（一拍「没变」说明不了什么）。
-pub fn sweep_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
-    let enter = track.seen.iter().find(|s| s.is_enter()).map(Seen::at);
+/// 快速划过与短暂划出两条判据都是「窗里宽度没变」= 通过，窗算错了整条判据就错在根上，
+/// 所以窗单独成函数，判定与证据行都从它取。
+pub fn sweep_window(track: &Track) -> Option<(u32, u32)> {
+    let enter = track.seen.iter().find(|s| s.is_enter())?;
     let leave = track
         .seen
         .iter()
-        .find(|s| !s.is_enter() && enter.is_some_and(|e| s.at() >= e))
-        .map(Seen::at);
-    let (Some(enter_ms), Some(leave_ms)) = (enter, leave) else {
+        .find(|s| !s.is_enter() && s.at() >= enter.at())?;
+    Some((enter.at(), leave.at()))
+}
+
+/// ③-4 那段「离开窗」：第一对「先离开、后进入」的两个时刻。
+pub fn blip_window(track: &Track) -> Option<(u32, u32)> {
+    let mut last_leave: Option<u32> = None;
+    for s in &track.seen {
+        match s {
+            Seen::Leave(ms) => last_leave = Some(*ms),
+            Seen::Enter(ms) => {
+                if let Some(l) = last_leave {
+                    return Some((l, *ms));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 窗里（不含两端）采到几拍。两端那两拍是见证本身的时刻，宽度还没变 / 已经变了，不算窗内。
+pub fn window_hits(samples: &[(u32, u32)], from: u32, to: u32) -> usize {
+    samples
+        .iter()
+        .filter(|(ms, _)| *ms > from && *ms < to)
+        .count()
+}
+
+/// 「窗比拍距还短」时不许下结论：整段划过可以整整落在两拍之间，那样「宽度没变」只说明没看见。
+///
+/// 返回 `Some(未核实)` 表示窗里一拍都没采到 —— 判据该停在这里，并点名拍距与要调多细。
+pub fn window_guard(samples: &[(u32, u32)], from: u32, to: u32, what: &str) -> Option<Verdict> {
+    if window_hits(samples, from, to) > 0 {
+        return None;
+    }
+    let span = to.saturating_sub(from);
+    let cadence = match cadence_ms(samples) {
+        Some(c) => format!("拍距中位 {c} ms"),
+        None => "拍距量不出（采样不足两拍）".to_string(),
+    };
+    Some(Verdict::unverified(format!(
+        "{what} {from}…{to} ms 只有 {span} ms，窗里一拍都没采到（{cadence}）：\
+         宽度没变只说明没看见，说明不了没发生 —— 把 `--period` 调到小于 {span} ms 再采"
+    )))
+}
+
+/// ③-3 快速划过：进来到离开不足悬停门槛时，宽度一次都不许越过静息宽 + 容差。
+///
+/// 四种情形判**未核实**而不是通过：
+/// - 没有 `enter` / `leave` 见证（指针可能压根没送进窗口，宽度「没变」是假绿）；
+/// - 停留时间已经到门槛（本来就该展开，这条判据不适用）；
+/// - 采样不足两拍（一拍「没变」说明不了什么）；
+/// - 停留窗里一拍都没采到（整段划过落在两拍之间，见 [`window_guard`]）。
+///
+/// 顺序是先认违规、再问看不看得见：整段里已经有一拍超宽，直接判红（那是硬证据）；
+/// 没有这种拍，才轮到「窗里有没有采到拍」这一问。
+pub fn sweep_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
+    let Some((enter_ms, leave_ms)) = sweep_window(track) else {
         return Verdict::unverified(
             "取样段里没有「先进后出」这一对见证：指针可能压根没送进窗口，宽度没变不能算数",
         );
@@ -423,38 +476,33 @@ pub fn sweep_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
         return Verdict::unverified(format!("采样只有 {} 拍", track.samples.len()));
     }
     let tol = drift_px(rest, expand);
-    match track.widest() {
-        Some((ms, w)) if w > rest + tol => Verdict::Fail {
-            expected: format!(
-                "停留 {dwell} ms（< {gate} ms）划过，宽度一次都不许超过 {} px",
-                rest + tol
-            ),
-            actual: format!("t={ms} 已经到 {w} px"),
-        },
-        _ => Verdict::Pass,
+    // 先看「已经证明了违规」：整段里任何一拍超宽都算数，哪怕那一拍落在窗外面。
+    if let Some((ms, w)) = track.widest() {
+        if w > rest + tol {
+            return Verdict::Fail {
+                expected: format!(
+                    "停留 {dwell} ms（< {gate} ms）划过，宽度一次都不许超过 {} px",
+                    rest + tol
+                ),
+                actual: format!("t={ms} 已经到 {w} px"),
+            };
+        }
+    }
+    // 没有违规的样子，才轮到「看不看得见」这一问：窗里一拍没采到就别判绿。
+    match window_guard(&track.samples, enter_ms, leave_ms, "停留窗") {
+        Some(v) => v,
+        None => Verdict::Pass,
     }
 }
 
 /// ③-4 短暂划出：展开后离开不足离开门槛又回来，宽度一次都不许掉到展开宽 − 容差以下。
 ///
 /// 判**未核实**的情形：没有「离开 → 再进入」这一对见证、那对间隔已到门槛（本来就该收）、
-/// 采样不足两拍。
+/// 采样不足两拍、离开窗里一拍都没采到（见 [`window_guard`]）。
+/// 先认违规再看窗：整段里已经有一拍掉下去了，直接判红。
 pub fn blip_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
     let gate = motion::ISLAND_LEAVE_DELAY_MS as u32;
-    let mut pair: Option<(u32, u32)> = None;
-    let mut last_leave: Option<u32> = None;
-    for s in &track.seen {
-        match s {
-            Seen::Leave(ms) => last_leave = Some(*ms),
-            Seen::Enter(ms) => {
-                if let Some(l) = last_leave {
-                    pair = Some((l, *ms));
-                    break;
-                }
-            }
-        }
-    }
-    let Some((leave_ms, back_ms)) = pair else {
+    let Some((leave_ms, back_ms)) = blip_window(track) else {
         return Verdict::unverified(
             "取样段里没有「先离开、后进入」这一对见证：算不出离开多久回来的",
         );
@@ -469,15 +517,21 @@ pub fn blip_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
         return Verdict::unverified(format!("采样只有 {} 拍", track.samples.len()));
     }
     let tol = drift_px(rest, expand);
-    match track.narrowest() {
-        Some((ms, w)) if w + tol < expand => Verdict::Fail {
-            expected: format!(
-                "离开 {away} ms 就回来（< {gate} ms），宽度一次都不许低于 {} px",
-                expand - tol
-            ),
-            actual: format!("t={ms} 掉到 {w} px（静息 {rest}）"),
-        },
-        _ => Verdict::Pass,
+    // 同上：先认「已经掉下去了」这条硬证据，再看窗里有没有采到拍。
+    if let Some((ms, w)) = track.narrowest() {
+        if w + tol < expand {
+            return Verdict::Fail {
+                expected: format!(
+                    "离开 {away} ms 就回来（< {gate} ms），宽度一次都不许低于 {} px",
+                    expand - tol
+                ),
+                actual: format!("t={ms} 掉到 {w} px（静息 {rest}）"),
+            };
+        }
+    }
+    match window_guard(&track.samples, leave_ms, back_ms, "离开窗") {
+        Some(v) => v,
+        None => Verdict::Pass,
     }
 }
 
@@ -519,12 +573,27 @@ pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
                         )
                     })
                     .collect();
+                // 划过 / 划出两段的判据只在见证之间的那个窗里成立，窗里有几拍直接写明，
+                // 否则「窗内 0 拍」与「窗内 8 拍、宽度没变」在报表上长得一样。
+                let window_note = match kind {
+                    Seg::Sweep => sweep_window(track),
+                    Seg::Blip => blip_window(track),
+                    _ => None,
+                }
+                .map(|(a, b)| {
+                    format!(
+                        "，窗 {a}…{b} ms 内 {} 拍",
+                        window_hits(&track.samples, a, b)
+                    )
+                })
+                .unwrap_or_default();
                 evidence.push(format!(
-                    "{} 段：{} 拍（{span}），{}，见证 [{}]",
+                    "{} 段：{} 拍（{span}），{}，见证 [{}]{}",
                     kind.label(),
                     track.samples.len(),
                     cadence_note(cadence_ms(&track.samples)),
-                    seen.join(" ")
+                    seen.join(" "),
+                    window_note
                 ));
                 let v = match kind {
                     Seg::Expand => expand_track_verdict(track),
@@ -1073,5 +1142,111 @@ mod tests {
             }
             other => panic!("不该判 {other:?}"),
         }
+    }
+
+    #[test]
+    fn 窗里没采到拍划过判未核实() {
+        // 停留 150 ms，采样 200 ms 一拍：整段划过可以落在两拍之间，没看见不等于没发生。
+        let track = Track {
+            kind: Some(Seg::Sweep),
+            samples: vec![(0, ISLAND_REST_W), (200, ISLAND_REST_W)],
+            seen: vec![Seen::Enter(0), Seen::Leave(150)],
+        };
+        match sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("窗里一拍都没采到"), "{why}");
+                assert!(why.contains("拍距中位 200 ms"), "{why}");
+                assert!(why.contains("--period"), "{why}");
+            }
+            other => panic!("窗里没拍不许判绿，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 窗里没采到拍划出判未核实() {
+        // 离开 40 ms 就回来，采样 100 ms 一拍。
+        let track = Track {
+            kind: Some(Seg::Blip),
+            samples: vec![(0, ISLAND_EXPAND_W), (100, ISLAND_EXPAND_W)],
+            seen: vec![Seen::Leave(0), Seen::Enter(40)],
+        };
+        assert!(
+            matches!(
+                blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W),
+                Verdict::Unverified { .. }
+            ),
+            "窗里没拍不许判绿"
+        );
+    }
+
+    #[test]
+    fn 窗外那一拍已经超宽仍判红() {
+        // 窗里 0 拍，但 t=260 那拍已到 300 px：硬证据在，不许因为看不见就改判未核实。
+        let track = Track {
+            kind: Some(Seg::Sweep),
+            samples: vec![(0, ISLAND_REST_W), (260, 300)],
+            seen: vec![Seen::Enter(0), Seen::Leave(150)],
+        };
+        assert!(
+            matches!(
+                sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W),
+                Verdict::Fail { .. }
+            ),
+            "已经证明超宽就得判红"
+        );
+    }
+
+    #[test]
+    fn 窗外那一拍已经掉下去仍判红() {
+        let track = Track {
+            kind: Some(Seg::Blip),
+            samples: vec![(0, ISLAND_EXPAND_W), (300, 200)],
+            seen: vec![Seen::Leave(0), Seen::Enter(40)],
+        };
+        assert!(
+            matches!(
+                blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W),
+                Verdict::Fail { .. }
+            ),
+            "已经证明掉下去就得判红"
+        );
+    }
+
+    #[test]
+    fn 窗里采到拍就按宽度判过() {
+        let track = Track {
+            kind: Some(Seg::Sweep),
+            samples: vec![
+                (0, ISLAND_REST_W),
+                (50, ISLAND_REST_W),
+                (100, ISLAND_REST_W),
+                (200, ISLAND_REST_W),
+            ],
+            seen: vec![Seen::Enter(0), Seen::Leave(150)],
+        };
+        assert!(sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W).is_pass());
+    }
+
+    #[test]
+    fn 采样粗到窗里没拍时点名要调多细() {
+        let track = Track {
+            kind: Some(Seg::Blip),
+            samples: vec![(0, ISLAND_EXPAND_W), (120, ISLAND_EXPAND_W)],
+            seen: vec![Seen::Leave(0), Seen::Enter(30)],
+        };
+        match blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+            Verdict::Unverified { why } => assert!(why.contains("小于 30 ms"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 证据行写出窗内几拍() {
+        let (v, ev) = timing_verdict(&golden_text());
+        assert!(v.is_pass(), "{v:?}");
+        assert!(
+            ev.iter().any(|l| l.contains("窗 0…80 ms 内 3 拍")),
+            "{ev:?}"
+        );
     }
 }
