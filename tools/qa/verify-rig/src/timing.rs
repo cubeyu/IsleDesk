@@ -474,21 +474,112 @@ pub fn window_hits(samples: &[(u32, u32)], from: u32, to: u32) -> usize {
         .count()
 }
 
+/// 窗里一拍都没采到时，究竟是哪一种「没采到」。
+///
+/// 四种来路的下一步完全不是一件事：起手晚了要加 `--lead`，采样提前收了要加时长，
+/// 空档要回去看重采 / 合成，只有「周期比窗还粗」才该调 `--period`。
+/// 共用一句「把 `--period` 调细」会把三种别的毛病指到同一个错的地方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroWhy {
+    /// 这一路一行采样都没有。
+    Empty,
+    /// 只有一拍，拍距量不出。
+    Single(u32),
+    /// 窗整段在第一拍之前：起手晚于指针进入。
+    BeforeFirst(u32),
+    /// 窗整段在最后一拍之后：采样在窗开始之前就收了。
+    AfterLast(u32),
+    /// 窗整个落在相邻两拍之间的一段长空档里（≥ 3 倍典型拍距）。
+    InGap { prev: u32, next: u32 },
+    /// 窗不比典型拍距粗：整段可以正好落在两拍之间。
+    Coarse,
+}
+
+/// 窗里 0 拍是哪种「没采到」—— 只看数据本身能分出来的那几种。
+///
+/// 空档的门槛取「典型拍距的 3 倍」：一倍两倍还在周期本身的抖动范围里，
+/// 那种情况说实话就是「周期比窗粗」，不该说成采集断流。
+pub fn zero_why(samples: &[(u32, u32)], from: u32, to: u32) -> ZeroWhy {
+    let Some(&(first, _)) = samples.first() else {
+        return ZeroWhy::Empty;
+    };
+    if samples.len() < 2 {
+        return ZeroWhy::Single(first);
+    }
+    let last = samples[samples.len() - 1].0;
+    if to < first {
+        return ZeroWhy::BeforeFirst(first);
+    }
+    if from > last {
+        return ZeroWhy::AfterLast(last);
+    }
+    let cadence = cadence_ms(samples).unwrap_or(0);
+    for w in samples.windows(2) {
+        let (a, b) = (w[0].0, w[1].0);
+        if a <= from && to <= b && b.saturating_sub(a) > cadence.saturating_mul(3) {
+            return ZeroWhy::InGap { prev: a, next: b };
+        }
+    }
+    ZeroWhy::Coarse
+}
+
+/// 把 [`ZeroWhy`] 说成人话：每一种都点名「下一步该看哪儿」，不是每句都叫人调周期。
+pub fn zero_note(why: &ZeroWhy, from: u32, to: u32, cadence: Option<u32>) -> String {
+    let span = to.saturating_sub(from);
+    match *why {
+        ZeroWhy::Empty => "这一路一行采样都没有：先看采样本身跑没跑起来（段里连 t/w 行都没有），\
+             调 `--period` 解决不了这件事"
+            .to_string(),
+        ZeroWhy::Single(t) => {
+            format!("这一路只采到一拍（t={t} ms），拍距量不出：至少要两拍才知道窗里漏了哪些时刻")
+        }
+        ZeroWhy::BeforeFirst(t) => format!(
+            "窗整段落在第一拍 t={t} ms 之前：这一路起手比指针进入晚，\
+             指针进入 / 离开之前就得开始采（`drill --lead` 给够）—— 调 `--period` 解决不了"
+        ),
+        ZeroWhy::AfterLast(t) => format!(
+            "窗整段落在最后一拍 t={t} ms 之后：采样到 {t} ms 就收了，窗还没开始 —— \
+             缺的是采样时长（拍数 × 周期），不是周期太粗"
+        ),
+        ZeroWhy::InGap { prev, next } => format!(
+            "窗整个落在 t={prev}→{next} 这段 {} ms 的空档里（{}）：这一段本来就没有数据；\
+             空档是采集中途断了，还是合成时把窗外的拍丢了，在这份文件里同形 —— \
+             先把这一段的重采 / 合成核一遍",
+            next.saturating_sub(prev),
+            match cadence {
+                Some(c) => format!("典型拍距 {c} ms"),
+                None => "拍距量不出（采样不足两拍）".to_string(),
+            }
+        ),
+        ZeroWhy::Coarse if span == 0 => format!(
+            "窗两端是同一时刻 t={from} ms（两支见证落在同一点）：先核见证本身，\
+             调 `--period` 解决不了"
+        ),
+        ZeroWhy::Coarse => format!(
+            "窗 {span} ms 比拍距中位 {} 还细：整段划过可以整个落在两拍之间 —— \
+             把 `--period` 调到小于 {span} ms 再采",
+            match cadence {
+                Some(c) => format!("{c} ms"),
+                None => "（量不出）".to_string(),
+            }
+        ),
+    }
+}
+
 /// 「窗比拍距还短」时不许下结论：整段划过可以整整落在两拍之间，那样「宽度没变」只说明没看见。
 ///
-/// 返回 `Some(未核实)` 表示窗里一拍都没采到 —— 判据该停在这里，并点名拍距与要调多细。
+/// 返回 `Some(未核实)` 表示窗里一拍都没采到 —— 判据该停在这里，并点名是哪一种没采到
+/// （起手晚 / 收早了 / 空档 / 周期太粗，见 [`ZeroWhy`]）。
 pub fn window_guard(samples: &[(u32, u32)], from: u32, to: u32, what: &str) -> Option<Verdict> {
     if window_hits(samples, from, to) > 0 {
         return None;
     }
     let span = to.saturating_sub(from);
-    let cadence = match cadence_ms(samples) {
-        Some(c) => format!("拍距中位 {c} ms"),
-        None => "拍距量不出（采样不足两拍）".to_string(),
-    };
+    let why = zero_why(samples, from, to);
     Some(Verdict::unverified(format!(
-        "{what} {from}…{to} ms 只有 {span} ms，窗里一拍都没采到（{cadence}）：\
-         宽度没变只说明没看见，说明不了没发生 —— 把 `--period` 调到小于 {span} ms 再采"
+        "{what} {from}…{to} ms 只有 {span} ms，窗里一拍都没采到：\
+         宽度没变只说明没看见，说明不了没发生 —— {}",
+        zero_note(&why, from, to, cadence_ms(samples))
     )))
 }
 
@@ -1368,6 +1459,116 @@ mod tests {
         match blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
             Verdict::Unverified { why } => assert!(why.contains("小于 30 ms"), "{why}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 窗在第一拍之前点名起手晚而不是调周期() {
+        // 采样从 2000 ms 才起手，窗在 0…150：指针进入时这一路还没开始采。
+        let samples = vec![(2000, ISLAND_REST_W), (2025, ISLAND_REST_W)];
+        assert_eq!(zero_why(&samples, 0, 150), ZeroWhy::BeforeFirst(2000));
+        let v = window_guard(&samples, 0, 150, "停留窗").expect("窗里没拍要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("起手比指针进入晚"), "{why}");
+                assert!(why.contains("--lead"), "{why}");
+                assert!(!why.contains("调到小于"), "起手晚了不该叫人调周期：{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 窗在最后一拍之后点名采样时长不够() {
+        // 只采到 25 ms，窗在 900…1000：缺的是采样时长，不是周期太粗。
+        let samples = vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W)];
+        assert_eq!(zero_why(&samples, 900, 1000), ZeroWhy::AfterLast(25));
+        match window_guard(&samples, 900, 1000, "离开窗").expect("窗里没拍要拦") {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("采样时长"), "{why}");
+                assert!(why.contains("t=25 ms"), "{why}");
+                assert!(!why.contains("调到小于"), "收早了不该叫人调周期：{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 窗落在长空档里点名空档两端() {
+        // 正常 25 ms 一拍，中间断了 975 ms；窗 400…600 整个落在断口里。
+        let samples = vec![
+            (0, ISLAND_REST_W),
+            (25, ISLAND_REST_W),
+            (1000, ISLAND_REST_W),
+            (1025, ISLAND_REST_W),
+        ];
+        assert_eq!(
+            zero_why(&samples, 400, 600),
+            ZeroWhy::InGap {
+                prev: 25,
+                next: 1000
+            }
+        );
+        match window_guard(&samples, 400, 600, "停留窗").expect("窗里没拍要拦") {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("t=25→1000"), "{why}");
+                assert!(why.contains("975 ms"), "{why}");
+                assert!(why.contains("同形"), "断流与丢拍要说明分不开：{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 空档不比拍距粗就仍按周期太粗说() {
+        // 两拍 200 ms 一条间隔，窗 150 ms：这就是「周期比窗粗」，不是断流。
+        let samples = vec![(0, ISLAND_REST_W), (200, ISLAND_REST_W)];
+        assert_eq!(zero_why(&samples, 0, 150), ZeroWhy::Coarse);
+    }
+
+    #[test]
+    fn 空段与单拍各有各的话() {
+        assert_eq!(zero_why(&[], 0, 150), ZeroWhy::Empty);
+        assert!(zero_note(&ZeroWhy::Empty, 0, 150, None).contains("一行采样都没有"));
+        assert_eq!(zero_why(&[(700, 192)], 0, 150), ZeroWhy::Single(700));
+        assert!(zero_note(&ZeroWhy::Single(700), 0, 150, None).contains("只采到一拍"));
+    }
+
+    #[test]
+    fn 窗两端同一时刻时不叫人调周期() {
+        let samples = vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W)];
+        match window_guard(&samples, 10, 10, "停留窗").expect("窗里没拍要拦") {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("同一时刻"), "{why}");
+                assert!(!why.contains("调到小于"), "见证同点不该叫人调周期：{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 四种没采到的话互不相同() {
+        let cadence = Some(25u32);
+        let notes = [
+            zero_note(&ZeroWhy::Empty, 0, 150, None),
+            zero_note(&ZeroWhy::Single(700), 0, 150, None),
+            zero_note(&ZeroWhy::BeforeFirst(2000), 0, 150, cadence),
+            zero_note(&ZeroWhy::AfterLast(25), 0, 150, cadence),
+            zero_note(
+                &ZeroWhy::InGap {
+                    prev: 25,
+                    next: 1000,
+                },
+                400,
+                600,
+                cadence,
+            ),
+            zero_note(&ZeroWhy::Coarse, 0, 150, cadence),
+        ];
+        for i in 0..notes.len() {
+            for j in (i + 1)..notes.len() {
+                assert_ne!(notes[i], notes[j], "第 {i} 句与第 {j} 句同形：{}", notes[i]);
+            }
         }
     }
 
