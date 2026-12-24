@@ -148,6 +148,29 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\' | ':' | '`')
 }
 
+/// 算「空白」：ASCII 空格、全角空格（U+3000）与 U+2000–U+200A 那几号空格。
+///
+/// 只认 `' '` 会让全角空格顶到行首（`…九十　后面` 折出来第二行以「　」开头，看着像缩进），
+/// 或者留在行尾白占两列。折行的断点判断一律走这里。
+fn is_space(c: char) -> bool {
+    c == ' ' || matches!(c as u32, 0x2000..=0x200A | 0x3000)
+}
+
+/// 去掉行尾的空白（ASCII 空格与全角空格都去）。
+fn trim_end_spaces(s: &mut String) {
+    while s.chars().next_back().is_some_and(is_space) {
+        s.pop();
+    }
+}
+
+/// 去掉行首的空白。断点带下来的那一截可能以空格开头，不 Trim 就顶出一格缩进。
+fn trim_start_spaces(s: &mut String) {
+    let n = s.chars().take_while(|c| is_space(*c)).count();
+    for _ in 0..n {
+        s.remove(0);
+    }
+}
+
 /// 行尾那一段 ASCII 单词从第几个字节起。整行都是一个词时返回 `None`
 /// （再也没有断点，只能按字断，否则行会空转）。
 fn ascii_run_start(cur: &str) -> Option<usize> {
@@ -253,13 +276,13 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
     let mut w = 0usize;
     for c in s.chars() {
         // 换行后的行首不吃空格：折行本身就在空格处断，再留一个就是缩进错位
-        if c == ' ' && cur.is_empty() {
+        if is_space(c) && cur.is_empty() {
             continue;
         }
         let cw = char_cols(c);
         if w + cw > cols && !cur.is_empty() {
-            // 撞线的正好是空格：本行已经写到列宽，就在这儿收行，不必退回去找上一个空格
-            if c == ' ' {
+            // 撞线的正好是空格（含全角空格）：本行已经写到列宽，就在这儿收行，不必退回去找上一个空格
+            if is_space(c) {
                 out.push(std::mem::take(&mut cur));
                 w = 0;
                 continue;
@@ -274,11 +297,10 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
                 let cut = char_cut(&cur, c, cols);
                 let tail: String = cur[cut..].to_string();
                 cur.truncate(cut);
-                while cur.ends_with(' ') {
-                    cur.pop();
-                }
+                trim_end_spaces(&mut cur);
                 out.push(std::mem::take(&mut cur));
                 cur = tail;
+                trim_start_spaces(&mut cur);
             } else {
                 // 断点：优先行内最后一个空格；没有空格时别把 ASCII 标识符切成两半
                 // （`ISLED_TRANSPORT_LOG` 断成 `ISL` + `ED_…` 比多留一截空格难读得多）
@@ -294,18 +316,17 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
                         let keep = keep_from.unwrap_or(pos + 1);
                         let tail: String = cur[keep..].to_string();
                         cur.truncate(pos);
-                        while cur.ends_with(' ') {
-                            cur.pop();
-                        }
+                        trim_end_spaces(&mut cur);
                         out.push(std::mem::take(&mut cur));
                         cur = tail;
+                        trim_start_spaces(&mut cur);
                     }
                     None => out.push(std::mem::take(&mut cur)),
                 }
             }
             w = text_cols(&cur);
             // 空格留在行尾没有意义，折到行首也不行
-            if c == ' ' {
+            if is_space(c) {
                 if w >= cols {
                     out.push(std::mem::take(&mut cur));
                     w = 0;
@@ -319,6 +340,7 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
         // 提前换行会把 `ISLED_TRANSPORT_LOG` 这类标识符从中间截断。
         // 满宽留给下一轮的 `w + cw > cols` 判，那里才知道该在空格断还是整枚词挪走。
     }
+    trim_end_spaces(&mut cur);
     if !cur.is_empty() {
         out.push(cur);
     }
@@ -1826,6 +1848,32 @@ mod tests {
         for p in &parts {
             assert!(text_cols(p) <= 8);
         }
+    }
+
+    #[test]
+    fn 全角空格不站行首也不留行尾() {
+        // 中文句子中间用一个全角空格隔开：撞线正好落在它身上时，老做法把它顶到下一行开头
+        let parts = wrap_cols("一二三四五六七八九十一二三四五六七八九十　后面还有字", 20);
+        for p in &parts {
+            assert!(!p.starts_with('　'), "全角空格站到行首了：{parts:?}");
+            assert!(!p.ends_with('　'), "全角空格留在行尾了：{parts:?}");
+            assert!(text_cols(p) <= 20, "这一行 {} 列，超了：{p}", text_cols(p));
+        }
+        let joined: String = parts.concat();
+        assert_eq!(
+            joined.chars().filter(|c| *c != '　').collect::<String>(),
+            "一二三四五六七八九十一二三四五六七八九十后面还有字",
+            "空白可以吃掉，字一个都不许丢"
+        );
+    }
+
+    #[test]
+    fn 行首的全角缩进被吃掉() {
+        // 行首那一个全角空格是缩进，折行后不该留着（ASCII 空格早就这样了）
+        assert_eq!(wrap_cols("　缩进开头的句子", 40), vec!["缩进开头的句子"]);
+        // U+2002 en space 也算空白：撞线就地收行，不把空白顶到下一行
+        let parts = wrap_cols("一二三\u{2002}四五六", 6);
+        assert_eq!(parts, vec!["一二三", "四五六"]);
     }
 
     #[test]
