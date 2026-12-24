@@ -295,7 +295,10 @@ pub fn summary_code(reports: &[Report]) -> i32 {
 ///
 /// `No such file or directory (os error 2)` 这种原文对拿命令的人没用：他要知道的是
 /// 「路径写错了」还是「产品从没往这里写过」，这两件跟「没有权限」又是三件事。
-fn read_note(what: &str, path: &Path, e: &std::io::Error) -> String {
+///
+/// `pub` 是因为 `drill` 也要这一句话：见证文件读不了时，报表里的那句原因必须与 `check h`
+/// 读日志时说的话一字不差，否则同一份文件在两个子命令里两种说法。
+pub fn read_note(what: &str, path: &Path, e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => format!(
             "{what} {} 不存在（路径写错，或这一路从没写过文件）",

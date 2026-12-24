@@ -336,6 +336,9 @@ pub struct Inputs<'a> {
     pub island: Option<Rect>,
     /// 产品落盘的见证行（`ISLED_HOVER_LOG` 解出来的）。
     pub witness: &'a [hover_log::Line],
+    /// 上面那批行是怎么读出来的。`witness` 空着时，报表靠它分清「文件读不了」与「读到了一份
+    /// 空文件」—— 只说「0 行」就等于把前者说成后者。
+    pub witness_src: WitnessSrc,
     /// 重定基线留的提前量。
     pub lead_ms: u64,
     /// 分段对账的容差（毫秒）。默认 [`RECON_TOL_MS`]；`--tol` 能改，因为默认值只有 Linux
@@ -413,6 +416,70 @@ pub fn tol_in_range(tol: u64) -> bool {
     (RECON_TOL_MIN_MS..=RECON_TOL_MAX_MS).contains(&tol)
 }
 
+/// 见证文件这一侧的读取结果。
+///
+/// 「窗口里 0 行见证」有两条来路：文件读到了、产品这一趟真没写；文件压根没读到（路径写错、
+/// 没权限、不是文本）。报表都写成「全文件 0 行」的话，后者会被读成前者 —— 又是「拿不到证据
+/// 被说成没做」。所以这一侧的结果必须跟着 [`Inputs`] 一起进来，由 [`WitnessSrc::zero_line`]
+/// 与 [`WitnessSrc::recon_note`] 分开说。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WitnessSrc {
+    /// 读到了：文件里一共 N 行（可以是 0 行 —— 读到一份空文件与读不到不是一件事）。
+    Read(usize),
+    /// 读不了。存一句能照着查的话（`report::read_note` 的原话，已经点了名、带了原因）。
+    Unreadable(String),
+}
+
+impl WitnessSrc {
+    /// 文件里一共几行。读不了时是 `None`。
+    pub fn total(&self) -> Option<usize> {
+        match self {
+            WitnessSrc::Read(n) => Some(*n),
+            WitnessSrc::Unreadable(_) => None,
+        }
+    }
+
+    /// 窗口里一行见证都没有时怎么说。三种「一行都没有」各说各的：
+    /// 读不了 / 文件本身 0 行 / 文件有行但一行都不在这个窗口里。
+    pub fn zero_line(&self, from_ms: u64, to_ms: u64) -> (State, String) {
+        match self {
+            WitnessSrc::Unreadable(why) => (
+                State::Skip,
+                format!("{why}：当作没有见证往下走，判定会判未核实"),
+            ),
+            WitnessSrc::Read(0) => (
+                State::Skip,
+                format!(
+                    "{from_ms}…{to_ms} 窗口里一行见证都没有（全文件 0 行，文件读到了但是空的）：\
+                     判官会判未核实"
+                ),
+            ),
+            WitnessSrc::Read(n) => (
+                State::Skip,
+                format!(
+                    "{from_ms}…{to_ms} 窗口里一行见证都没有（全文件 {n} 行，一行都不在这个窗口里）：\
+                     判官会判未核实"
+                ),
+            ),
+        }
+    }
+
+    /// 对账表头那句附注：见证这一侧拿不到东西时，四段全「差」是这个原因，不是产品没动。
+    ///
+    /// 窗口里真有见证时返回 `None` —— 那时「差」就是真差，不该附一句免责。
+    pub fn recon_note(&self, in_window: usize) -> Option<String> {
+        if in_window > 0 {
+            return None;
+        }
+        let tail = "下面各段的「差」都出自见证这一侧，不是产品没动";
+        match self {
+            WitnessSrc::Unreadable(why) => Some(format!("{why}：{tail}")),
+            WitnessSrc::Read(0) => Some(format!("见证文件读到了但一行都没有：{tail}")),
+            WitnessSrc::Read(n) => Some(format!("见证文件 {n} 行、落在窗口里的 0 行：{tail}")),
+        }
+    }
+}
+
 /// 一段的对账：几何该看见什么、见证在这一段窗口里看见什么、差在哪。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SegRecon {
@@ -483,6 +550,9 @@ pub struct Recon {
     /// 这一趟配对用的容差（毫秒）。表头把它写出来：同一份见证换个容差能换出一张不同的表，
     /// 不写下来就没人知道这张表是按哪把尺量的。
     pub tol_ms: u64,
+    /// 见证这一侧的附注：四段全「差」时先看这一句，分清是产品没动还是见证没读到。
+    /// 窗口里真有见证时是 `None`（那时「差」就是真差）。
+    pub note: Option<String>,
 }
 
 impl Default for Recon {
@@ -491,6 +561,7 @@ impl Default for Recon {
             rows: Vec::new(),
             skipped: None,
             tol_ms: RECON_TOL_MS,
+            note: None,
         }
     }
 }
@@ -531,6 +602,10 @@ impl Recon {
              容差 {} ms）：\n",
             self.tol_ms
         );
+        // 附注紧跟在表头后面：四段全「差」时先看这一句，别把「见证没读到」读成「产品没动」。
+        if let Some(note) = &self.note {
+            text.push_str(&format!("  附注：{note}\n"));
+        }
         for row in &self.rows {
             text.push_str("  ");
             text.push_str(&row.render());
@@ -579,6 +654,7 @@ pub fn reconcile(
                 plan.windows.len()
             )),
             tol_ms,
+            note: None,
         };
     }
     let mut inside = false;
@@ -608,6 +684,7 @@ pub fn reconcile(
         rows,
         skipped: None,
         tol_ms,
+        note: None,
     }
 }
 
@@ -696,46 +773,46 @@ pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
         ),
     );
 
-    // 分段对账放在回读之后：两份文件先证明自己没毛病，再拿见证去配几何，否则配出来的差异
-    // 分不清是采集器写坏了还是岛没看见。
-    drill.recon = match inputs.island {
-        Some(rect) => reconcile(&plan, &shifted, rect, inputs.witness, inputs.tol_ms),
-        None => Recon {
-            rows: Vec::new(),
-            skipped: Some("没给 `--rect`，不知道岛体在哪，几何推不出进出".to_string()),
-            tol_ms: inputs.tol_ms,
-        },
-    };
-
+    // 见证先切一遍窗口：它同时喂给分段对账的附注（下面那句 note）与见证那一步的账，两处口径
+    // 只有一份 —— 一处说「窗口里 0 行」另一处说「有 3 行」是这类工具最难查的毛病。
     let inside: Vec<hover_log::Line> = inputs
         .witness
         .iter()
         .filter(|l| l.at_ms >= plan.from_ms && l.at_ms < plan.to_ms)
         .cloned()
         .collect();
-    let enters = inside
-        .iter()
-        .filter(|l| l.what == hover_log::Witness::Enter)
-        .count();
-    let leaves = inside.len() - enters;
+
+    // 分段对账放在回读之后：两份文件先证明自己没毛病，再拿见证去配几何，否则配出来的差异
+    // 分不清是采集器写坏了还是岛没看见。
+    drill.recon = match inputs.island {
+        Some(rect) => {
+            let mut recon = reconcile(&plan, &shifted, rect, inputs.witness, inputs.tol_ms);
+            recon.note = inputs.witness_src.recon_note(inside.len());
+            recon
+        }
+        None => Recon {
+            rows: Vec::new(),
+            skipped: Some("没给 `--rect`，不知道岛体在哪，几何推不出进出".to_string()),
+            tol_ms: inputs.tol_ms,
+            note: None,
+        },
+    };
+
     if inside.is_empty() {
-        drill.push(
-            Stage::Witness,
-            State::Skip,
-            format!(
-                "{}…{} 窗口里一行见证都没有（全文件 {} 行）：判官会判未核实",
-                plan.from_ms,
-                plan.to_ms,
-                inputs.witness.len()
-            ),
-        );
+        let (state, line) = inputs.witness_src.zero_line(plan.from_ms, plan.to_ms);
+        drill.push(Stage::Witness, state, line);
     } else {
+        let enters = inside
+            .iter()
+            .filter(|l| l.what == hover_log::Witness::Enter)
+            .count();
+        let leaves = inside.len() - enters;
         drill.push(
             Stage::Witness,
             State::Ok,
             format!(
                 "窗口里 enter {enters} / leave {leaves}（全文件 {} 行）",
-                inputs.witness.len()
+                inputs.witness_src.total().unwrap_or(inputs.witness.len())
             ),
         );
     }
@@ -1118,6 +1195,7 @@ mod tests {
             period_ms: collect::DEFAULT_PERIOD_MS,
             island,
             witness,
+            witness_src: WitnessSrc::Read(witness.len()),
             lead_ms: DEFAULT_LEAD_MS,
             tol_ms: RECON_TOL_MS,
             frame: None,
@@ -1717,6 +1795,106 @@ mod tests {
             "{}",
             drill.report()
         );
+    }
+
+    #[test]
+    fn 见证读不了与读到空文件三种说法各不相同() {
+        // 三条来路：读不了 / 读到一份空文件 / 文件有行但一行都不在窗口里。
+        let unreadable = WitnessSrc::Unreadable(
+            "见证文件 /tmp/x 不存在（路径写错，或这一路从没写过文件）".to_string(),
+        );
+        let (state, line) = unreadable.zero_line(2_000, 3_300);
+        assert_eq!(state, State::Skip);
+        assert!(line.contains("不存在"), "{line}");
+        assert!(
+            !line.contains("全文件 0 行"),
+            "读不了不许说成「全文件 0 行」，那是「读到了空文件」的说法：{line}"
+        );
+
+        let (state, empty) = WitnessSrc::Read(0).zero_line(2_000, 3_300);
+        assert_eq!(state, State::Skip);
+        assert!(empty.contains("全文件 0 行"), "{empty}");
+        assert!(empty.contains("空的"), "{empty}");
+
+        let (state, outside) = WitnessSrc::Read(7).zero_line(2_000, 3_300);
+        assert_eq!(state, State::Skip);
+        assert!(outside.contains("全文件 7 行"), "{outside}");
+        assert!(outside.contains("一行都不在这个窗口里"), "{outside}");
+
+        assert_ne!(line, empty);
+        assert_ne!(line, outside);
+        assert_ne!(empty, outside);
+        assert_eq!(WitnessSrc::Read(7).total(), Some(7));
+        assert_eq!(unreadable.total(), None, "读不了时没有行数可报");
+    }
+
+    #[test]
+    fn 对账表附注只在见证这一侧空着时出现() {
+        assert!(
+            WitnessSrc::Read(3).recon_note(2).is_none(),
+            "窗口里真有见证就没有附注：那时「差」是真差，不该附免责"
+        );
+        let empty = WitnessSrc::Read(0).recon_note(0).expect("空文件也要有附注");
+        let unread = WitnessSrc::Unreadable("见证文件 /tmp/x 不存在".to_string())
+            .recon_note(0)
+            .expect("读不了也要有附注");
+        let outside = WitnessSrc::Read(5)
+            .recon_note(0)
+            .expect("有行但不在窗口里也要有附注");
+        for why in [&empty, &unread, &outside] {
+            assert!(why.contains("不是产品没动"), "{why}");
+        }
+        assert!(unread.contains("不存在"), "{unread}");
+        assert!(outside.contains("5 行"), "{outside}");
+
+        let (paths, plan) = chain(&script::segments());
+        let recon = reconcile(&plan, &paths, rect(), &[], RECON_TOL_MS);
+        assert!(
+            !recon.report().contains("附注："),
+            "有可见证时不许出附注：{}",
+            recon.report()
+        );
+        let mut noted = recon.clone();
+        noted.note = Some(empty);
+        let text = noted.report();
+        assert!(text.contains("附注："), "{text}");
+        // 附注紧跟在表头后面，不许排到四段之后。
+        let at_note = text.find("附注：").expect("附注");
+        let at_first_seg = text
+            .find("对齐 ")
+            .or_else(|| text.find("差   "))
+            .expect("段行");
+        assert!(at_note < at_first_seg, "{text}");
+    }
+
+    #[test]
+    fn 见证文件读不了时报表点名读不了而不是零行() {
+        let (paths, _plan) = chain(&script::segments());
+        let mut inputs = inputs(&paths, &[], Some(rect()));
+        inputs.witness_src = WitnessSrc::Unreadable(
+            "见证文件 /tmp/nope 不存在（路径写错，或这一路从没写过文件）".to_string(),
+        );
+        let drill = run(inputs, &mut Fake::new(0));
+        let text = drill.report();
+        assert!(text.contains("/tmp/nope 不存在"), "{text}");
+        assert!(
+            !text.contains("全文件 0 行"),
+            "文件没读到，报表不许说成「全文件 0 行」：{text}"
+        );
+        assert_eq!(drill.first_skip, Some(Stage::Witness), "{text}");
+        assert!(text.contains("都出自见证这一侧"), "{text}");
+    }
+
+    #[test]
+    fn 窗口里有见证时报表不带免责附注() {
+        let (paths, _plan) = chain(&script::segments());
+        // 平移后第一段从 1500 起（假钟 0 + lead 1500），2040 落在展开段窗口里。
+        let witness = [Line::new(2_040, Witness::Enter)];
+        let drill = run(inputs(&paths, &witness, Some(rect())), &mut Fake::new(0));
+        let text = drill.report();
+        assert!(drill.recon.note.is_none(), "{text}");
+        assert!(!text.contains("附注："), "{text}");
+        assert!(!text.contains("不是产品没动"), "{text}");
     }
 
     #[test]

@@ -1096,11 +1096,19 @@ fn drill_cli(args: &[String]) -> i32 {
         return 9;
     }
     // 与 `compose` 用同一个解析器（`hover_log::entries`）：两侧对「哪一行算数」只有一套口径。
-    let witness = match std::fs::read_to_string(&hover_log) {
-        Ok(text) => isle_core::hover_log::entries(&text),
+    // 读不了时原因要跟着往下走（`WitnessSrc`）：只说「0 行」就等于把「文件读不到」说成
+    // 「产品一行都没写」，报表拿回去看不出区别。
+    let (witness, witness_src) = match std::fs::read_to_string(&hover_log) {
+        Ok(text) => {
+            let lines = isle_core::hover_log::entries(&text);
+            let src = verify_rig::drill::WitnessSrc::Read(lines.len());
+            (lines, src)
+        }
         Err(e) => {
-            eprintln!("见证文件 `{hover_log}` 读不了（{e}）：当作没有见证往下走，判定会判未核实");
-            Vec::new()
+            let why =
+                verify_rig::report::read_note("见证文件", std::path::Path::new(&hover_log), &e);
+            eprintln!("{why}：当作没有见证往下走，判定会判未核实");
+            (Vec::new(), verify_rig::drill::WitnessSrc::Unreadable(why))
         }
     };
     // 坐标框架这一句进报表：报表因此永远能回答「这套坐标校验到什么程度」，不必回头翻命令行。
@@ -1128,6 +1136,7 @@ fn drill_cli(args: &[String]) -> i32 {
         period_ms: period,
         island,
         witness: &witness,
+        witness_src,
         lead_ms: lead,
         tol_ms: tol,
         frame: Some(&frame),
