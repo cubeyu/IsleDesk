@@ -134,11 +134,16 @@ jobs:
           bash tools/qa/arg_guard_smoke_negctl.sh
 
       # 下游把管道关掉（`| head`）时不许报 panic：`println!` 写失败会退 101。
+      # 两套并行：`.sh` 走 bash 的 `| head`，`.ps1` 自己拿读端、想关就关（PowerShell 没有 head，
+      # `Select-Object -First` 也不保证真关管道）。`.ps1` 在这里先跑一遍 + 负控，是因为它的
+      # 判据（关读端 → 子进程拿 EPIPE）与平台无关，Linux 上先验掉，Windows job 那边只差平台口径。
       - name: Pipe truncation smoke
         run: |
           cargo build -q -p verify-rig
           bash tools/qa/pipe_smoke.sh
           bash tools/qa/pipe_smoke_negctl.sh
+          pwsh -NoProfile -File tools/qa/pipe_smoke.ps1
+          pwsh -NoProfile -File tools/qa/pipe_smoke_negctl.ps1
 
       # C ABI 导出面门禁（Linux 侧同口径）：默认产物只许有五个正式符号。
       - name: C ABI export surface gate
@@ -233,6 +238,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
           pwsh -NoProfile -File tools\qa\arg_guard_smoke.ps1
           if ($LASTEXITCODE -ne 0) { throw "argument guard smoke failed: $LASTEXITCODE" }
+
+      # 下游把管道关掉时不许报 panic —— Windows 侧口径。PowerShell 没有 head，
+      # `Select-Object -First` 也不保证关管道，所以这一趟自己拿读端：先一起手就关（决定性那趟，
+      # 148 批的老二进制在这里是 rc=101 + `failed printing to stdout`），再读几行就关。
+      - name: Pipe truncation smoke
+        shell: pwsh
+        run: |
+          cargo build -p verify-rig
+          if ($LASTEXITCODE -ne 0) { throw "verify-rig build failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File tools\qa\pipe_smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw "pipe smoke failed: $LASTEXITCODE" }
 
       # C ABI 层（isle-abi）门禁：默认产物只许暴露五个正式符号，test-hooks 不许漏进去。
       # workspace 门禁 cargo test/clippy --workspace 已经覆盖它的测试，这里再钉死导出面。
