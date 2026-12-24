@@ -168,10 +168,21 @@ python3 - "$TMP/r/docs/进度.md" <<'PY'
 import sys, re
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-s = re.sub(r"已合入 main（PR #45）", "待推", s, count=1)
-# 这条负控要复现的是「§1 说没有进行中、表里却还挂着待推」——真实文档 §1 现在
-# 正写着第三十二批在推，不把 §1 也改回「无」，构造出来的场景压根不是被测的那件事。
-s = re.sub(r"^\| \*\*进行中\*\*[^\n]*$", "| **进行中**：无 |", s, count=1, flags=re.M)
+# 按行头认第 18 行，不按状态串认 —— 状态串在文档别处也会出现（§3 引用它），
+# 按子串替换会改错地方，负控 6 与 8 就这样一起变成纸面的。
+lines = s.split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if l.startswith("| 18 | refactor/bench-views |"):
+        cells = re.split(r"(?<!\\)\|", l)
+        assert cells[5].strip().startswith("已合入 main（PR #45）"), cells[5]
+        cells[5] = " 待推 "
+        lines[i] = "|".join(cells)
+        hit += 1
+assert hit == 1, hit
+s = "\n".join(lines)
+# 这条负控要复现的是「§1 说没有进行中、表里却还挂着待推」。真实文档 §1 那一行叫
+# 「刚结案」（没有「进行中」行也按「什么都没在推」算），这里不再造那一行。
 open(p, "w", encoding="utf-8").write(s)
 PY
 expect_fail "18 行改回待推" "行挂着「待推」：#18"
@@ -198,9 +209,16 @@ prepare
 python3 - "$TMP/r/docs/进度.md" <<'PY'
 import sys, re
 p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-s = re.sub(r"已合入 main（PR #45）", "已合入 main（PR #99）", s, count=1)
-open(p, "w", encoding="utf-8").write(s)
+lines = open(p, encoding="utf-8").read().split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if l.startswith("| 18 | refactor/bench-views |"):
+        cells = re.split(r"(?<!\\)\|", l)
+        cells[5] = " 已合入 main（PR #99） "
+        lines[i] = "|".join(cells)
+        hit += 1
+assert hit == 1, hit
+open(p, "w", encoding="utf-8").write("\n".join(lines))
 PY
 expect_fail "状态写 PR #99" "状态里声称的 PR 不在 已合并 表内：[99]"
 
@@ -288,6 +306,38 @@ echo "== 负控 14：「提交 <sha>」里写的不是 sha =="
 prepare
 rewrite_status "已合入 main（提交 未定）"
 expect_fail "提交 sha 写非十六进制" "状态既不是 待做 / 待推"
+
+echo
+echo "== 正控 15：§1 写了「进行中：某一批」时，待开表里留一行「待推」是合法的 =="
+prepare
+python3 - "$TMP/r/docs/进度.md" <<'PY2'
+import sys, re
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+lines = s.split("\n")
+hit = 0
+for i, l in enumerate(lines):
+    if l.startswith("| 18 | refactor/bench-views |"):
+        cells = re.split(r"(?<!\\)\|", l)
+        cells[5] = " 待推 "
+        lines[i] = "|".join(cells)
+        hit += 1
+assert hit == 1, hit
+s = "\n".join(lines)
+# §1 缺这一行就插一行（这份文档 2026-12-24 起那一行叫「刚结案」，没有「进行中」）
+if not re.search(r"^\| \*\*进行中\*\*", s, flags=re.M):
+    s = re.sub(
+        r"^(\| \*\*刚结案\*\*)",
+        r"| **进行中**：第一百五十二批（正控构造） | 说明 | 依据 |\n\1",
+        s, count=1, flags=re.M,
+    )
+else:
+    s = re.sub(r"^\| \*\*进行中\*\*[^\n]*$",
+               "| **进行中**：第一百五十二批（正控构造） | 说明 | 依据 |",
+               s, count=1, flags=re.M)
+open(p, "w", encoding="utf-8").write(s)
+PY2
+expect_pass "进行中写了名字 + 表里留一行待推"
 
 echo
 echo "---- $PASS pass / $FAIL fail ----"

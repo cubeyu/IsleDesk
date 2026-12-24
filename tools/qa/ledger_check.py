@@ -15,7 +15,9 @@
      —— 2026-12-20 十六道本地提交就是这么落 main 的，硬要编个 PR 号才是真造假，
      所以只校验 sha 字形（7–40 位小写十六进制），不校验它真在 main 上（离线闸做不到）；
   7. 状态列里声称的 PR 号必须在 §4「已合并」表里；且 §1 的「进行中」写「无」时，
-     「待开」表里不许再留 `待推` —— 分支全合完了还挂待推，就是这一批真实发生过的错；
+     「待开」表里不许再留 `待推` —— 分支全合完了还挂待推，就是这一批真实发生过的错。
+     **没有「进行中」这一行同样算「无」**：§1 不声明哪一批在推，就等于什么都没在推
+     （2026-12-24 之前这一行改名叫「刚结案」，这条闸空转了一整批，负控 6 戳破的）；
   8. §7「变更记录」表每行必须正好 4 列 —— 这条表是唯一逐轮追加、只增不改的表，
      一行错列没人回头看得见（第 2016–2053 行有六处历史遗留：四行少两列、两行被
      裸竖线拆成 7 / 6 列）；
@@ -271,18 +273,26 @@ def main() -> int:
     if ghost2:
         problems.append(f"§4「待开」表状态里声称的 PR 不在 已合并 表内：{ghost2}")
 
-    # §1「进行中」写「无」⇒ 不该再有分支挂着「待推」
+    # §1「进行中」写「无」⇒ 不该再有分支挂着「待推」。
+    #
+    # **没有「进行中」这一行也算「无」**：第一百五十二批之前 §1 那一行改名叫「刚结案」，
+    # 这一闸于是整整一批都在空转（`in_flight is None` 直接跳过），负控 6 自己把它戳破了。
+    # 语义也站得住：§1 没声明哪一批在推，那就等于什么都没在推。
     in_flight = next((l for l in lines[s1:e1] if l.startswith("| **进行中**")), None)
-    if in_flight is not None:
+    if in_flight is None:
+        says_none = True
+        why_none = "§1 没有「进行中」这一行（等于没写哪一批在推）"
+    else:
         first_cell = re.split(r"(?<!\\)\|", in_flight)[1]
         says_none = first_cell.split("：", 1)[-1].strip().startswith("无")
-        if says_none and pending_todo:
-            problems.append(
-                "§1 说「进行中：无」，但 §4「待开」表还有 "
-                f"{len(pending_todo)} 行挂着「待推」：{'、'.join(pending_todo[:4])}"
-                + ("…" if len(pending_todo) > 4 else "")
-                + " —— 分支合进 main 了就得在表里改成 已合入 main（PR #N）"
-            )
+        why_none = "§1 说「进行中：无」"
+    if says_none and pending_todo:
+        problems.append(
+            f"{why_none}，但 §4「待开」表还有 "
+            f"{len(pending_todo)} 行挂着「待推」：{'、'.join(pending_todo[:4])}"
+            + ("…" if len(pending_todo) > 4 else "")
+            + " —— 分支合进 main 了就得在表里改成 已合入 main（PR #N）"
+        )
 
     # ---- 8：§7「变更记录」表每行正好 4 列（日期 / 做了什么 / commit 或 PR / 下一步）
     s7, e7 = section(lines, "## 7.")
