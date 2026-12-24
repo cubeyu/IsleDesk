@@ -479,6 +479,18 @@ pub fn blip_window(track: &Track) -> Option<(u32, u32)> {
     None
 }
 
+/// 判红那一拍落在窗里还是窗外。
+///
+/// 「先认违规」取的是整段极值，所以判红的样本完全可能在窗外——指针早就回来了、
+/// 或者还没走。证据行不写这一句，读的人会以为「划出那几毫秒里就掉下去了」。
+fn where_in_window(ms: u32, from: u32, to: u32) -> &'static str {
+    if ms > from && ms < to {
+        "，落在窗内"
+    } else {
+        "，落在窗外（整段取极值，不在窗口那几毫秒里）"
+    }
+}
+
 /// 窗里（不含两端）采到几拍。两端那两拍是见证本身的时刻，宽度还没变 / 已经变了，不算窗内。
 pub fn window_hits(samples: &[(u32, u32)], from: u32, to: u32) -> usize {
     samples
@@ -640,7 +652,10 @@ pub fn sweep_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
                     "停留 {dwell} ms（< {gate} ms）划过，宽度一次都不许超过 {} px",
                     rest + tol
                 ),
-                actual: format!("t={ms} 已经到 {w} px"),
+                actual: format!(
+                    "t={ms} 已经到 {w} px{}",
+                    where_in_window(ms, enter_ms, leave_ms)
+                ),
             };
         }
     }
@@ -681,7 +696,10 @@ pub fn blip_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
                     "离开 {away} ms 就回来（< {gate} ms），宽度一次都不许低于 {} px",
                     expand - tol
                 ),
-                actual: format!("t={ms} 掉到 {w} px（静息 {rest}）"),
+                actual: format!(
+                    "t={ms} 掉到 {w} px（静息 {rest}）{}",
+                    where_in_window(ms, leave_ms, back_ms)
+                ),
             };
         }
     }
@@ -956,10 +974,16 @@ mod tests {
     }
 
     #[test]
-    fn 短暂划出把岛收下去了判fail() {
+    fn 短暂划出窗里那一拍掉下去判fail() {
         let (expand, collapse, sweep, blip) = golden_segments();
+        // 窗是（离开 0 ms，回来 60 ms）。掉下去的那一拍必须落在窗内，否则判红靠的是
+        // 「整段取极值」，与这条判据要证的「划出那么一会儿就掉下去了」不是一回事。
         let mut broken = blip.clone();
-        let idx = broken.len() / 2;
+        let idx = broken
+            .iter()
+            .position(|(t, _)| *t > 0 && *t < 60)
+            .expect("golden 短暂划出段的窗内得有一拍");
+        assert_eq!(broken[idx].0, 25, "25 ms 一拍时窗内第一拍是 t=25");
         broken[idx].1 = 400;
         let mut s = text_of(Seg::Expand, &expand, &[]);
         s.push_str(&text_of(Seg::Collapse, &collapse, &[]));
@@ -974,7 +998,19 @@ mod tests {
             &[Seen::Leave(0), Seen::Enter(60)],
         ));
         let (v, _) = timing_verdict(&s);
-        assert!(matches!(v, Verdict::Fail { .. }), "{v:?}");
+        match v {
+            Verdict::Fail { ref actual, .. } => {
+                assert!(
+                    actual.contains("t=25"),
+                    "证据要指向窗里那一拍，得到：{actual}"
+                );
+                assert!(
+                    actual.contains("落在窗内"),
+                    "窗里那一拍要说明在窗内，得到：{actual}"
+                );
+            }
+            other => panic!("窗里掉下去必须判红，得到 {other:?}"),
+        }
     }
 
     #[test]
@@ -1431,13 +1467,13 @@ mod tests {
             samples: vec![(0, ISLAND_REST_W), (260, 300)],
             seen: vec![Seen::Enter(0), Seen::Leave(150)],
         };
-        assert!(
-            matches!(
-                sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W),
-                Verdict::Fail { .. }
+        match sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+            Verdict::Fail { actual, .. } => assert!(
+                actual.contains("落在窗外"),
+                "窗外那一拍要说明不在窗内，得到：{actual}"
             ),
-            "已经证明超宽就得判红"
-        );
+            other => panic!("已经证明超宽就得判红，得到 {other:?}"),
+        }
     }
 
     #[test]
@@ -1447,13 +1483,22 @@ mod tests {
             samples: vec![(0, ISLAND_EXPAND_W), (300, 200)],
             seen: vec![Seen::Leave(0), Seen::Enter(40)],
         };
-        assert!(
-            matches!(
-                blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W),
-                Verdict::Fail { .. }
+        match blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+            Verdict::Fail { actual, .. } => assert!(
+                actual.contains("落在窗外"),
+                "窗外那一拍要说明不在窗内，得到：{actual}"
             ),
-            "已经证明掉下去就得判红"
-        );
+            other => panic!("已经证明掉下去就得判红，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 窗两端那两拍不算窗内() {
+        // window_hits 把两端排除在外，证据行也得跟着：t=0 与 t=60 是见证本身的时刻。
+        assert!(where_in_window(0, 0, 60).contains("窗外"));
+        assert!(where_in_window(60, 0, 60).contains("窗外"));
+        assert!(where_in_window(1, 0, 60).contains("窗内"));
+        assert!(where_in_window(59, 0, 60).contains("窗内"));
     }
 
     #[test]
