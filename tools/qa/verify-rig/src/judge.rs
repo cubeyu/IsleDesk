@@ -265,26 +265,100 @@ pub fn pid_guard(what: &str, stop: Option<PidStop>, found: usize) -> Option<Verd
     )))
 }
 
+/// 一次抓帧为什么会失败 —— **六种分开说**。
+///
+/// 原来 [`crate::evidence`] 六条路都 `return None`，到了 B 活性只剩一句「抓帧失败」，真机上
+/// 分不清是**产品没画**（`Paint` / `Lines` / `Blank`）还是**抓的这一侧没通**（`Rect` / `Size` /
+/// `Dc`）。前者要回去看窗口，后者要回去看会话与桌面 —— 两件事不能共用一个结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureFail {
+    /// `GetWindowRect` 返 0：句柄失效或窗口已销毁。
+    Rect,
+    /// 窗口宽高非正：还没排版，或已最小化。
+    Size,
+    /// `GetDC(NULL)` 拿到空：会话断开，或根本没有桌面。
+    Dc,
+    /// `PrintWindow` 返 0：这一次绘制没被目标窗口接受。
+    Paint,
+    /// `GetDIBits` 回来 0 行。
+    Lines,
+    /// 画出来的整幅每个字节都是 0：窗口没画过，或被 DWM 判为不可见。
+    Blank,
+}
+
+impl CaptureFail {
+    /// 一句人话，直接进证据行与结论。
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Rect => "`GetWindowRect` 返 0（句柄失效 / 窗口已销毁）",
+            Self::Size => "窗口宽高非正（还没排版 / 已最小化）",
+            Self::Dc => "取屏幕 DC 拿到空（会话断开 / 没有桌面）",
+            Self::Paint => "`PrintWindow` 返 0（这次绘制没被目标接受）",
+            Self::Lines => "`GetDIBits` 回来 0 行（位图没选上）",
+            Self::Blank => "整幅每个字节都是 0（窗口还没画过 / DWM 判它不可见）",
+        }
+    }
+}
+
+/// 整幅字节全是 0 —— 这一帧不能当证据。
+///
+/// 只认「全 0」，不认「全同色」：玻璃面板本体可能是均色，但不会恰好每个字节都是 0。
+/// `PrintWindow` 在 DComp / 分层窗口上说成功却画不出内容是真实存在的，那时 `GetDIBits`
+/// 照样给满行数；不认这一条，两帧全黑会算出 `changed_px = 0`、`max_delta = 0`，
+/// 被 [activity_verdict] 判成「画面上没活性」—— 抓不到被说成产品没动。
+pub fn all_zero(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|b| *b == 0)
+}
+
+/// 一次抓帧失败怎么念：试了几次 + 最后一次为什么没成。
+pub fn capture_fail_line(fail: CaptureFail, tries: u32) -> String {
+    format!("试了 {tries} 次都没抓到帧，最后一次：{}", fail.why())
+}
+
 /// 两帧能不能比 —— **四种情形分开说**，返回 `Some(未核实)` 就是不能比。
 ///
 /// 原来两种情况共用一句「抓帧失败或两帧尺寸不一致」（[`activity_verdict`] 的兜底）：一次没
 /// 抓到、只抓到一帧、两帧尺寸不同，报出来长得一样，人分不清是补抓帧还是去看窗口。
 /// `tries` 是两次 `capture_stable` 各自的尝试次数，直接写进证据。
+///
+/// 这一版不带失败原因；带原因的走 [`pair_guard_why`]。
 pub fn pair_guard(
     first: Option<(u32, u32)>,
     second: Option<(u32, u32)>,
     tries: (u32, u32),
 ) -> Option<Verdict> {
+    pair_guard_why(first, second, tries, (None, None))
+}
+
+/// 与 [`pair_guard`] 同一条判法，只是把每侧**为什么没抓到**也带进结论。
+///
+/// `fails` 里那一侧成功就传 `None`。两侧都没抓到且都带了原因时，不再写「`PrintWindow` 或
+/// `GetDIBits` 返回 0」这种两选一的含糊话 —— 直接写各自的原因。
+pub fn pair_guard_why(
+    first: Option<(u32, u32)>,
+    second: Option<(u32, u32)>,
+    tries: (u32, u32),
+    fails: (Option<CaptureFail>, Option<CaptureFail>),
+) -> Option<Verdict> {
     let (t1, t2) = tries;
+    // 没带原因时退回原来那句两选一，措辞与旧结论一字不差。
+    let tail = |f: Option<CaptureFail>| match f {
+        Some(f) => f.why().to_string(),
+        None => "`PrintWindow` 或 `GetDIBits` 返回 0".to_string(),
+    };
     match (first, second) {
         (None, None) => Some(Verdict::unverified(format!(
-            "两次各试了 {t1} / {t2} 次都没抓到帧（`PrintWindow` 或 `GetDIBits` 返回 0）—— 这与「画面上没活性」不是一件事"
+            "两次各试了 {t1} / {t2} 次都没抓到帧（第一次：{}；第二次：{}）—— 这与「画面上没活性」不是一件事",
+            tail(fails.0),
+            tail(fails.1)
         ))),
         (Some((w, h)), None) => Some(Verdict::unverified(format!(
-            "只抓到一帧（第一次 {t1} 次拿到 {w}×{h}；第二次试了 {t2} 次没拿到）—— 一帧比不出差"
+            "只抓到一帧（第一次 {t1} 次拿到 {w}×{h}；第二次试了 {t2} 次没拿到：{}）—— 一帧比不出差",
+            tail(fails.1)
         ))),
         (None, Some((w, h))) => Some(Verdict::unverified(format!(
-            "只抓到一帧（第一次试了 {t1} 次没拿到；第二次 {t2} 次拿到 {w}×{h}）—— 一帧比不出差"
+            "只抓到一帧（第一次试了 {t1} 次没拿到：{}；第二次 {t2} 次拿到 {w}×{h}）—— 一帧比不出差",
+            tail(fails.0)
         ))),
         (Some((w1, h1)), Some((w2, h2))) if (w1, h1) != (w2, h2) => {
             Some(Verdict::unverified(format!(
@@ -1688,6 +1762,88 @@ mod tests {
     #[test]
     fn 两帧同尺寸就放行去比() {
         assert!(pair_guard(Some((2524, 54)), Some((2524, 54)), (1, 1)).is_none());
+    }
+
+    #[test]
+    fn 空白帧只有全零才算() {
+        assert!(all_zero(&[0u8; 16]), "全 0 要判空白");
+        // 一个字节非 0 就不是空白：玻璃面板可能均色，但不会恰好每个字节都是 0。
+        let mut one = [0u8; 16];
+        one[7] = 1;
+        assert!(!all_zero(&one), "只有一个字节非 0 不算空白");
+        assert!(!all_zero(&[3u8; 16]), "全同色但非 0 不算空白");
+        assert!(!all_zero(&[]), "空切片没有可判的内容，不算空白帧");
+    }
+
+    #[test]
+    fn 六种抓帧失败各有各的说法() {
+        let all = [
+            CaptureFail::Rect,
+            CaptureFail::Size,
+            CaptureFail::Dc,
+            CaptureFail::Paint,
+            CaptureFail::Lines,
+            CaptureFail::Blank,
+        ];
+        let texts: Vec<&str> = all.iter().map(|f| f.why()).collect();
+        for (i, a) in texts.iter().enumerate() {
+            assert!(!a.is_empty(), "第 {i} 种没有说法");
+            for (j, b) in texts.iter().enumerate() {
+                if i != j {
+                    assert_ne!(a, b, "第 {i} 与第 {j} 种说法一样");
+                }
+            }
+        }
+        // 空白帧的说法必须点到「0」，别让人以为是没打印
+        assert!(CaptureFail::Blank.why().contains("0"));
+    }
+
+    #[test]
+    fn 抓帧失败行带次数与原因() {
+        let line = capture_fail_line(CaptureFail::Blank, 5);
+        assert!(line.contains("5 次"), "{line}");
+        assert!(line.contains(CaptureFail::Blank.why()), "{line}");
+    }
+
+    #[test]
+    fn 两次都没抓到要写出各自原因() {
+        let v = pair_guard_why(
+            None,
+            None,
+            (5, 5),
+            (Some(CaptureFail::Blank), Some(CaptureFail::Paint)),
+        )
+        .expect("没帧要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("都没抓到帧"), "{why}");
+                assert!(why.contains("5 / 5"), "{why}");
+                assert!(why.contains(CaptureFail::Blank.why()), "{why}");
+                assert!(why.contains(CaptureFail::Paint.why()), "{why}");
+                // 两侧原因都带了，就不许再写那句两选一的含糊话
+                assert!(!why.contains("或 `GetDIBits`"), "别退回含糊话：{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn 只抓到一帧也要说没拿到那侧的原因() {
+        let v = pair_guard_why(
+            Some((2524, 54)),
+            None,
+            (1, 5),
+            (None, Some(CaptureFail::Blank)),
+        )
+        .expect("一帧要拦");
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("只抓到一帧"), "{why}");
+                assert!(why.contains(CaptureFail::Blank.why()), "{why}");
+                assert!(why.contains("2524×54"), "{why}");
+            }
+            other => panic!("不该判 {other:?}"),
+        }
     }
 
     #[test]

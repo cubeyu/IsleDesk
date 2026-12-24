@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SendMessageW, SetProcessDPIAware, DI_NORMAL, HICON, WM_MOUSEMOVE,
 };
 
-use crate::judge::{self, PidStop, SystemBattery, WifiLink};
+use crate::judge::{self, CaptureFail, PidStop, SystemBattery, WifiLink};
 use crate::timing::{Stop, WidthRun};
 
 // windows-sys 0.101 把 PrintWindow 放在 Storage::Xps 下，这里自己声明（见模块文档第 4 条）。
@@ -189,24 +189,25 @@ pub unsafe fn mouse_move(hwnd: HWND, x: i32, y: i32) {
 
 /// 抓一帧：`PrintWindow(hwnd, hdc, 2)`（`PW_RENDERFULLCONTENT`）。
 ///
-/// 返回 `None` 的三种情形都真的见过：窗口还没画过（刚 Show 完）、被 DWM 判为不可见、
-/// `GetDIBits` 回来 0 行。**所以调用方要用 [`capture_stable`]**。
+/// 失败交 [`CaptureFail`] 而不是 `None`：六条失败路径在真机上指向完全不同的下一步（见
+/// `CaptureFail` 的各个变体）。**其中一条特别要紧**：`PrintWindow` 说成功、`GetDIBits` 也给了
+/// 满行数，但整幅全是 0 —— 那是 `CaptureFail::Blank`，不是一帧「没动的画面」。
 ///
 /// # Safety
 /// 同 [`window_pid`]。
-pub unsafe fn capture(hwnd: HWND) -> Option<Frame> {
+pub unsafe fn capture(hwnd: HWND) -> Result<Frame, CaptureFail> {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
         if GetWindowRect(hwnd, &mut rc) == 0 {
-            return None;
+            return Err(CaptureFail::Rect);
         }
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
         if w <= 0 || h <= 0 {
-            return None;
+            return Err(CaptureFail::Size);
         }
         let screen: HDC = GetDC(std::ptr::null_mut());
         if screen.is_null() {
-            return None;
+            return Err(CaptureFail::Dc);
         }
         let mem: HDC = CreateCompatibleDC(screen);
         let bmp: HBITMAP = CreateCompatibleBitmap(screen, w, h);
@@ -237,10 +238,16 @@ pub unsafe fn capture(hwnd: HWND) -> Option<Frame> {
         DeleteObject(bmp as HGDIOBJ);
         DeleteDC(mem);
         ReleaseDC(std::ptr::null_mut(), screen);
-        if lines <= 0 {
-            return None;
+        if painted == 0 {
+            return Err(CaptureFail::Paint);
         }
-        Some(Frame {
+        if lines <= 0 {
+            return Err(CaptureFail::Lines);
+        }
+        if judge::all_zero(&buf) {
+            return Err(CaptureFail::Blank);
+        }
+        Ok(Frame {
             width: w,
             height: h,
             bgra: buf,
@@ -248,24 +255,26 @@ pub unsafe fn capture(hwnd: HWND) -> Option<Frame> {
     }
 }
 
-/// 抓一帧，最多试 `tries` 次，每次间隔 120 ms。返回 `(帧, 实际用了几次)`。
+/// 抓一帧，最多试 `tries` 次，每次间隔 120 ms。返回 `(结果, 实际用了几次)`。
 ///
 /// 空白帧 / 0 行是第一次真跑最可能挂的地方：窗口刚起来还没进第一次 `WM_PAINT`，
 /// `PrintWindow` 会「成功」但内容全 0，`GetDIBits` 也可能回 0。重试次数要如实报出去，
-/// 不许把「试了 5 次才拿到」写成「一次拿到」。
+/// 不许把「试了 5 次才拿到」写成「一次拿到」；全试完也没拿到时，交最后一次失败的原因。
 ///
 /// # Safety
 /// 同 [`window_pid`]。
-pub unsafe fn capture_stable(hwnd: HWND, tries: u32) -> (Option<Frame>, u32) {
+pub unsafe fn capture_stable(hwnd: HWND, tries: u32) -> (Result<Frame, CaptureFail>, u32) {
     let mut attempt = 0;
+    let mut last = CaptureFail::Rect; // 占位：`tries` 为 0 时不会进循环，调用方一律给 5
     while attempt < tries {
         attempt += 1;
-        if let Some(f) = unsafe { capture(hwnd) } {
-            return (Some(f), attempt);
+        match unsafe { capture(hwnd) } {
+            Ok(f) => return (Ok(f), attempt),
+            Err(fail) => last = fail,
         }
         std::thread::sleep(std::time::Duration::from_millis(120));
     }
-    (None, attempt)
+    (Err(last), attempt)
 }
 
 /// 按 `interval_ms` 一拍采窗口宽，采 `samples` 次（给时序判定用）。

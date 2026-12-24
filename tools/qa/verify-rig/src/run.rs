@@ -30,6 +30,23 @@ pub const SURFACES: [&str; 4] = [
 /// 岛收起 / 展开的物理宽度（144 dpi 下 128 / 320 DIP）——与判定侧同源，不在这里写第二份。
 pub use verify_rig::timing::ISLAND_REST_W;
 
+/// 一次抓帧的结果：`Ok(帧)`，或者「为什么没成」的那一种原因。
+type Shot = Result<evidence::Frame, judge::CaptureFail>;
+
+/// 一次抓帧的账：成功写试了几次、拿到多大；失败直接把原因念出来。
+///
+/// 原来无论成败都只写「用了 N 次尝试」，`N` 顶到重试上限时读的人还得自己去猜是没画、
+/// 还是句柄没了。六种原因各有各的下一步，证据行不替人猜。
+fn shot_line(what: &str, shot: &Shot, tries: u32) -> String {
+    match shot {
+        Ok(f) => format!(
+            "{what}抓帧：用了 {tries} 次尝试（{}×{}）",
+            f.width, f.height
+        ),
+        Err(fail) => format!("{what}抓帧：{}", judge::capture_fail_line(*fail, tries)),
+    }
+}
+
 pub struct Args {
     pub which: Vec<String>,
     pub evidence_dir: PathBuf,
@@ -160,16 +177,23 @@ fn check_b(args: &Args) -> Report {
         }
     };
     let (first, tries1) = unsafe { evidence::capture_stable(hwnd, 5) };
-    evidence.push(format!("第一次抓帧：用了 {tries1} 次尝试"));
+    evidence.push(shot_line("第一次", &first, tries1));
     std::thread::sleep(std::time::Duration::from_millis(400));
     let (second, tries2) = unsafe { evidence::capture_stable(hwnd, 5) };
-    evidence.push(format!("第二次抓帧：用了 {tries2} 次尝试"));
-    // 「一次没抓到 / 只抓到一帧 / 两帧尺寸不同」三件事分开说，别都落进「抓帧失败」一句。
-    let size = |f: &Option<evidence::Frame>| f.as_ref().map(|f| (f.width as u32, f.height as u32));
-    let verdict = match judge::pair_guard(size(&first), size(&second), (tries1, tries2)) {
+    evidence.push(shot_line("第二次", &second, tries2));
+    // 「一次没抓到 / 只抓到一帧 / 两帧尺寸不同」三件事分开说，别都落进「抓帧失败」一句；
+    // 没抓到的那一侧还要说清是六种原因里的哪一种。
+    let size = |f: &Shot| f.as_ref().ok().map(|f| (f.width as u32, f.height as u32));
+    let fail = |f: &Shot| f.as_ref().err().copied();
+    let verdict = match judge::pair_guard_why(
+        size(&first),
+        size(&second),
+        (tries1, tries2),
+        (fail(&first), fail(&second)),
+    ) {
         Some(v) => v,
         None => match (&first, &second) {
-            (Some(a), Some(b)) => {
+            (Ok(a), Ok(b)) => {
                 let (w, h) = (a.width, a.height);
                 match judge::frame_delta(&a.bgra, &b.bgra) {
                     Some((changed, max)) => {
