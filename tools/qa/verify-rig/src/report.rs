@@ -311,37 +311,81 @@ pub fn read_note(what: &str, path: &Path, e: &std::io::Error) -> String {
     }
 }
 
-/// 读一份落盘日志，并告诉调用方**文件到底在不在**。
+/// 「屏上那一侧」的日志读到了没有 —— 三种来路分开记。
 ///
-/// 判定层要分开「文件不存在」与「文件在、但没有完整行」：前者是路径或产品的问题，
-/// 后者才是「真的没点过」。两种都判未核实，但对人说的时候不是一件事。
-fn read_log_tracked(
+/// ① ② ④ 三条判定都要读产品自己落的盘（媒体读数 / 顶栏读数行）。以前它们只取正文
+/// （[`read_log`]），把「没给路径」与「给了读不到」都压成空串：判定层拿不到行，于是说成
+/// 「岛没交代过屏上两行」「顶栏是不是没设 `ISLED_READOUT_LOG`」—— 把**没测到**说成**没做**。
+/// 现在读的一侧把来路一起交给判定侧，判定侧先问 [`ScreenLog::why`]。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScreenLog {
+    /// 没给路径：开关没传，环境变量也没设。
+    Missing { env: String },
+    /// 给了路径，读不到。`note` 就是 [`read_note`] 那一句（不存在 / 没权限 / 别的错）。
+    Unreadable { note: String },
+    /// 读到了：正文照交。
+    Read(String),
+}
+
+impl ScreenLog {
+    /// 正文；没读到时是空串（判定侧不该拿它去判）。
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Read(t) => t,
+            _ => "",
+        }
+    }
+
+    /// 读到了没有。
+    pub fn ok(&self) -> bool {
+        matches!(self, Self::Read(_))
+    }
+
+    /// 读不到时那句「这一项为什么判不了」；读到了返回 `None`，调用方照常往下走。
+    ///
+    /// `head` 是被卡住的那项，`not_equal` 是要当场否掉的误读。两个都由调用方给：
+    /// ① 否掉「岛上没画」、② 否掉「按下去没反应」、④ 否掉「顶栏三枚没画」——
+    /// 同一句模板，三处各说各自的。
+    pub fn why(&self, head: &str, not_equal: &str) -> Option<String> {
+        match self {
+            Self::Read(_) => None,
+            Self::Missing { env } => Some(format!(
+                "{head}：这一路一份日志都没拿到（`{env}` 未设、也没传路径）—— \
+                 这不等于{not_equal}，先把这一路打开再跑"
+            )),
+            Self::Unreadable { note } => Some(format!(
+                "{head}：{note} —— 这不等于{not_equal}，先把路径对一遍"
+            )),
+        }
+    }
+}
+
+/// 读一份「屏上那一侧」的日志，并把来路一起交给调用方。
+pub fn read_screen(
     path: Option<&Path>,
     what: &str,
     env: &str,
     evidence: &mut Vec<String>,
-) -> (String, bool) {
+) -> ScreenLog {
     match path {
         None => {
             evidence.push(format!("{what}没给（`{env}` 未设、也没传路径）"));
-            (String::new(), false)
+            ScreenLog::Missing {
+                env: env.to_string(),
+            }
         }
         Some(p) => match std::fs::read_to_string(p) {
             Ok(text) => {
                 evidence.push(format!("{what} {}", p.display()));
-                (text, true)
+                ScreenLog::Read(text)
             }
             Err(e) => {
-                evidence.push(read_note(what, p, &e));
-                (String::new(), false)
+                let note = read_note(what, p, &e);
+                evidence.push(note.clone());
+                ScreenLog::Unreadable { note }
             }
         },
     }
-}
-
-/// 读一份落盘日志：没给路径 / 读不了都只记一行证据、交空串（判定侧会判未核实）。
-pub fn read_log(path: Option<&Path>, what: &str, env: &str, evidence: &mut Vec<String>) -> String {
-    read_log_tracked(path, what, env, evidence).0
 }
 
 /// 读系统侧快照文件；拿不到时把原因说成一句能照着做的话。
@@ -399,13 +443,13 @@ fn snapshot_line_why(what: &str, text: &str, dump: &str, evidence: &mut Vec<Stri
 /// 这里只负责把两个文件读进来、把摘要打出来。
 pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>) -> Report {
     let mut evidence = Vec::new();
-    let (transport, transport_ok) = read_log_tracked(
+    let transport = read_screen(
         transport_path,
         "传输指令文件",
         transport_log::LOG_ENV,
         &mut evidence,
     );
-    let (media, _media_ok) = read_log_tracked(
+    let media = read_screen(
         media_path,
         "媒体读数文件",
         media_log::LOG_ENV,
@@ -414,7 +458,7 @@ pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>)
 
     // 传输指令文件读不到时，判定的前提就不成立：这时再说「没有一条完整行（没点过 / 被别的
     // 进程写过）」是冤枉人 —— 真正的原因是路径不对，或产品这一路从没写过。分开说。
-    if !transport_ok {
+    if !transport.ok() {
         return Report {
             name: "T 传输".to_string(),
             verdict: Verdict::Unverified {
@@ -425,8 +469,10 @@ pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>)
             evidence,
         };
     }
+    let transport = transport.text();
 
-    match crate::transport::last_accepted(&transport) {
+    let accepted = crate::transport::last_accepted(transport);
+    match accepted {
         Some((ms, line)) => evidence.push(format!(
             "取最后一次 accepted 的指令（t={ms}）：cmd={} result={} hr={:?}",
             line.cmd.word(),
@@ -435,7 +481,7 @@ pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>)
         )),
         None => evidence.push("传输指令文件里没有一行 accepted".to_string()),
     }
-    if let Some((ms, line)) = media_log::last(&media) {
+    if let Some((ms, line)) = media_log::last(media.text()) {
         evidence.push(format!(
             "媒体读数最后一行（t={ms}）：state={} line1={} ratio={:?}",
             line.state.word(),
@@ -444,12 +490,25 @@ pub fn check_transport(transport_path: Option<&Path>, media_path: Option<&Path>)
         ));
     }
 
-    let verdict = crate::transport::reaction_verdict(&transport, &media);
+    // 媒体读数读不到：② 的观察窗就没了一半。这一手确实被接受过时先把「没测到 ≠ 没反应」
+    // 说清；一手都没被接受时「没点过」才是主句，那句话交给 reaction_verdict 去说。
+    if accepted.is_some() {
+        if let Some(why) = media.why("② 还判不了", "「按下去没反应」") {
+            return Report {
+                name: "T 传输".to_string(),
+                verdict: Verdict::unverified(why),
+                evidence,
+            };
+        }
+    }
+    let media = media.text();
+
+    let verdict = crate::transport::reaction_verdict(transport, media);
     evidence.push(format!("② 对账：{} {}", verdict.label(), detail(&verdict)));
 
     // ② 问的是「三枚传输按钮是否真控制住」。只看最后被接受的那一手，只按播放暂停就能判绿，
     // 上一首 / 下一首一次没测也跟着绿 —— 逐手各记一本账，缺哪手点名。
-    let cov = crate::transport::coverage_of(&transport, &media);
+    let cov = crate::transport::coverage_of(transport, media);
     evidence.push(cov.line());
     let cover = crate::transport::coverage_verdict(&cov);
     evidence.push(format!("② 覆盖判定：{} {}", cover.label(), detail(&cover)));
@@ -518,13 +577,13 @@ pub fn check_media_against(
     snap: &system_media::Snapshot,
     mut evidence: Vec<String>,
 ) -> Report {
-    let media = read_log(
+    let media = read_screen(
         media_path,
         "媒体读数文件",
         media_log::LOG_ENV,
         &mut evidence,
     );
-    if let Some((ms, line)) = media_log::last(&media) {
+    if let Some((ms, line)) = media_log::last(media.text()) {
         evidence.push(format!(
             "媒体读数最后一行（t={ms}）：state={} ratio={:?} line1={} line2={:?}",
             line.state.word(),
@@ -533,12 +592,22 @@ pub fn check_media_against(
             line.line2
         ));
     }
+    // 媒体读数读不到时「一条完整行都没有」是冤枉人：那份文件可能压根没打开。先说读不到，
+    // 别让 ① 的对账与覆盖面替一份打不开的文件判产品没画。
+    if let Some(why) = media.why("① 还判不了", "「岛上没画媒体两行」") {
+        return Report {
+            name: "M 媒体".to_string(),
+            verdict: Verdict::unverified(why),
+            evidence,
+        };
+    }
+    let media = media.text();
     let system = crate::media::system_of_snapshot(snap);
-    let verdict = crate::media::media_log_verdict(&media, snap.taken_ms, &system);
+    let verdict = crate::media::media_log_verdict(media, snap.taken_ms, &system);
     evidence.push(format!("① 对账：{} {}", verdict.label(), detail(&verdict)));
     // 单拍对上不等于判据过：① 要的是「暂停 / 切歌 / 直播流」三种情形都真出现过。
     // 只放一首歌循环，最后一拍当然对得上 —— 那样整条绿等于把没测的三样一起判过了。
-    let cov = crate::media::coverage_of(&media);
+    let cov = crate::media::coverage_of(media);
     evidence.push(format!(
         "① 覆盖：共 {} 行（带曲目 {} / 曲目 {} 首 / 暂停 {} / 没画条 {}）",
         cov.total,
@@ -623,8 +692,8 @@ pub fn check_readout_against(
     mem_external: Option<f64>,
     mut evidence: Vec<String>,
 ) -> Report {
-    let screen_text = read_log(readout_path, "读数文件", readout::LOG_ENV, &mut evidence);
-    let line = readout::last(&screen_text);
+    let screen_log = read_screen(readout_path, "读数文件", readout::LOG_ENV, &mut evidence);
+    let line = readout::last(screen_log.text());
     if let Some((ms, r)) = &line {
         evidence.push(format!(
             "屏上读数（t={ms}）：power={} volume={} wifi={}",
@@ -645,7 +714,13 @@ pub fn check_readout_against(
     ));
     // 行龄按「快照时刻」算，不按此刻：离线判读时那一行与快照是同一段时间里的两份记录，
     // 拿运行判定的机器时钟去减，只会把一份好证据判成过期。
-    let readout_verdict = crate::judge::readout_verdict(screen.as_ref(), &system, snap.taken_ms);
+    //
+    // 读数行读不到时，别让「顶栏三读数」这条去说「没读到读数行 / 是不是没设 ENV」——
+    // 那是把「文件打不开」说成「产品没写」。内存那条独立成项，照样判。
+    let readout_verdict = match screen_log.why("④ 还判不了", "「顶栏三枚没画」") {
+        Some(why) => Verdict::unverified(why),
+        None => crate::judge::readout_verdict(screen.as_ref(), &system, snap.taken_ms),
+    };
     evidence.push(format!(
         "顶栏三读数：{} {}",
         readout_verdict.label(),
@@ -964,6 +1039,131 @@ mod tests {
         assert!(why.contains("是空的"), "{why}");
         assert!(!why.contains("一条完整行都没有"), "{why}");
         assert!(!why.contains("没给"), "{why}");
+    }
+
+    /// 屏上那一侧的日志：没给路径 / 给了读不到 / 读到了，三种来路各说各的。
+    #[test]
+    fn 屏上一侧日志三种来路分开说() {
+        let dir = temp_dir("side-three");
+        let mut ev: Vec<String> = Vec::new();
+
+        let none = read_screen(None, "媒体读数文件", "ISLED_MEDIA_LOG", &mut ev);
+        assert!(!none.ok());
+        let why = none
+            .why("① 还判不了", "「岛上没画媒体两行」")
+            .expect("没给也要说");
+        assert!(why.contains("ISLED_MEDIA_LOG"), "要点名是哪一路：{why}");
+        assert!(!why.contains("不存在"), "没给不是路径错：{why}");
+
+        let gone = read_screen(
+            Some(&dir.join("nope.log")),
+            "媒体读数文件",
+            "ISLED_MEDIA_LOG",
+            &mut ev,
+        );
+        assert!(!gone.ok());
+        let why = gone
+            .why("① 还判不了", "「岛上没画媒体两行」")
+            .expect("读不到也要说");
+        assert!(why.contains("不存在"), "{why}");
+        assert!(!why.contains("未设"), "路径错不是没开这一路：{why}");
+
+        let p = dir.join("ok.log");
+        std::fs::write(&p, "t=1\tstate=playing\tratio=—\tline1=晴天\tline2=—\n").expect("写日志");
+        let ok = read_screen(Some(&p), "媒体读数文件", "ISLED_MEDIA_LOG", &mut ev);
+        assert!(ok.ok());
+        assert!(ok.text().contains("晴天"), "{}", ok.text());
+        assert_eq!(ok.why("① 还判不了", "「岛上没画」"), None);
+        assert_eq!(ev.len(), 3, "{ev:?}");
+    }
+
+    /// ①：媒体读数文件读不到时，别把结论说成「岛上没画媒体两行」。
+    #[test]
+    fn 媒体读数文件读不到时不说成岛上没画() {
+        let dir = temp_dir("m-media-gone");
+        let snap = dir.join("snap.tsv");
+        std::fs::write(
+            &snap,
+            "t=1700\tstate=playing\tpos=30.00\tdur=120.00\ttitle=晴天\tartist=周杰伦\talbum=—\n",
+        )
+        .expect("写快照");
+        let media = dir.join("nope-media.log");
+        let r = check_media(Some(&media), Some(&snap));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("媒体读数文件"), "{why}");
+        assert!(why.contains("不存在"), "{why}");
+        assert!(!why.contains("没画过"), "路径问题不能说成屏上没画：{why}");
+        assert!(!why.contains("被别的进程写过"), "{why}");
+        assert!(why.contains("不等于"), "要把误读当场否掉：{why}");
+    }
+
+    /// ②：传输日志有被接受的指令，但媒体读数读不到 —— 别判成「按下去没反应」。
+    #[test]
+    fn 媒体读数文件读不到时不说成按下去没反应() {
+        let dir = temp_dir("t-media-gone");
+        let tr = dir.join("transport.log");
+        std::fs::write(&tr, "t=1000\tcmd=toggle\tresult=accepted\thr=—\n").expect("写传输");
+        let media = dir.join("nope-media.log");
+        let r = check_transport(Some(&tr), Some(&media));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("媒体读数文件"), "{why}");
+        assert!(why.contains("不存在"), "{why}");
+        assert!(!why.contains("岛上没画"), "{why}");
+        assert!(why.contains("按下去没反应"), "要把误读当场否掉：{why}");
+    }
+
+    /// ④：读数文件给了但读不到 —— 别再说成「顶栏是不是没设 ENV / 没写读数行」。
+    /// 内存那一条独立成项，读到快照就该照常判。
+    #[test]
+    fn 读数文件读不到时不说成没设环境变量() {
+        let dir = temp_dir("d-readout-gone");
+        let sys = dir.join("rd.tsv");
+        std::fs::write(&sys, "t=1700\tpower=61\tvolume=42\twifi=up\tmem=61.5\n").expect("写快照");
+        let screen = dir.join("nope-readout.log");
+        let r = check_readout(Some(&screen), Some(&sys), Some(61.5));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("读数文件"), "{why}");
+        assert!(why.contains("不存在"), "{why}");
+        assert!(
+            !why.contains("没读到读数行"),
+            "别把打不开说成屏上没写：{why}"
+        );
+        assert!(why.contains("不等于"), "{why}");
+        assert!(
+            r.evidence.iter().any(|l| l.contains("内存：PASS")),
+            "内存那一条要照常判：{:?}",
+            r.evidence
+        );
+    }
+
+    /// 文件读到了、只是一行都没有 —— 这时「没画过」才是真话，口径没被一刀切。
+    #[test]
+    fn 媒体读数文件在但一行都没有仍照实说没画过() {
+        let dir = temp_dir("m-media-empty");
+        let snap = dir.join("snap.tsv");
+        std::fs::write(
+            &snap,
+            "t=1700\tstate=playing\tpos=30.00\tdur=120.00\ttitle=晴天\tartist=周杰伦\talbum=—\n",
+        )
+        .expect("写快照");
+        let media = dir.join("empty-media.log");
+        std::fs::write(&media, "").expect("写空文件");
+        let r = check_media(Some(&media), Some(&snap));
+        let why = match &r.verdict {
+            Verdict::Unverified { why } => why.clone(),
+            other => panic!("应当未核实：{}", detail(other)),
+        };
+        assert!(why.contains("没有一条完整行"), "{why}");
+        assert!(!why.contains("不存在"), "文件是在的：{why}");
     }
 
     /// 三种读不到要分开说：不存在 / 没权限 / 别的错。措辞不考，考的是别混成一句。
