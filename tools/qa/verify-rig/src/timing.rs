@@ -47,6 +47,50 @@ pub fn drift_px(rest: u32, expand: u32) -> u32 {
     expand.saturating_sub(rest) / DRIFT_DIVISOR
 }
 
+/// 宽口径的基准 dpi：上面两个宽度常数**只在 144 dpi 下成立**。
+///
+/// 产品是按 DPI 缩放算窗口宽的（`isle_core::island::Metrics::for_dpi`），128 / 320 DIP 在 96 dpi
+/// 的机器上是 128 / 320 px，不是 192 / 480。真机若是 100%（96 dpi），拿 480 去量永远量不上 ——
+/// 那是**尺子不对**，不是「岛没展开」。
+pub const WIDTH_BASE_DPI: u32 = 144;
+
+/// 岛静息 / 展开的 DIP 宽（与 `isle_core::tokens::size::ISLAND_W` / `ISLAND_W_EXPANDED` 同值）。
+pub const ISLAND_REST_DIP: u32 = 128;
+/// 见 [`ISLAND_REST_DIP`]。
+pub const ISLAND_EXPAND_DIP: u32 = 320;
+
+/// `dpi` 下岛的两个宽度：`(静息, 展开)`。
+///
+/// 换算直接走 `isle_core::input::dip_to_px`（产品自己那一份，含 dpi 下限 96 与四舍五入），
+/// 不在这里写第二套规则。144 dpi 时逐值等于 [`ISLAND_REST_W`] / [`ISLAND_EXPAND_W`]（有单测钉住）；
+/// 别的 dpi 按比例给，好让「尺子不对」时能把**应然值**读出来，而不是只说一句「量不上」。
+pub fn island_widths(dpi: u32) -> (u32, u32) {
+    let px = |dip: u32| isle_core::input::dip_to_px(dip as f32, dpi) as u32;
+    (px(ISLAND_REST_DIP), px(ISLAND_EXPAND_DIP))
+}
+
+/// 宽口径闸：dpi 不是 [`WIDTH_BASE_DPI`] 就不许拿 192 / 480 判 C 项。
+///
+/// 与 `enum_guard` / `pid_guard` / `wait_guard` / `run_guard` 同一族：`Some(v)` 表示这一项
+/// **判不了**，`v` 是要原样交出去的结论（一律 `Unverified`，不是 `Fail`）。
+///
+/// `None`（读不到 dpi）也拦：读不到就不知道这一台上 192 / 480 还成不成立，那同样是尺子不明。
+pub fn dpi_guard(dpi: Option<u32>) -> Option<Verdict> {
+    match dpi {
+        Some(WIDTH_BASE_DPI) => None,
+        Some(d) => {
+            let (rest, expand) = island_widths(d);
+            Some(Verdict::unverified(format!(
+                "系统 dpi = {d}，不是 {WIDTH_BASE_DPI}：这一台岛的宽应是 {rest} / {expand} px，\
+                 {ISLAND_REST_W} / {ISLAND_EXPAND_W} 这两个数在这台上不成立，本条不按宽判"
+            )))
+        }
+        None => Some(Verdict::unverified(format!(
+            "读不到系统 dpi：不知道这一台的岛宽是不是 {ISLAND_REST_W} / {ISLAND_EXPAND_W} px，本条不按宽判"
+        ))),
+    }
+}
+
 /// 采样段。四段对应 ③ 的四条判据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seg {
@@ -1704,5 +1748,60 @@ mod tests {
             ev.iter().any(|l| l.contains("窗 0…80 ms 内 3 拍")),
             "{ev:?}"
         );
+    }
+
+    #[test]
+    fn 宽口径基准那一档逐值等于两个常数() {
+        assert_eq!(
+            island_widths(WIDTH_BASE_DPI),
+            (ISLAND_REST_W, ISLAND_EXPAND_W),
+            "基准档必须与 {ISLAND_REST_W} / {ISLAND_EXPAND_W} 逐值相等，否则闸自己就先错了"
+        );
+    }
+
+    #[test]
+    fn 四档_dpi_的岛宽() {
+        // 产品自己那套换算：128/320 DIP × dpi/96。
+        assert_eq!(island_widths(96), (128, 320));
+        assert_eq!(island_widths(120), (160, 400));
+        assert_eq!(island_widths(144), (192, 480));
+        assert_eq!(island_widths(192), (256, 640));
+        // 非整档：110 dpi 下 128×110/96 = 146.67 → 147。
+        assert_eq!(island_widths(110), (147, 367));
+    }
+
+    #[test]
+    fn 岛宽与产品那一份逐档相等() {
+        // 尺子不能自己有一套：直接对产品 `Metrics::for_dpi` 的胶囊宽 / 展开宽校。
+        for dpi in [96u32, 120, 144, 168, 192] {
+            let m = isle_core::island::Metrics::for_dpi(dpi);
+            assert_eq!(
+                island_widths(dpi),
+                (m.w_capsule as u32, m.w_expanded as u32),
+                "dpi={dpi} 与产品算出来的宽不一致"
+            );
+        }
+    }
+
+    #[test]
+    fn 基准_dpi_不拦() {
+        assert!(dpi_guard(Some(WIDTH_BASE_DPI)).is_none());
+    }
+
+    #[test]
+    fn 别的_dpi_拦下来并给出应然宽() {
+        let v = dpi_guard(Some(96)).expect("96 dpi 必须拦");
+        assert!(!v.is_pass(), "尺子不对不许判绿");
+        let why = v.why();
+        assert!(why.contains("96"), "{why}");
+        assert!(why.contains("128 / 320"), "{why}");
+        assert!(!why.contains("岛没展开"), "别把尺子问题说成产品问题：{why}");
+    }
+
+    #[test]
+    fn 读不到_dpi_也拦() {
+        let v = dpi_guard(None).expect("读不到也要拦");
+        assert!(!v.is_pass());
+        assert!(v.why().contains("读不到系统 dpi"), "{v:?}");
     }
 }

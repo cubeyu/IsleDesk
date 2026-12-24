@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use verify_rig::evidence;
 use verify_rig::judge;
 use verify_rig::report::{self, Report, Verdict};
+use verify_rig::timing;
 
 /// 四表面的窗口类名（GPU 上真出现的名字，见各 crate 的 `RegisterClassW`）。
 pub const SURFACES: [&str; 4] = [
@@ -219,6 +220,27 @@ fn check_b(args: &Args) -> Report {
 
 fn check_c(_args: &Args) -> Report {
     let mut evidence = Vec::new();
+    // 先过尺子闸：`ISLAND_REST_W` / `ISLAND_EXPAND_W` 只在 144 dpi 下成立，产品是按 dpi 缩放算宽
+    // 的（128 / 320 DIP）。96 dpi 的机器上岛就是 128 / 320 px，拿 480 去量永远量不上 —— 那是尺子
+    // 不对，不是「岛没展开」。所以 dpi 不对就**不采也不判**，只把应然宽交出去。
+    let dpi = evidence::system_dpi();
+    evidence.push(match dpi {
+        Some(d) => format!("系统 dpi：{d}（宽口径基准 {}）", timing::WIDTH_BASE_DPI),
+        None => "系统 dpi：读不到".to_string(),
+    });
+    if let Some(v) = timing::dpi_guard(dpi) {
+        if let Some(d) = dpi {
+            let (rest, expand) = timing::island_widths(d);
+            evidence.push(format!(
+                "按 {d} dpi 这一台岛的宽应是 {rest} / {expand} px；本次不注入、不采样"
+            ));
+        }
+        return Report {
+            name: "C 时序".to_string(),
+            verdict: v,
+            evidence,
+        };
+    }
     let wait = evidence::wait_for_window("IsleDeskIslandSurface", 3_000);
     evidence.push(format!(
         "等 IsleDeskIslandSurface：{} 轮，其中 {} 轮枚举没走完",

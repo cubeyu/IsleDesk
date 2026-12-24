@@ -30,6 +30,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DrawIconEx, EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
@@ -357,6 +358,18 @@ pub fn dpi_aware() {
     unsafe {
         SetProcessDPIAware();
     }
+}
+
+/// 系统 dpi（主监视器）。
+///
+/// **必须在 [`dpi_aware`] 之后调**：进程还是 dpi-unaware 时 `GetDpiForSystem` 一律回 96，
+/// 真机 144 会被读成 96 —— 这正是 `apps.rs` 里记的「诊断说 96、实际是 144」那个坑。
+///
+/// 读不到（返回 0）交 `None`：判定侧 [`crate::timing::dpi_guard`] 会把「读不到」与「不是 144」
+/// 分开说，都不许当成「尺子对」。
+pub fn system_dpi() -> Option<u32> {
+    let d = unsafe { GetDpiForSystem() };
+    (d > 0).then_some(d)
 }
 
 // ---------------------------------------------------------------------------
