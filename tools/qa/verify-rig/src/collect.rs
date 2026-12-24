@@ -780,14 +780,14 @@ mod tests {
             Line::new(5_008, Witness::Enter),
             Line::new(5_035, Witness::Leave),
         ];
-        let composed = compose::compose(&beats, &witness, &pl.windows).expect("合成");
+        let composed = compose::compose(&beats, &witness, &pl.windows, None).expect("合成");
         let tracks = timing::tracks(&composed.text).expect("采样文本能解");
         let ex = tracks
             .iter()
             .find(|t| t.seg() == Some(Seg::Expand))
             .expect("展开段");
         assert!(
-            timing::expand_track_verdict(ex).is_pass(),
+            timing::expand_track_verdict(ex, timing::Widths::base()).is_pass(),
             "停够久该在预算内到宽 480：{}",
             composed.text
         );
@@ -796,7 +796,7 @@ mod tests {
             .find(|t| t.seg() == Some(Seg::Sweep))
             .expect("划过段");
         assert!(
-            timing::sweep_verdict(sw, ISLAND_REST_W, ISLAND_EXPAND_W).is_pass(),
+            timing::sweep_verdict(sw, timing::Widths::base()).is_pass(),
             "停留 27 ms 划过，宽度一次没越过静息宽：{}",
             composed.text
         );

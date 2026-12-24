@@ -69,6 +69,39 @@ pub fn island_widths(dpi: u32) -> (u32, u32) {
     (px(ISLAND_REST_DIP), px(ISLAND_EXPAND_DIP))
 }
 
+/// 判一整套时序要用的两个宽度：静息 / 展开（物理像素）。
+///
+/// 判定层的每条判据都以这两个数为尺子，尺子必须跟着**采样的那一台**走：采集文件里带
+/// `# dpi=<n>` 头，判官按那个 dpi 换算，于是「采集在 Windows 上、判定在 Linux 上」也能对上口径。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widths {
+    /// 静息宽（px）。
+    pub rest: u32,
+    /// 展开宽（px）。
+    pub expand: u32,
+}
+
+impl Widths {
+    /// 144 dpi 基准那一档，逐值等于 [`ISLAND_REST_W`] / [`ISLAND_EXPAND_W`]。
+    pub const fn base() -> Self {
+        Self {
+            rest: ISLAND_REST_W,
+            expand: ISLAND_EXPAND_W,
+        }
+    }
+
+    /// 某个 dpi 下的两个宽度，换算走 [`island_widths`]。
+    pub fn for_dpi(dpi: u32) -> Self {
+        let (rest, expand) = island_widths(dpi);
+        Self { rest, expand }
+    }
+
+    /// `Some(dpi)` 按 dpi 换算，`None` 退回基准档（调用方负责把那句「没读到 dpi，按基准判」说出去）。
+    pub fn of(dpi: Option<u32>) -> Self {
+        dpi.map(Self::for_dpi).unwrap_or_else(Self::base)
+    }
+}
+
 /// 宽口径闸：dpi 不是 [`WIDTH_BASE_DPI`] 就不许拿 192 / 480 判 C 项。
 ///
 /// 与 `enum_guard` / `pid_guard` / `wait_guard` / `run_guard` 同一族：`Some(v)` 表示这一项
@@ -338,20 +371,18 @@ pub fn run_guard(run: &WidthRun) -> Option<Verdict> {
 ///
 /// 计时是从第一拍起算的。第一拍就已经满宽时，这段里根本没有「窄 → 宽」的过程，
 /// 那个「0 ms 到宽」不是量出来的，不能当通过：采样起手晚了（或指针本来就在窗口里）。
-pub fn expand_start_seen(samples: &[(u32, u32)]) -> bool {
-    match judge::first_at_least(samples, ISLAND_EXPAND_W) {
+pub fn expand_start_seen(samples: &[(u32, u32)], expand: u32) -> bool {
+    match judge::first_at_least(samples, expand) {
         None => false,
-        Some(at) => samples
-            .iter()
-            .any(|(ms, w)| *ms < at && *w < ISLAND_EXPAND_W),
+        Some(at) => samples.iter().any(|(ms, w)| *ms < at && *w < expand),
     }
 }
 
 /// 收回那一段里，收到静息宽**之前**有没有一拍比静息宽 —— 同上，看没看见它从宽的那头掉下来。
-pub fn collapse_start_seen(samples: &[(u32, u32)]) -> bool {
-    match judge::first_at_most(samples, ISLAND_REST_W) {
+pub fn collapse_start_seen(samples: &[(u32, u32)], rest: u32) -> bool {
+    match judge::first_at_most(samples, rest) {
         None => false,
-        Some(at) => samples.iter().any(|(ms, w)| *ms < at && *w > ISLAND_REST_W),
+        Some(at) => samples.iter().any(|(ms, w)| *ms < at && *w > rest),
     }
 }
 
@@ -371,18 +402,19 @@ pub fn redo_hint(what: &str) -> String {
 ///
 /// 到宽之前一拍都没有窄过（第一拍就已满宽）时，这段里没有过程可量 —— 判未核实，
 /// 不许把「0 ms 到宽」当通过（见 [`expand_start_seen`]）。
-pub fn expand_track_verdict(track: &Track) -> Verdict {
+pub fn expand_track_verdict(track: &Track, widths: Widths) -> Verdict {
+    let expand = widths.expand;
     let cadence = cadence_ms(&track.samples);
-    match judge::first_at_least(&track.samples, ISLAND_EXPAND_W) {
+    match judge::first_at_least(&track.samples, expand) {
         None => Verdict::unverified(format!(
             "{} 次采样里没有一次到宽 {}（窗口没展开 / 采样停了）",
             track.samples.len(),
-            ISLAND_EXPAND_W
+            expand
         )),
-        Some(ms) if !expand_start_seen(&track.samples) => {
+        Some(ms) if !expand_start_seen(&track.samples, expand) => {
             let (t0, w0) = track.samples.first().copied().unwrap_or((0, 0));
             Verdict::unverified(format!(
-                "{ms} ms 到宽 {ISLAND_EXPAND_W} 之前一拍都没有窄过（第一拍 t={t0} ms 就已经是 {w0} px）：\
+                "{ms} ms 到宽 {expand} 之前一拍都没有窄过（第一拍 t={t0} ms 就已经是 {w0} px）：\
                  这一段里没有「窄 → 宽」的过程，这个时刻不是量出来的 —— \
                  采样要在指针进入前起手，别在窗口已经展开之后再采：{}",
                 redo_hint("--lead 给够")
@@ -391,7 +423,7 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
         Some(ms) => match judge::reach_outcome(ms, judge::HOVER_EXPAND_SPEC_MS, cadence) {
             (judge::Reach::WithinSpec, _) => Verdict::Pass,
             (judge::Reach::Grey, slack) => Verdict::unverified(format!(
-                "{ms} ms 才到宽 {ISLAND_EXPAND_W}：这一趟采样间隔 {cadence} ms（=误差上限），\
+                "{ms} ms 才到宽 {expand}：这一趟采样间隔 {cadence} ms（=误差上限），\
                  规格 {} ms + 默认余量 {} ms 到 {} ms 这一格里分不清是产品慢还是拍得粗 —— \
                  采样间隔要压到 ≤ {slack} ms：{}",
                 judge::HOVER_EXPAND_SPEC_MS,
@@ -402,7 +434,7 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
             )),
             (judge::Reach::BeyondResolution, slack) => Verdict::Fail {
                 expected: format!(
-                    "<= {} ms 到宽 {ISLAND_EXPAND_W}（规格 {} + 采样间隔 {slack}）",
+                    "<= {} ms 到宽 {expand}（规格 {} + 采样间隔 {slack}）",
                     judge::HOVER_EXPAND_SPEC_MS + slack,
                     judge::HOVER_EXPAND_SPEC_MS
                 ),
@@ -416,18 +448,19 @@ pub fn expand_track_verdict(track: &Track) -> Verdict {
 ///
 /// 收到静息宽之前一拍都没有宽过（第一拍就已静息）时同样判未核实：
 /// 那一段里没有「宽 → 窄」的过程（见 [`collapse_start_seen`]）。
-pub fn collapse_track_verdict(track: &Track) -> Verdict {
+pub fn collapse_track_verdict(track: &Track, widths: Widths) -> Verdict {
+    let rest = widths.rest;
     let cadence = cadence_ms(&track.samples);
-    match judge::first_at_most(&track.samples, ISLAND_REST_W) {
+    match judge::first_at_most(&track.samples, rest) {
         None => Verdict::unverified(format!(
             "{} 次采样里没有一次收到宽 {}",
             track.samples.len(),
-            ISLAND_REST_W
+            rest
         )),
-        Some(ms) if !collapse_start_seen(&track.samples) => {
+        Some(ms) if !collapse_start_seen(&track.samples, rest) => {
             let (t0, w0) = track.samples.first().copied().unwrap_or((0, 0));
             Verdict::unverified(format!(
-                "{ms} ms 收回宽 {ISLAND_REST_W} 之前一拍都没有宽过（第一拍 t={t0} ms 就已经是 {w0} px）：\
+                "{ms} ms 收回宽 {rest} 之前一拍都没有宽过（第一拍 t={t0} ms 就已经是 {w0} px）：\
                  这一段里没有「宽 → 窄」的过程，这个时刻不是量出来的 —— \
                  采样要在指针离开前起手，别在窗口已经收回之后再采：{}",
                 redo_hint("--lead 给够")
@@ -436,7 +469,7 @@ pub fn collapse_track_verdict(track: &Track) -> Verdict {
         Some(ms) => match judge::reach_outcome(ms, judge::HOVER_COLLAPSE_SPEC_MS, cadence) {
             (judge::Reach::WithinSpec, _) => Verdict::Pass,
             (judge::Reach::Grey, slack) => Verdict::unverified(format!(
-                "{ms} ms 才收回宽 {ISLAND_REST_W}：这一趟采样间隔 {cadence} ms（=误差上限），\
+                "{ms} ms 才收回宽 {rest}：这一趟采样间隔 {cadence} ms（=误差上限），\
                  规格 {} ms + 默认余量 {} ms 到 {} ms 这一格里分不清是产品慢还是拍得粗 —— \
                  采样间隔要压到 ≤ {slack} ms：{}",
                 judge::HOVER_COLLAPSE_SPEC_MS,
@@ -447,7 +480,7 @@ pub fn collapse_track_verdict(track: &Track) -> Verdict {
             )),
             (judge::Reach::BeyondResolution, slack) => Verdict::Fail {
                 expected: format!(
-                    "<= {} ms 收回宽 {ISLAND_REST_W}（规格 {} + 采样间隔 {slack}）",
+                    "<= {} ms 收回宽 {rest}（规格 {} + 采样间隔 {slack}）",
                     judge::HOVER_COLLAPSE_SPEC_MS + slack,
                     judge::HOVER_COLLAPSE_SPEC_MS
                 ),
@@ -671,7 +704,8 @@ pub fn window_guard(samples: &[(u32, u32)], from: u32, to: u32, what: &str) -> O
 ///
 /// 顺序是先认违规、再问看不看得见：整段里已经有一拍超宽，直接判红（那是硬证据）；
 /// 没有这种拍，才轮到「窗里有没有采到拍」这一问。
-pub fn sweep_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
+pub fn sweep_verdict(track: &Track, widths: Widths) -> Verdict {
+    let (rest, expand) = (widths.rest, widths.expand);
     let Some((enter_ms, leave_ms)) = sweep_window(track) else {
         return Verdict::unverified(
             "取样段里没有「先进后出」这一对见证：指针可能压根没送进窗口，宽度没变不能算数",
@@ -715,7 +749,8 @@ pub fn sweep_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
 /// 判**未核实**的情形：没有「离开 → 再进入」这一对见证、那对间隔已到门槛（本来就该收）、
 /// 采样不足两拍、离开窗里一拍都没采到（见 [`window_guard`]）。
 /// 先认违规再看窗：整段里已经有一拍掉下去了，直接判红。
-pub fn blip_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
+pub fn blip_verdict(track: &Track, widths: Widths) -> Verdict {
+    let (rest, expand) = (widths.rest, widths.expand);
     let gate = motion::ISLAND_LEAVE_DELAY_MS as u32;
     let Some((leave_ms, back_ms)) = blip_window(track) else {
         return Verdict::unverified(
@@ -753,7 +788,110 @@ pub fn blip_verdict(track: &Track, rest: u32, expand: u32) -> Verdict {
     }
 }
 
+/// 采样文件里的 dpi 头（`# dpi=<正整数>`）—— 判定用的尺子跟着**采集的那一台**走。
+///
+/// 为什么写在文件里而不是判定时现读：采集在 Windows 真机上、判定常在 Linux 上离线跑，
+/// 现读只能读到判定那一台的 dpi（Linux 上读不到）。文件自己声明，跨机判定才对得上口径。
+pub fn dpi_head(dpi: u32) -> String {
+    format!("# dpi={dpi}\n")
+}
+
+/// Windows 真机可能出现的 dpi 下界（100% 缩放）。
+pub const DPI_PLAUSIBLE_MIN: u32 = 96;
+/// Windows 真机可能出现的 dpi 上界（500% 缩放）。
+pub const DPI_PLAUSIBLE_MAX: u32 = 480;
+
+/// 头里那个 dpi 像不像一台真机会有的值。
+///
+/// 头是人手可改的，所以「能解析成正整数」离「是采集那台的真实 dpi」还很远。
+/// 走两个极端都会把结论带偏：太小（`dpi=7`）时 [`isle_core::input::dip_to_px`] 会把 dpi 抬到
+/// 96 的下限，于是报表写着「声明 dpi=7 → 128 / 320 px」，看的人以为这两个数
+/// 是 7 dpi 换出来的；太大（`dpi=100000`）时尺子被撑到 133333 px，判定转头去怪「窗口没展开」。
+pub fn header_dpi_plausible(dpi: u32) -> bool {
+    (DPI_PLAUSIBLE_MIN..=DPI_PLAUSIBLE_MAX).contains(&dpi)
+}
+
+/// 从采样文本里取尺子：`(Widths, 一句写进证据的说明)`。
+///
+/// 四种来路都要说清，不许静默按基准判：文件声明了哪个 dpi、声明了但读不懂、声明了但不像真机
+/// 会有的值、压根没写。
+pub fn widths_from_header(text: &str) -> (Widths, String) {
+    let base = Widths::base();
+    for raw in text.lines() {
+        let line = raw.trim();
+        let Some(rest) = line.strip_prefix('#') else {
+            continue;
+        };
+        let Some(v) = rest.trim().strip_prefix("dpi=") else {
+            continue;
+        };
+        return match v.trim().parse::<u32>() {
+            Ok(dpi) if dpi > 0 && header_dpi_plausible(dpi) => {
+                let w = Widths::for_dpi(dpi);
+                (
+                    w,
+                    format!(
+                        "尺子：采样文件声明 dpi={dpi} → 静息 {} / 展开 {} px",
+                        w.rest, w.expand
+                    ),
+                )
+            }
+            Ok(dpi) if dpi > 0 => (
+                base,
+                format!(
+                    "尺子：采样文件的 dpi 头写着 {dpi}，不在 Windows 可能有的 \
+                     {DPI_PLAUSIBLE_MIN}–{DPI_PLAUSIBLE_MAX} 之间（100%–500% 缩放），\
+                     这个数不当尺子：按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
+                    base.rest, base.expand
+                ),
+            ),
+            _ => (
+                base,
+                format!(
+                    "尺子：采样文件的 dpi 头 `{line}` 读不懂（要 `# dpi=<正整数>`），\
+                     按 144 基准 {} / {} px 判 —— 这一台若不是 144 dpi，宽口径就是错的",
+                    base.rest, base.expand
+                ),
+            ),
+        };
+    }
+    (
+        base,
+        format!(
+            "尺子：采样文件没写 dpi 头（老文件或手写），按 144 基准 {} / {} px 判",
+            base.rest, base.expand
+        ),
+    )
+}
+
+/// 采样允许比尺子宽出的一成：窗口矩形与 DIP 换算会带几像素，尺子本身不会差一成。
+pub const WIDTH_OVER_DIVISOR: u32 = 10;
+
+/// 采样里最宽的一拍是否已经超过了尺子的展开宽 —— 头和数据**不是同一台**。
+///
+/// 头是可以手改的（也可以由另一台机器上的 `compose` 写出），所以「头读得懂」不等于「头对」。
+/// 能自查的线索只有数据本身：96 dpi 那台的岛展开只有 320 px，采样里出现 480 px 只有一个解释
+/// —— 这份采样是 144 dpi 那台采的，头却写着 96（或者反过来）。这时两份宽度口径都不可信，
+/// 继续按其中任何一份判都是拿错的尺子量。
+///
+/// 返回 `(最宽的一拍, 允许的上限)`；没超就 `None`。
+pub fn over_wide(tracks: &[Track], widths: Widths) -> Option<(u32, u32)> {
+    let limit = widths.expand + widths.expand / WIDTH_OVER_DIVISOR;
+    let widest = tracks
+        .iter()
+        .flat_map(|t| t.samples.iter().map(|(_, w)| *w))
+        .max()?;
+    if widest > limit {
+        Some((widest, limit))
+    } else {
+        None
+    }
+}
+
 /// 整份采样文件的结论 + 证据行。四段缺一不可：缺的那段判未核实并指名。
+///
+/// 宽口径取 `# dpi=` 头换算出的 [`Widths`]（见 [`widths_from_header`]）：同一份采样在 96 dpi
+/// 那台上就是 128 / 320 px，拿 192 / 480 判会把「产品正常」判成「没展开」。
 pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
     let parsed = match tracks(text) {
         Ok(t) => t,
@@ -764,7 +902,25 @@ pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
             )
         }
     };
-    let mut evidence = Vec::new();
+    let (widths, ruler) = widths_from_header(text);
+    let mut evidence = vec![ruler];
+    // 尺子先自校：头是可控的（手改 / 另一台写的），数据不是。数据比尺子宽一成以上，说明
+    // 这份采样的 dpi 头与采样本身对不上，四段按哪一份口径判都是错的，直接停在这里。
+    if let Some((seen, limit)) = over_wide(&parsed, widths) {
+        evidence.push(format!(
+            "宽口径对不上：采样里最宽的一拍 {seen} px，超过 {limit} px（展开宽 {} + 一成）",
+            widths.expand
+        ));
+        return (
+            Verdict::unverified(format!(
+                "采样里最宽的一拍是 {seen} px，但按这份文件的 dpi 头，岛展开只有 {} px（上限 {limit}）\
+                 —— dpi 头与采样不是同一台：头手改过、或采集与合成不在同一台机器上。\
+                 先把头改回采集那一台的真实 dpi，再用 drill 重采一遍",
+                widths.expand
+            )),
+            evidence,
+        );
+    }
     let mut items: Vec<(&'static str, Verdict)> = Vec::new();
     for kind in [Seg::Expand, Seg::Collapse, Seg::Sweep, Seg::Blip] {
         match parsed.iter().find(|t| t.seg() == Some(kind)) {
@@ -814,10 +970,10 @@ pub fn timing_verdict(text: &str) -> (Verdict, Vec<String>) {
                     window_note
                 ));
                 let v = match kind {
-                    Seg::Expand => expand_track_verdict(track),
-                    Seg::Collapse => collapse_track_verdict(track),
-                    Seg::Sweep => sweep_verdict(track, ISLAND_REST_W, ISLAND_EXPAND_W),
-                    Seg::Blip => blip_verdict(track, ISLAND_REST_W, ISLAND_EXPAND_W),
+                    Seg::Expand => expand_track_verdict(track, widths),
+                    Seg::Collapse => collapse_track_verdict(track, widths),
+                    Seg::Sweep => sweep_verdict(track, widths),
+                    Seg::Blip => blip_verdict(track, widths),
                 };
                 evidence.push(format!(
                     "{}：{} {}",
@@ -902,7 +1058,7 @@ mod tests {
 
         let parsed = tracks(&text).expect("采样文件要能解析");
         assert_eq!(parsed.len(), 1);
-        let v = sweep_verdict(&parsed[0], ISLAND_REST_W, ISLAND_EXPAND_W);
+        let v = sweep_verdict(&parsed[0], Widths::base());
         assert!(v.is_pass(), "{v:?}");
     }
 
@@ -1084,8 +1240,7 @@ mod tests {
                 samples: sweep,
                 seen: Vec::new(),
             },
-            ISLAND_REST_W,
-            ISLAND_EXPAND_W,
+            Widths::base(),
         );
         assert!(matches!(v, Verdict::Unverified { .. }), "{v:?}");
     }
@@ -1099,8 +1254,7 @@ mod tests {
                 samples: sweep,
                 seen: vec![Seen::Enter(0), Seen::Leave(300)],
             },
-            ISLAND_REST_W,
-            ISLAND_EXPAND_W,
+            Widths::base(),
         );
         match v {
             Verdict::Unverified { why } => assert!(why.contains("悬停门槛"), "{why}"),
@@ -1117,8 +1271,7 @@ mod tests {
                 samples: blip,
                 seen: vec![Seen::Leave(0)],
             },
-            ISLAND_REST_W,
-            ISLAND_EXPAND_W,
+            Widths::base(),
         );
         assert!(matches!(v, Verdict::Unverified { .. }), "{v:?}");
     }
@@ -1132,8 +1285,7 @@ mod tests {
                 samples: blip,
                 seen: vec![Seen::Leave(0), Seen::Enter(300)],
             },
-            ISLAND_REST_W,
-            ISLAND_EXPAND_W,
+            Widths::base(),
         );
         match v {
             Verdict::Unverified { why } => assert!(why.contains("离开门槛"), "{why}"),
@@ -1147,11 +1299,14 @@ mod tests {
         let samples: Vec<(u32, u32)> = (0..=36)
             .map(|i| (i * 25, if i * 25 >= 900 { 480 } else { 192 }))
             .collect();
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(matches!(v, Verdict::Fail { .. }), "{v:?}");
     }
 
@@ -1173,11 +1328,14 @@ mod tests {
         // 200 ms 一拍：到宽时刻 660 ms。按固定 60 ms 余量（预算 600）旧口径判红，
         // 可这条曲线的分辨率只有 ±200 ms —— 660 这个数分不清产品慢与拍得粗。
         let samples: Vec<(u32, u32)> = vec![(0, 192), (200, 300), (400, 400), (660, 480)];
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         match v {
             Verdict::Unverified { .. } => {}
             other => panic!("应为未核实，实得 {other:?}"),
@@ -1191,11 +1349,14 @@ mod tests {
     fn 采样粗到误差上限都兜不住仍判红() {
         // 200 ms 一拍、800 ms 才到宽：规格 540 + 拍距 200 = 740，连误差上限都超了
         let samples: Vec<(u32, u32)> = vec![(0, 192), (200, 300), (400, 420), (800, 480)];
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         match v {
             Verdict::Fail { expected, actual } => {
                 assert!(
@@ -1213,11 +1374,14 @@ mod tests {
         // 200 ms 一拍、660 ms 才收回：规格 460 + 默认余量 60 = 520 超了，
         // 但规范 460 + 拍距 200 = 660 以内 → 灰区判未核实
         let samples: Vec<(u32, u32)> = vec![(0, 480), (200, 400), (400, 260), (660, 192)];
-        let v = collapse_track_verdict(&Track {
-            kind: Some(Seg::Collapse),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = collapse_track_verdict(
+            &Track {
+                kind: Some(Seg::Collapse),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(matches!(v, Verdict::Unverified { .. }), "{v:?}");
     }
 
@@ -1234,11 +1398,14 @@ mod tests {
         let samples: Vec<(u32, u32)> = (0..=24)
             .map(|i| (i * 25, if i * 25 >= 600 { 192 } else { 480 }))
             .collect();
-        let v = collapse_track_verdict(&Track {
-            kind: Some(Seg::Collapse),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = collapse_track_verdict(
+            &Track {
+                kind: Some(Seg::Collapse),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(matches!(v, Verdict::Fail { .. }), "{v:?}");
     }
 
@@ -1249,11 +1416,14 @@ mod tests {
             (25, ISLAND_EXPAND_W),
             (50, ISLAND_EXPAND_W),
         ];
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         match v {
             Verdict::Unverified { why } => {
                 assert!(why.contains("起手"), "要点名采样起手晚了：{why}");
@@ -1266,11 +1436,14 @@ mod tests {
     #[test]
     fn 第一拍就静息时收回判未核实() {
         let samples = vec![(0, ISLAND_REST_W), (25, ISLAND_REST_W), (50, ISLAND_REST_W)];
-        let v = collapse_track_verdict(&Track {
-            kind: Some(Seg::Collapse),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = collapse_track_verdict(
+            &Track {
+                kind: Some(Seg::Collapse),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         match v {
             Verdict::Unverified { why } => {
                 assert!(why.contains("宽 → 窄"), "要点明没有这个过程：{why}");
@@ -1283,22 +1456,28 @@ mod tests {
     #[test]
     fn 起点窄的那一拍在就照常判过() {
         let samples = vec![(0, ISLAND_REST_W), (25, 300), (50, ISLAND_EXPAND_W)];
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(v.is_pass(), "{v:?}");
     }
 
     #[test]
     fn 起点宽的那一拍在就照常判过() {
         let samples = vec![(0, ISLAND_EXPAND_W), (25, 300), (50, ISLAND_REST_W)];
-        let v = collapse_track_verdict(&Track {
-            kind: Some(Seg::Collapse),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = collapse_track_verdict(
+            &Track {
+                kind: Some(Seg::Collapse),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(v.is_pass(), "{v:?}");
     }
 
@@ -1306,28 +1485,31 @@ mod tests {
     fn 起点缺失时连超预算也不判红() {
         // 900 ms 到宽看着像超预算，可第一拍就已满宽 —— 那个时刻不是量出来的，不能判红。
         let samples = vec![(0, ISLAND_EXPAND_W), (900, ISLAND_EXPAND_W)];
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples,
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples,
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(matches!(v, Verdict::Unverified { .. }), "{v:?}");
     }
 
     #[test]
     fn 空段与单拍满宽都算没有起点() {
-        assert!(!expand_start_seen(&[]));
-        assert!(!collapse_start_seen(&[]));
-        assert!(!expand_start_seen(&[(0, ISLAND_EXPAND_W)]));
-        assert!(!collapse_start_seen(&[(0, ISLAND_REST_W)]));
-        assert!(expand_start_seen(&[
-            (0, ISLAND_REST_W),
-            (25, ISLAND_EXPAND_W)
-        ]));
-        assert!(collapse_start_seen(&[
-            (0, ISLAND_EXPAND_W),
-            (25, ISLAND_REST_W)
-        ]));
+        assert!(!expand_start_seen(&[], ISLAND_EXPAND_W));
+        assert!(!collapse_start_seen(&[], ISLAND_REST_W));
+        assert!(!expand_start_seen(&[(0, ISLAND_EXPAND_W)], ISLAND_EXPAND_W));
+        assert!(!collapse_start_seen(&[(0, ISLAND_REST_W)], ISLAND_REST_W));
+        assert!(expand_start_seen(
+            &[(0, ISLAND_REST_W), (25, ISLAND_EXPAND_W)],
+            ISLAND_EXPAND_W
+        ));
+        assert!(collapse_start_seen(
+            &[(0, ISLAND_EXPAND_W), (25, ISLAND_REST_W)],
+            ISLAND_REST_W
+        ));
     }
 
     #[test]
@@ -1338,8 +1520,7 @@ mod tests {
                 samples: vec![(0, ISLAND_REST_W)],
                 seen: vec![Seen::Enter(0), Seen::Leave(50)],
             },
-            ISLAND_REST_W,
-            ISLAND_EXPAND_W,
+            Widths::base(),
         );
         match v {
             Verdict::Unverified { why } => assert!(why.contains("1 拍"), "{why}"),
@@ -1427,11 +1608,14 @@ mod tests {
         let run = WidthRun::new(samples, 24, None);
         assert!(run.complete());
         assert!(run_guard(&run).is_none(), "采满了就不该拦");
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples: run.samples.clone(),
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples: run.samples.clone(),
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         match v {
             Verdict::Unverified { why } => {
                 assert!(why.contains("没有一次到宽 480"), "{why}");
@@ -1449,11 +1633,14 @@ mod tests {
         samples.extend((13..24).map(|i| (i * 25, ISLAND_EXPAND_W)));
         let run = WidthRun::new(samples, 24, None);
         assert!(run_guard(&run).is_none());
-        let v = expand_track_verdict(&Track {
-            kind: Some(Seg::Expand),
-            samples: run.samples.clone(),
-            seen: Vec::new(),
-        });
+        let v = expand_track_verdict(
+            &Track {
+                kind: Some(Seg::Expand),
+                samples: run.samples.clone(),
+                seen: Vec::new(),
+            },
+            Widths::base(),
+        );
         assert!(matches!(v, Verdict::Pass), "{v:?}");
     }
 
@@ -1476,7 +1663,7 @@ mod tests {
             samples: vec![(0, ISLAND_REST_W), (200, ISLAND_REST_W)],
             seen: vec![Seen::Enter(0), Seen::Leave(150)],
         };
-        match sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+        match sweep_verdict(&track, Widths::base()) {
             Verdict::Unverified { why } => {
                 assert!(why.contains("窗里一拍都没采到"), "{why}");
                 assert!(why.contains("拍距中位 200 ms"), "{why}");
@@ -1496,7 +1683,7 @@ mod tests {
         };
         assert!(
             matches!(
-                blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W),
+                blip_verdict(&track, Widths::base()),
                 Verdict::Unverified { .. }
             ),
             "窗里没拍不许判绿"
@@ -1511,7 +1698,7 @@ mod tests {
             samples: vec![(0, ISLAND_REST_W), (260, 300)],
             seen: vec![Seen::Enter(0), Seen::Leave(150)],
         };
-        match sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+        match sweep_verdict(&track, Widths::base()) {
             Verdict::Fail { actual, .. } => assert!(
                 actual.contains("落在窗外"),
                 "窗外那一拍要说明不在窗内，得到：{actual}"
@@ -1527,7 +1714,7 @@ mod tests {
             samples: vec![(0, ISLAND_EXPAND_W), (300, 200)],
             seen: vec![Seen::Leave(0), Seen::Enter(40)],
         };
-        match blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+        match blip_verdict(&track, Widths::base()) {
             Verdict::Fail { actual, .. } => assert!(
                 actual.contains("落在窗外"),
                 "窗外那一拍要说明不在窗内，得到：{actual}"
@@ -1557,7 +1744,7 @@ mod tests {
             ],
             seen: vec![Seen::Enter(0), Seen::Leave(150)],
         };
-        assert!(sweep_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W).is_pass());
+        assert!(sweep_verdict(&track, Widths::base()).is_pass());
     }
 
     #[test]
@@ -1567,7 +1754,7 @@ mod tests {
             samples: vec![(0, ISLAND_EXPAND_W), (120, ISLAND_EXPAND_W)],
             seen: vec![Seen::Leave(0), Seen::Enter(30)],
         };
-        match blip_verdict(&track, ISLAND_REST_W, ISLAND_EXPAND_W) {
+        match blip_verdict(&track, Widths::base()) {
             Verdict::Unverified { why } => {
                 assert!(
                     why.contains("`drill --period 15`"),
@@ -1803,5 +1990,181 @@ mod tests {
         let v = dpi_guard(None).expect("读不到也要拦");
         assert!(!v.is_pass());
         assert!(v.why().contains("读不到系统 dpi"), "{v:?}");
+    }
+
+    // ---------------- 宽口径跟着采样那一台走（第一百五十四批） ----------------
+
+    #[test]
+    fn 宽口径按_dpi_换算_144_就是基准档() {
+        let w = Widths::for_dpi(WIDTH_BASE_DPI);
+        assert_eq!((w.rest, w.expand), (ISLAND_REST_W, ISLAND_EXPAND_W));
+    }
+
+    #[test]
+    fn 宽口径_96_dpi_是_128_与_320() {
+        let w = Widths::for_dpi(96);
+        assert_eq!(
+            (w.rest, w.expand),
+            (128, 320),
+            "96 dpi 上岛按 DIP 走，不是 192 / 480"
+        );
+    }
+
+    #[test]
+    fn 没读到_dpi_退回基准档() {
+        let w = Widths::of(None);
+        assert_eq!((w.rest, w.expand), (ISLAND_REST_W, ISLAND_EXPAND_W));
+    }
+
+    #[test]
+    fn dpi_head_是判定侧认的那一行() {
+        assert_eq!(dpi_head(96), "# dpi=96\n");
+        let (w, note) = widths_from_header(&dpi_head(96));
+        assert_eq!((w.rest, w.expand), (128, 320));
+        assert!(note.contains("dpi=96"), "{note}");
+    }
+
+    #[test]
+    fn 没写_dpi_头按基准判并说明() {
+        let (w, note) =
+            widths_from_header("# 由 verify-rig compose 合成\nseg=expand\nt=0\tw=192\n");
+        assert_eq!((w.rest, w.expand), (ISLAND_REST_W, ISLAND_EXPAND_W));
+        assert!(note.contains("没写 dpi"), "{note}");
+    }
+
+    #[test]
+    fn dpi_头读不懂不许静默按基准判() {
+        for bad in ["# dpi=abc", "# dpi=0", "# dpi="] {
+            let (w, note) = widths_from_header(bad);
+            assert_eq!((w.rest, w.expand), (ISLAND_REST_W, ISLAND_EXPAND_W));
+            assert!(note.contains("读不懂"), "{bad} → {note}");
+        }
+    }
+
+    #[test]
+    fn dpi_头写着_7_不许冒充_7_dpi_的宽() {
+        // 以前这条会打印「声明 dpi=7 → 静息 128 / 展开 320 px」：128 / 320 其实是 96 dpi 的数
+        // （dip_to_px 把 dpi 抬到 96 下限），报表却让人以为是 7 dpi 换出来的。
+        let (w, note) = widths_from_header(&dpi_head(7));
+        assert_eq!((w.rest, w.expand), (ISLAND_REST_W, ISLAND_EXPAND_W));
+        assert!(note.contains("7"), "{note}");
+        assert!(note.contains("96–480"), "要说清合理区间：{note}");
+        assert!(note.contains("不当尺子"), "要说清这个数没用上：{note}");
+        assert!(
+            !note.contains("→ 静息"),
+            "不许再说这两个数是它换出来的：{note}"
+        );
+    }
+
+    #[test]
+    fn dpi_头大得离谱也不当尺子() {
+        // 以前 dpi=100000 会算出 133333 / 333333 px 的尺子，随后判「窗口没展开」——把尺子的问题
+        // 说成产品的问题。
+        let (w, note) = widths_from_header(&dpi_head(100_000));
+        assert_eq!((w.rest, w.expand), (ISLAND_REST_W, ISLAND_EXPAND_W));
+        assert!(note.contains("100000"), "{note}");
+        assert!(note.contains("不当尺子"), "{note}");
+    }
+
+    #[test]
+    fn dpi_合理区间两端都受理() {
+        for dpi in [DPI_PLAUSIBLE_MIN, DPI_PLAUSIBLE_MAX] {
+            assert!(header_dpi_plausible(dpi), "{dpi} 该受理");
+            let (w, note) = widths_from_header(&dpi_head(dpi));
+            let want = Widths::for_dpi(dpi);
+            assert_eq!((w.rest, w.expand), (want.rest, want.expand), "{dpi}");
+            assert!(note.contains("声明"), "{note}");
+        }
+        for dpi in [DPI_PLAUSIBLE_MIN - 1, DPI_PLAUSIBLE_MAX + 1] {
+            assert!(!header_dpi_plausible(dpi), "{dpi} 不该受理");
+        }
+    }
+
+    #[test]
+    fn 同一串采样_96_dpi_下按_320_判就是展开到位() {
+        // 96 dpi 那台上岛从 128 走到 320，一拍不多不少；拿 480 去判会判成「没展开」。
+        let samples = vec![(0, 128), (25, 200), (50, 320), (75, 320)];
+        let track = Track {
+            kind: Some(Seg::Expand),
+            samples,
+            seen: Vec::new(),
+        };
+        assert!(expand_track_verdict(&track, Widths::for_dpi(96)).is_pass());
+        match expand_track_verdict(&track, Widths::base()) {
+            Verdict::Unverified { why } => assert!(why.contains("480"), "{why}"),
+            other => panic!("拿 192/480 判 96 dpi 的采样不该有别的结论：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 划过的容差也跟着_dpi_走() {
+        // 96 dpi 行程 192 px，容差 192/20 = 9 px；拿 288/20 = 14 px 去判会把「已经动了 12 px」放过。
+        let w96 = Widths::for_dpi(96);
+        assert_eq!(drift_px(w96.rest, w96.expand), 9);
+        assert_eq!(drift_px(ISLAND_REST_W, ISLAND_EXPAND_W), 14);
+    }
+
+    /// 一段「展开到 `w`」的采样，够 `timing_verdict` 走完四段的形状。
+    fn 一份采样(dpi: Option<u32>, rest: u32, w: u32) -> String {
+        let mut s = String::new();
+        if let Some(d) = dpi {
+            s.push_str(&crate::timing::dpi_head(d));
+        }
+        s.push_str("seg=expand\n");
+        for (i, t) in [0u32, 25, 50, 75].iter().enumerate() {
+            let v = rest + (w - rest) * i as u32 / 3;
+            s.push_str(&format!("t={t}\tw={v}\n"));
+        }
+        s.push_str("seg=collapse\n");
+        for (i, t) in [0u32, 25, 50, 75].iter().enumerate() {
+            let v = w - (w - rest) * i as u32 / 3;
+            s.push_str(&format!("t={t}\tw={v}\n"));
+        }
+        s
+    }
+
+    #[test]
+    fn 头写着_96_采样却有_480_宽_说明头和数据不是同一台() {
+        // 手改头是唯一能造出这种组合的来路：96 dpi 的岛上岛展开只有 320 px。
+        let text = 一份采样(Some(96), 128, 480);
+        let (v, ev) = timing_verdict(&text);
+        match v {
+            Verdict::Unverified { why } => {
+                assert!(why.contains("480"), "{why}");
+                assert!(why.contains("320"), "{why}");
+                assert!(why.contains("不是同一台"), "{why}");
+            }
+            other => panic!("头与数据对不上还判了别的：{other:?}"),
+        }
+        assert!(ev.iter().any(|l| l.contains("宽口径对不上")), "{ev:?}");
+    }
+
+    #[test]
+    fn 头和数据一致时不误报宽口径() {
+        for (dpi, rest, w) in [(96u32, 128u32, 320u32), (144, 192, 480)] {
+            let (v, ev) = timing_verdict(&一份采样(Some(dpi), rest, w));
+            assert!(
+                !ev.iter().any(|l| l.contains("宽口径对不上")),
+                "dpi={dpi} 不该报宽口径对不上：{ev:?}"
+            );
+            // 展开/收回两段本身是好的，只可能因为缺划过/划出两段而未核实。
+            assert!(
+                ev.iter().any(|l| l.contains("展开：PASS")),
+                "dpi={dpi} {ev:?}"
+            );
+            assert_ne!(v.label(), "PASS", "dpi={dpi} 缺两段不该判绿：{ev:?}");
+        }
+    }
+
+    #[test]
+    fn 超过展开宽一成才算对不上_正好一成不报() {
+        let w = Widths::for_dpi(96); // expand 320，一成 = 32，上限 352
+        let track = |px: u32| Track {
+            kind: Some(Seg::Expand),
+            samples: vec![(0, 128), (25, px)],
+            seen: Vec::new(),
+        };
+        assert!(over_wide(&[track(352)], w).is_none(), "正好到上限不算超");
+        assert_eq!(over_wide(&[track(353)], w), Some((353, 352)));
     }
 }

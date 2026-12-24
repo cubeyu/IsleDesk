@@ -498,7 +498,7 @@ fn compose_cli(args: &[String]) -> i32 {
     };
     // 见证那一侧用产品自己的解析器：坏行怎么处理，两侧不能有两种口径。
     let seen = isle_core::hover_log::entries(&hover_raw);
-    let composed = match verify_rig::compose::compose(&beats, &seen, &windows) {
+    let composed = match verify_rig::compose::compose(&beats, &seen, &windows, probe_dpi()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("合不出来：{e}");
@@ -1141,6 +1141,8 @@ fn drill_cli(args: &[String]) -> i32 {
         lead_ms: lead,
         tol_ms: tol,
         frame: Some(&frame),
+        // 这一层不读 dpi：CLI 在 Linux 上也跑，`drill_desktop` 到 Windows 那一支才填真值。
+        dpi: None,
     };
     drill_desktop(
         inputs,
@@ -1151,6 +1153,21 @@ fn drill_cli(args: &[String]) -> i32 {
         evidence_dir.as_deref(),
         args,
     )
+}
+
+/// 合成侧要写的 dpi 头：Windows 上先声明 DPI 感知再读，别的平台读不到（`None`）。
+///
+/// 单跑 `compose` 的人只有这一台的信息；判定侧另说 —— 它读的是文件头，不是这一台。
+fn probe_dpi() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        verify_rig::evidence::dpi_aware();
+        verify_rig::evidence::system_dpi()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 fn script_cli(args: &[String]) -> i32 {
@@ -1312,6 +1329,10 @@ fn drill_desktop(
     }
     // 与 `collect` 同一条坑：不先声明 DPI 感知，坐标是缩放过的，挪过去的点不是岛中心。
     verify_rig::evidence::dpi_aware();
+    // dpi 必须在这一行之后读：声明感知前读到的是缩放过的值。读到了就按它换算宽口径，
+    // 读不到（`None`）就让报表与采样文件头明说「按 144 基准」。
+    let mut inputs = inputs;
+    inputs.dpi = verify_rig::evidence::system_dpi();
     let waited = verify_rig::evidence::wait_for_window("IsleDeskIslandSurface", 3_000);
     // 等满 3 s 有两种：看清了确实没有，和那几轮枚举本身没走完（没看清）。
     if let Some(v) =

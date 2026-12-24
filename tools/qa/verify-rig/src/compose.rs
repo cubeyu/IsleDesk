@@ -147,6 +147,7 @@ pub fn compose(
     beats: &[Beat],
     seen: &[hover_log::Line],
     windows: &[Window],
+    dpi: Option<u32>,
 ) -> Result<Composed, String> {
     if windows.is_empty() {
         return Err("没有窗口可切".to_string());
@@ -159,6 +160,11 @@ pub fn compose(
         seen.len(),
         windows.len()
     ));
+    // 尺子写在文件里：采集那一台的 dpi 只有采集侧知道，判定侧（常在 Linux）读不到。
+    // 这一行是注释，`tracks` / `parse_beats` 会忽略它，不影响解析。
+    if let Some(dpi) = dpi {
+        text.push_str(&crate::timing::dpi_head(dpi));
+    }
 
     let mut used_beats = 0usize;
     let mut used_seen = 0usize;
@@ -269,7 +275,7 @@ fn parse_u32(v: &str, n: usize, what: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timing::{self, ISLAND_EXPAND_W, ISLAND_REST_W};
+    use crate::timing;
 
     fn beat_lines(base: u64, samples: &[(u32, u32)]) -> Vec<Beat> {
         samples
@@ -299,7 +305,7 @@ mod tests {
     #[test]
     fn 合成后能解回同一段() {
         let beats = beat_lines(1000, &[(0, 192), (25, 241), (50, 480)]);
-        let c = compose(&beats, &[], &[window(Seg::Expand, 1000, 1600)]).unwrap();
+        let c = compose(&beats, &[], &[window(Seg::Expand, 1000, 1600)], None).unwrap();
         let parsed = timing::tracks(&c.text).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].seg(), Some(Seg::Expand));
@@ -317,7 +323,7 @@ mod tests {
                 (120, hover_log::Witness::Leave),
             ],
         );
-        let c = compose(&beats, &seen, &[window(Seg::Sweep, 1000, 1400)]).unwrap();
+        let c = compose(&beats, &seen, &[window(Seg::Sweep, 1000, 1400)], None).unwrap();
         let parsed = timing::tracks(&c.text).unwrap();
         assert_eq!(parsed[0].samples, vec![(0, 192), (25, 192)]);
         assert_eq!(
@@ -351,7 +357,7 @@ mod tests {
                 (900, hover_log::Witness::Leave),
             ],
         );
-        let c = compose(&beats, &seen, &[window(Seg::Expand, 1000, 1600)]).unwrap();
+        let c = compose(&beats, &seen, &[window(Seg::Expand, 1000, 1600)], None).unwrap();
         let parsed = timing::tracks(&c.text).unwrap();
         assert_eq!(parsed[0].samples, vec![(0, 192), (500, 192)]);
         assert!(parsed[0].seen.is_empty(), "窗口外的见证不许搬进来");
@@ -370,14 +376,14 @@ mod tests {
     #[test]
     fn 没有见证就不写见证也不补造() {
         let beats = beat_lines(5000, &[(0, 192), (25, 192)]);
-        let c = compose(&beats, &[], &[window(Seg::Sweep, 5000, 5400)]).unwrap();
+        let c = compose(&beats, &[], &[window(Seg::Sweep, 5000, 5400)], None).unwrap();
         assert!(!c.text.contains("\te="), "{}", c.text);
         assert!(c
             .notes
             .iter()
             .any(|n| n.contains("没有岛看见指针进出的见证")));
         let parsed = timing::tracks(&c.text).unwrap();
-        let v = timing::sweep_verdict(&parsed[0], ISLAND_REST_W, ISLAND_EXPAND_W);
+        let v = timing::sweep_verdict(&parsed[0], timing::Widths::base());
         assert!(
             matches!(v, crate::judge::Verdict::Unverified { .. }),
             "{v:?}"
@@ -394,9 +400,9 @@ mod tests {
                 (90, hover_log::Witness::Leave),
             ],
         );
-        let c = compose(&beats, &seen, &[window(Seg::Sweep, 5000, 5400)]).unwrap();
+        let c = compose(&beats, &seen, &[window(Seg::Sweep, 5000, 5400)], None).unwrap();
         let parsed = timing::tracks(&c.text).unwrap();
-        let v = timing::sweep_verdict(&parsed[0], ISLAND_REST_W, ISLAND_EXPAND_W);
+        let v = timing::sweep_verdict(&parsed[0], timing::Widths::base());
         assert!(v.is_pass(), "{v:?}\n{}", c.notes.join("\n"));
     }
 
@@ -412,7 +418,7 @@ mod tests {
                 w: 192,
             },
         ];
-        let c = compose(&beats, &[], &[window(Seg::Expand, 1000, 1600)]).unwrap();
+        let c = compose(&beats, &[], &[window(Seg::Expand, 1000, 1600)], None).unwrap();
         let parsed = timing::tracks(&c.text).unwrap();
         assert_eq!(parsed[0].samples, vec![(0, 192), (50, 480)]);
     }
@@ -420,7 +426,7 @@ mod tests {
     #[test]
     fn 窗口空的段也留段名并记附注() {
         let beats = beat_lines(1000, &[(0, 192)]);
-        let c = compose(&beats, &[], &[window(Seg::Collapse, 9000, 9500)]).unwrap();
+        let c = compose(&beats, &[], &[window(Seg::Collapse, 9000, 9500)], None).unwrap();
         assert!(c.text.contains("seg=collapse\n"), "{}", c.text);
         assert!(c.text.contains("这一段没有采到一拍"), "{}", c.text);
         assert!(c.notes.iter().any(|n| n.contains("一拍都没采到")));
@@ -462,7 +468,13 @@ mod tests {
 
     #[test]
     fn 窗口超过u32范围要报错() {
-        let e = compose(&[], &[], &[window(Seg::Expand, 0, u32::MAX as u64 + 1)]).unwrap_err();
+        let e = compose(
+            &[],
+            &[],
+            &[window(Seg::Expand, 0, u32::MAX as u64 + 1)],
+            None,
+        )
+        .unwrap_err();
         assert!(e.contains("u32"), "{e}");
     }
 
@@ -544,8 +556,28 @@ mod tests {
             windows.push(window(seg, base, end));
         }
 
-        let c = compose(&beats, &seen, &windows).unwrap();
+        let c = compose(&beats, &seen, &windows, None).unwrap();
         let (v, ev) = timing::timing_verdict(&c.text);
         assert!(v.is_pass(), "{v:?}\n{}", ev.join("\n"));
+    }
+
+    #[test]
+    fn 采样文件头按_dpi_写且不破坏解析() {
+        let beats = beat_lines(1000, &[(0, 192), (25, 320)]);
+        let c = compose(&beats, &[], &[window(Seg::Expand, 1000, 1600)], Some(96)).unwrap();
+        assert!(
+            c.text.lines().any(|l| l == "# dpi=96"),
+            "头行没写进去：{}",
+            c.text
+        );
+        let parsed = timing::tracks(&c.text).unwrap();
+        assert_eq!(parsed[0].samples, vec![(0, 192), (25, 320)]);
+
+        let c = compose(&beats, &[], &[window(Seg::Expand, 1000, 1600)], None).unwrap();
+        assert!(
+            !c.text.contains("# dpi="),
+            "dpi 未知时不许编一个写进去：{}",
+            c.text
+        );
     }
 }

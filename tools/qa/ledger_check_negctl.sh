@@ -180,9 +180,17 @@ for i, l in enumerate(lines):
         lines[i] = "|".join(cells)
         hit += 1
 assert hit == 1, hit
+# 这条负控要复现的是「§1 说没有进行中、表里却还挂着待推」。§1 长什么样随轮次变：可能没有
+# 「进行中」这一行（缺行 = 没在推），也可能真有一批在推。两种都得能造出这个场景，所以这里
+# **主动把 §1 改成「进行中：无」**——第一百五十四批之前它靠「文档里本来就没有进行中行」蒙对，
+# 那一批真在推时它直接变绿（脚本当场判「这条断言是纸面的」）。
+forced = 0
+for i, l in enumerate(lines):
+    if l.startswith("| **进行中**"):
+        lines[i] = "| **进行中**：无 | 无 | — |"
+        forced += 1
+assert forced <= 1, forced
 s = "\n".join(lines)
-# 这条负控要复现的是「§1 说没有进行中、表里却还挂着待推」。真实文档 §1 那一行叫
-# 「刚结案」（没有「进行中」行也按「什么都没在推」算），这里不再造那一行。
 open(p, "w", encoding="utf-8").write(s)
 PY
 expect_fail "18 行改回待推" "行挂着「待推」：#18"

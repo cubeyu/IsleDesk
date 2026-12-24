@@ -31,7 +31,7 @@ use crate::collect::{self, Plan, Probe, Summary};
 use crate::compose::{self, Window};
 use crate::cursor::{self, Path, Rect};
 use crate::script;
-use crate::timing::{self, ISLAND_REST_W};
+use crate::timing;
 use isle_core::hover_log;
 
 /// 重定基线留的提前量：编表、起探针、等窗口都要时间，太短会一开跑就迟到。
@@ -181,6 +181,9 @@ pub struct Drill {
     /// 坐标框架这一趟是怎么定的：现场生成给没给屏幕、停车点校验到哪一步。人手写脚本时也有
     /// 一行（「视作自带坐标」），否则报表里看不出「这条结论是在哪个坐标框架下得出的」。
     pub frame: Option<String>,
+    /// 采集这一台的系统 dpi。`None` = 没读到（非 Windows，或读数失败）；报表与采样文件头都
+    /// 按它走，读不到就明说「按 144 基准」。
+    pub dpi: Option<u32>,
 }
 
 impl Drill {
@@ -213,6 +216,7 @@ impl Drill {
         if let Some(frame) = &self.frame {
             text.push_str(&format!("坐标框架：{frame}\n"));
         }
+        text.push_str(&format!("宽口径：{}\n", width_line(self.dpi)));
         text.push_str(&self.recon.report());
         match (self.first_trouble, self.first_skip) {
             (Some(stage), _) => {
@@ -228,6 +232,24 @@ impl Drill {
             }
         }
         text
+    }
+}
+
+/// 报表里「宽口径」那一句怎么写：读到了 dpi 就按它换算，读不到就明说按基准档判。
+///
+/// 这一行不是装饰：岛宽按 DIP 走（`Metrics::for_dpi`），96 dpi 机器上展开宽只有 320 px，
+/// 拿 480 去判会把「正常」判成「没展开」。报表与采样文件头因此都写同一档尺子。
+pub fn width_line(dpi: Option<u32>) -> String {
+    let w = timing::Widths::of(dpi);
+    match dpi {
+        Some(dpi) => format!(
+            "系统 dpi={dpi} → 静息 {} / 展开 {} px（采样文件头写 `# dpi={dpi}`，`check h` 按它判）",
+            w.rest, w.expand
+        ),
+        None => format!(
+            "没读到系统 dpi → 按 {} dpi 基准档判：静息 {} / 展开 {} px（这一台若不是 144 dpi，宽口径就是错的）",
+            timing::WIDTH_BASE_DPI, w.rest, w.expand
+        ),
     }
 }
 
@@ -347,6 +369,9 @@ pub struct Inputs<'a> {
     /// 坐标框架这一句（写进报表）。现场生成时由 CLI 按「给没给屏幕」造，人手写脚本时是
     /// 「视作自带坐标」—— 报表因此永远能回答「这套坐标校验到什么程度」。
     pub frame: Option<&'a str>,
+    /// 采集这一台的系统 dpi（Windows 上在 `dpi_aware()` 之后读）。非 Windows 恒 `None`：
+    /// 那时报表与采样文件头都按 144 基准档写，并明说这一档可能不对。
+    pub dpi: Option<u32>,
 }
 
 /// 把整条时间线平移到「`at_ms` + `lead_ms`」。
@@ -695,8 +720,11 @@ pub fn reconcile(
 pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
     let mut drill = Drill {
         frame: inputs.frame.map(str::to_string),
+        dpi: inputs.dpi,
         ..Drill::default()
     };
+    // 尺子一次算好：清场判「静息宽回来没有」、合成时写文件头，都用这一档。
+    let widths = timing::Widths::of(inputs.dpi);
     let now = probe.now_ms();
     let min_base = inputs.paths.iter().map(|p| p.base_ms).min().unwrap_or(0);
 
@@ -736,7 +764,7 @@ pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
         Err(e) => {
             drill.push(Stage::Collect, State::Fail, e);
             // 中止不等于桌面干净：指针可能停在岛里。
-            settle(&mut drill, probe, inputs.island, "采集中止后");
+            settle(&mut drill, probe, inputs.island, widths, "采集中止后");
             return drill;
         }
     };
@@ -754,7 +782,7 @@ pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
     drill.beats = collected.beats.clone();
     drill.windows = collected.windows.clone();
 
-    settle(&mut drill, probe, inputs.island, "采集结束后");
+    settle(&mut drill, probe, inputs.island, widths, "采集结束后");
 
     let (beats, windows) = match readback(&collected.beats, &collected.windows, &plan) {
         Ok(pair) => pair,
@@ -817,7 +845,7 @@ pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
         );
     }
 
-    match compose::compose(&beats, &inside, &windows) {
+    match compose::compose(&beats, &inside, &windows, inputs.dpi) {
         Ok(composed) => {
             let notes = if composed.notes.is_empty() {
                 String::new()
@@ -839,7 +867,13 @@ pub fn run(inputs: Inputs<'_>, probe: &mut impl Probe) -> Drill {
 /// 清场：把指针挪到岛体下方，等沉降，量一次静息宽。
 ///
 /// 没给 `--rect` 就只报「跳过」：不知道岛在哪，乱挪可能挪进岛里，比不挪更糟。
-fn settle(drill: &mut Drill, probe: &mut impl Probe, island: Option<Rect>, when: &str) {
+fn settle(
+    drill: &mut Drill,
+    probe: &mut impl Probe,
+    island: Option<Rect>,
+    widths: timing::Widths,
+    when: &str,
+) {
     let Some(rect) = island else {
         drill.push(
             Stage::Settle,
@@ -857,10 +891,11 @@ fn settle(drill: &mut Drill, probe: &mut impl Probe, island: Option<Rect>, when:
         );
         return;
     }
+    let rest = widths.rest;
     let target = probe.now_ms() + SETTLE_MS;
     probe.sleep_until(target);
     match probe.width() {
-        Ok(w) if w == ISLAND_REST_W => drill.push(
+        Ok(w) if w == rest => drill.push(
             Stage::Settle,
             State::Ok,
             format!("{when}指针已停在岛外 ({px}, {py})，{SETTLE_MS} ms 后量到静息宽 {w}"),
@@ -869,7 +904,7 @@ fn settle(drill: &mut Drill, probe: &mut impl Probe, island: Option<Rect>, when:
             Stage::Settle,
             State::Fail,
             format!(
-                "{when}指针已停在岛外 ({px}, {py})，{SETTLE_MS} ms 后宽仍是 {w}（静息宽 {ISLAND_REST_W}）：\
+                "{when}指针已停在岛外 ({px}, {py})，{SETTLE_MS} ms 后宽仍是 {w}（静息宽应是 {rest}）：\
                  收回那一半没回来"
             ),
         ),
@@ -1075,7 +1110,7 @@ mod tests {
     use super::*;
     use crate::collect::LATE_ABORT_MS;
     use crate::cursor::Point;
-    use crate::timing::{Seg, ISLAND_EXPAND_W};
+    use crate::timing::{Seg, ISLAND_EXPAND_W, ISLAND_REST_W};
     use isle_core::hover_log::{Line, Witness};
 
     fn rect() -> Rect {
@@ -1199,6 +1234,8 @@ mod tests {
             lead_ms: DEFAULT_LEAD_MS,
             tol_ms: RECON_TOL_MS,
             frame: None,
+            // 默认按 144 基准档：需要别的 dpi 的用例自己改这一栏。
+            dpi: None,
         }
     }
 
@@ -1277,6 +1314,87 @@ mod tests {
     }
 
     #[test]
+    fn 宽口径那一行按_dpi_换算() {
+        let line = width_line(Some(96));
+        assert!(
+            line.contains("dpi=96") && line.contains("静息 128") && line.contains("展开 320"),
+            "{line}"
+        );
+        assert!(
+            line.contains("# dpi=96"),
+            "采样文件头写的就是这个数：{line}"
+        );
+        let none = width_line(None);
+        assert!(
+            none.contains("没读到系统 dpi")
+                && none.contains("静息 192")
+                && none.contains("展开 480"),
+            "{none}"
+        );
+    }
+
+    #[test]
+    fn 九十六dpi的清场按128判而不是192() {
+        // 假探针一直按 144 基准回 192：dpi 说 96 时它就该被判「收回那一半没回来」——
+        // 这正是以前把 96 dpi 机器上正常的岛说成没收回去的那条路。
+        let paths = expand_script();
+        let witness = [Line::new(2_040, Witness::Enter)];
+        let mut probe = Fake::new(0);
+        let mut i96 = inputs(&paths, &witness, Some(rect()));
+        i96.dpi = Some(96);
+        let drill = run(i96, &mut probe);
+        assert_eq!(
+            drill.first_trouble,
+            Some(Stage::Settle),
+            "{}",
+            drill.report()
+        );
+        assert!(
+            drill.report().contains("静息宽应是 128"),
+            "{}",
+            drill.report()
+        );
+        assert_eq!(drill.dpi, Some(96), "报表要能自证这一趟拿的什么尺子");
+        // 同一个探针、同一段脚本，不写 dpi 就按 144 基准判，清场过。
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&paths, &witness, Some(rect())), &mut probe);
+        assert!(drill.first_trouble.is_none(), "{}", drill.report());
+        assert!(
+            drill.report().contains("量到静息宽 192"),
+            "{}",
+            drill.report()
+        );
+        assert!(
+            drill.report().contains("没读到系统 dpi"),
+            "{}",
+            drill.report()
+        );
+    }
+
+    #[test]
+    fn 采样文件头带上_dpi_判定就按它换算() {
+        let paths = expand_script();
+        let witness = [Line::new(2_040, Witness::Enter)];
+        let mut probe = Fake::new(0);
+        let mut with_dpi = inputs(&paths, &witness, Some(rect()));
+        with_dpi.dpi = Some(144);
+        let drill = run(with_dpi, &mut probe);
+        assert!(drill.timing.contains("# dpi=144"), "{}", drill.timing);
+        let (_, ev) = timing::timing_verdict(&drill.timing);
+        assert!(
+            ev.iter()
+                .any(|l| l.contains("dpi=144") && l.contains("静息 192")),
+            "判定侧要把尺子写进证据：{ev:?}"
+        );
+        // 不写 dpi 的采样文件：判定侧明说按 144 基准，不许静默。
+        let mut probe = Fake::new(0);
+        let drill = run(inputs(&paths, &witness, Some(rect())), &mut probe);
+        assert!(!drill.timing.contains("# dpi="), "{}", drill.timing);
+        let (_, ev) = timing::timing_verdict(&drill.timing);
+        assert!(ev.iter().any(|l| l.contains("没写 dpi")), "{ev:?}");
+    }
+
+    #[test]
     fn 整条链走完能出采样文本() {
         let paths = expand_script();
         // 平移后窗口从 2000 起（假钟 500 + lead 1500），见证要落在这个窗口里
@@ -1297,7 +1415,7 @@ mod tests {
             .find(|t| t.seg() == Some(Seg::Expand))
             .expect("展开段");
         assert!(
-            timing::expand_track_verdict(ex).is_pass(),
+            timing::expand_track_verdict(ex, timing::Widths::base()).is_pass(),
             "{}",
             drill.timing
         );
@@ -1646,7 +1764,7 @@ mod tests {
             .find(|t| t.seg() == Some(Seg::Expand))
             .expect("展开段");
         assert!(
-            timing::expand_track_verdict(ex).is_pass(),
+            timing::expand_track_verdict(ex, timing::Widths::base()).is_pass(),
             "{}",
             drill.report()
         );

@@ -302,11 +302,16 @@ fn check_c(_args: &Args) -> Report {
     let series = run.samples.clone();
     // 预算取判定侧那份（悬停门槛 + 展开时长 + 余量）：这里原来自带 500 ms，漏了悬停门槛，
     // 健康产品从「指针进入」起算要 540 ms 才到满宽，永远判不过 —— 见 §3 第七十批。
-    let expand = verify_rig::timing::expand_track_verdict(&verify_rig::timing::Track {
-        kind: Some(verify_rig::timing::Seg::Expand),
-        samples: series,
-        seen: Vec::new(),
-    });
+    // 宽口径按这一台的 dpi 换算（走到这里 dpi 必是 144，不是的闸已经交出去了）；不写死一对常数。
+    let widths = verify_rig::timing::Widths::of(dpi);
+    let expand = verify_rig::timing::expand_track_verdict(
+        &verify_rig::timing::Track {
+            kind: Some(verify_rig::timing::Seg::Expand),
+            samples: series,
+            seen: Vec::new(),
+        },
+        widths,
+    );
     // 收回这一段产不出证据：`WM_MOUSELEAVE` 由系统按真实光标位置合成，`SendMessageW` 造不出来。
     let collapse = Verdict::unverified(format!(
         "收回需要真实的 WM_MOUSELEAVE（系统按光标位置合成），本 rig 造不出，静息宽 {ISLAND_REST_W} px 未采到"
