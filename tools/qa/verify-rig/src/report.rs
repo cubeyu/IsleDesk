@@ -166,10 +166,83 @@ fn ascii_run_start(cur: &str) -> Option<usize> {
     }
 }
 
+/// 不能站行首的收尾标点（中文长句按字断时避开，不然一行会以「，」「。」开头）。
+fn no_line_start(c: char) -> bool {
+    matches!(
+        c,
+        '。' | '，'
+            | '、'
+            | '；'
+            | '：'
+            | '？'
+            | '！'
+            | '）'
+            | '〕'
+            | '］'
+            | '｝'
+            | '〉'
+            | '》'
+            | '」'
+            | '』'
+            | '】'
+            | '”'
+            | '’'
+            | '…'
+            | '·'
+            | '％'
+            | '‰'
+            | '℃'
+    )
+}
+
+/// 不能留在行尾的开引号类（同上，避头尾）。
+fn no_line_end(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '〔' | '［' | '｛' | '〈' | '《' | '「' | '『' | '【' | '‘' | '“' | '￥'
+    )
+}
+
+/// 往回退一个字符的字节边界；已经到 0 就停在 0。
+fn back_one(cur: &str, cut: usize) -> usize {
+    cur[..cut].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+/// 按字断的切点：默认就在 `cur` 末尾（撞线这个字整个挪到下一行），
+/// 再按避头尾把行首收尾标点、行尾开引号各带一个字下去。
+/// 带下去会让下行头一行超宽（`cols` 太窄）时，退回纯按字断。
+fn char_cut(cur: &str, c: char, cols: usize) -> usize {
+    let mut cut = cur.len();
+    if no_line_start(c) {
+        cut = back_one(cur, cut);
+    }
+    if let Some(p) = cur[..cut].chars().next_back() {
+        if no_line_end(p) {
+            cut = back_one(cur, cut);
+        }
+    }
+    if cut == 0 || text_cols(&cur[cut..]) + char_cols(c) > cols {
+        return cur.len();
+    }
+    cut
+}
+
+/// 括号、尖括号、反引号这半边：撞在这两处按字断会把 `<采样文件>` 劈成 `<采样` + `文件>`。
+fn is_bracket_open(c: char) -> bool {
+    matches!(c, '<' | '(' | '[' | '{' | '`')
+}
+
+/// 同上，另半边。
+fn is_bracket_close(c: char) -> bool {
+    matches!(c, '>' | ')' | ']' | '}' | '`')
+}
+
 /// 按显示宽折行，**保证至少返回一行**（空串返回一个空行）。
 ///
-/// 断点优先取行内最后一个空格，取不到就按字符断 —— 中文本来可以在字间断；ASCII 单词
-/// 只有在整行没有空格时才会被切开。折完拼回去等于原串（行首空格被吃掉，这是折行的本意）。
+/// 撞线处两侧只要有一侧是宽字符（中日文），就按字断，把这一行填到列宽上限；
+/// 撞线落在 ASCII 里时仍优先取行内最后一个空格、没有空格才在词首断 ——
+/// ASCII 单词（`ISLED_TRANSPORT_LOG` 这类标识符）不许被切两半。
+/// 折完拼回去等于原串（行首空格被吃掉，这是折行的本意）。
 pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
     if s.is_empty() {
         return vec![String::new()];
@@ -191,27 +264,44 @@ pub fn wrap_cols(s: &str, cols: usize) -> Vec<String> {
                 w = 0;
                 continue;
             }
-            // 断点：优先行内最后一个空格；没有空格时别把 ASCII 标识符切成两半
-            // （`ISLED_TRANSPORT_LOG` 断成 `ISL` + `ED_…` 比多留一截空格难读得多）
-            // 两种断点差一个字符：在空格断，空格本身扔掉；在词首断，词首那个字符要留着
-            let mut keep_from = None;
-            let cut = match cur.rfind(' ') {
-                Some(pos) if pos > 0 => Some(pos),
-                _ if is_word(c) => ascii_run_start(&cur).inspect(|p| keep_from = Some(*p)),
-                _ => None,
-            };
-            match cut {
-                Some(pos) => {
-                    let keep = keep_from.unwrap_or(pos + 1);
-                    let tail: String = cur[keep..].to_string();
-                    cur.truncate(pos);
-                    while cur.ends_with(' ') {
-                        cur.pop();
-                    }
-                    out.push(std::mem::take(&mut cur));
-                    cur = tail;
+            // 中日文没有空格可断：撞线处两侧只要有一侧是宽字符，就按字断把行填满。
+            // 老做法一律退回「行内最后一个空格」，中文长句动不动折出半空行（实测 49 列就断）。
+            let prev = cur.chars().next_back();
+            let cjk_here = char_cols(c) == 2 || prev.is_some_and(|p| char_cols(p) == 2);
+            // 撞在 `<` 之后、`>` 之前这种半记号上：按字断会把占位符劈开，退回空格断
+            let at_bracket = prev.is_some_and(is_bracket_open) || is_bracket_close(c);
+            if cjk_here && !is_word(c) && !at_bracket {
+                let cut = char_cut(&cur, c, cols);
+                let tail: String = cur[cut..].to_string();
+                cur.truncate(cut);
+                while cur.ends_with(' ') {
+                    cur.pop();
                 }
-                None => out.push(std::mem::take(&mut cur)),
+                out.push(std::mem::take(&mut cur));
+                cur = tail;
+            } else {
+                // 断点：优先行内最后一个空格；没有空格时别把 ASCII 标识符切成两半
+                // （`ISLED_TRANSPORT_LOG` 断成 `ISL` + `ED_…` 比多留一截空格难读得多）
+                // 两种断点差一个字符：在空格断，空格本身扔掉；在词首断，词首那个字符要留着
+                let mut keep_from = None;
+                let cut = match cur.rfind(' ') {
+                    Some(pos) if pos > 0 => Some(pos),
+                    _ if is_word(c) => ascii_run_start(&cur).inspect(|p| keep_from = Some(*p)),
+                    _ => None,
+                };
+                match cut {
+                    Some(pos) => {
+                        let keep = keep_from.unwrap_or(pos + 1);
+                        let tail: String = cur[keep..].to_string();
+                        cur.truncate(pos);
+                        while cur.ends_with(' ') {
+                            cur.pop();
+                        }
+                        out.push(std::mem::take(&mut cur));
+                        cur = tail;
+                    }
+                    None => out.push(std::mem::take(&mut cur)),
+                }
             }
             w = text_cols(&cur);
             // 空格留在行尾没有意义，折到行首也不行
@@ -1720,7 +1810,10 @@ mod tests {
         let joined: String = parts.concat();
         let plain_src: String = long.chars().filter(|c| *c != ' ').collect();
         let plain_out: String = joined.chars().filter(|c| *c != ' ').collect();
-        assert_eq!(plain_src, plain_out, "折行只许在空格处断开，不许丢字或改字");
+        assert_eq!(
+            plain_src, plain_out,
+            "折行只许在字间或空格处断开，不许丢字或改字"
+        );
     }
 
     #[test]
@@ -1732,6 +1825,59 @@ mod tests {
         assert_eq!(parts, vec!["Process3", "2NextW"]);
         for p in &parts {
             assert!(text_cols(p) <= 8);
+        }
+    }
+
+    #[test]
+    fn 中文长句按字断把行填满() {
+        // 老做法一律退回「行内最后一个空格」：第 1 行只到 12 列，后面 8 列白空着。
+        // 撞线处两侧都是中文，按字断才能填到 20 列。
+        let parts = wrap_cols("abcd efghij 这一长串中文没有空格会一直连下去不断", 20);
+        assert_eq!(text_cols(&parts[0]), 20, "中文行没填满：{:?}", parts[0]);
+        assert_eq!(parts[0], "abcd efghij 这一长串");
+    }
+
+    #[test]
+    fn 行首不站收尾标点() {
+        // 差一个字就要把「，」顶到行首时，连它前面那个字一起带下去（避头尾）
+        let parts = wrap_cols("中文中文中，后面还有字", 10);
+        for p in &parts {
+            assert!(!p.starts_with('，'), "标点站到行首了：{parts:?}");
+            assert!(text_cols(p) <= 10, "这一行 {} 列，超了：{p}", text_cols(p));
+        }
+        assert_eq!(parts[0], "中文中文", "带下去一个字之后第一行该是 8 列");
+        assert!(parts[1].starts_with('中'), "断点位置不对：{:?}", parts[1]);
+    }
+
+    #[test]
+    fn 行尾不留开引号() {
+        // 「留在行尾等于下一行从引号后面开始读，读着像少了前半句
+        let parts = wrap_cols("中文中文「测试一下这件事", 10);
+        for p in &parts {
+            assert!(!p.ends_with('「'), "开引号留在行尾了：{parts:?}");
+            assert!(!p.ends_with('（'), "开括号留在行尾了：{p}");
+            assert!(text_cols(p) <= 10, "这一行 {} 列，超了：{p}", text_cols(p));
+        }
+        assert!(
+            parts[1].starts_with('「'),
+            "开引号该跟着下一行走：{parts:?}"
+        );
+        let joined: String = parts.concat();
+        assert_eq!(joined, "中文中文「测试一下这件事", "避头尾不许丢字");
+    }
+
+    #[test]
+    fn 占位符不许从尖括号里劈开() {
+        // 撞线正落在「件」与「>」之间：按字断会得到 `<目录` + `>`，占位符就废了
+        let parts = wrap_cols("参数是 <目录>", 12);
+        assert_eq!(parts, vec!["参数是", "<目录>"], "占位符被劈开了：{parts:?}");
+        // 行内代码同理：反引号那半边也算半记号
+        let parts = wrap_cols("看 `--dpi`", 8);
+        for p in &parts {
+            assert!(
+                !p.ends_with('`') || p.matches('`').count() == 2,
+                "反引号落单：{parts:?}"
+            );
         }
     }
 
